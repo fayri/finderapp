@@ -19,6 +19,10 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 # Import product descriptor dictionary
 from product_descriptors import ProductDescriptors, get_descriptors
+import os
+from amazon_fetch import AmazonPageBlocked, AmazonPageError, fetch_with_obscura
+
+FETCHER = os.environ.get("FETCHER", "obscura")  # "obscura" (default) or "requests" (plain HTTP)
 
 REGAL_ORIGIN = "https://regalsales.co.uk"
 AMAZON_ORIGIN = "https://www.amazon.co.uk"
@@ -1094,6 +1098,33 @@ def read_limited_response(response: requests.Response, maximum_bytes: int) -> by
 
 
 def fetch_amazon_page(url: str, request_error_message: str) -> str:
+    if FETCHER == "obscura":
+        return _fetch_amazon_page_obscura(url, request_error_message)
+    return _fetch_amazon_page_requests(url, request_error_message)
+
+
+def _fetch_amazon_page_obscura(url: str, request_error_message: str) -> str:
+    """Same gap/cool-down rules as the requests path; a block stops the lookup (no retry around it)."""
+    global _amazon_blocked_until, _last_amazon_request_at
+    with _amazon_lock:
+        now = time.monotonic()
+        if now < _amazon_blocked_until:
+            raise AmazonBlocked("Amazon is temporarily limiting requests. Wait before trying again.")
+        wait_seconds = AMAZON_MIN_GAP_SECONDS - (now - _last_amazon_request_at)
+        if wait_seconds > 0:
+            time.sleep(wait_seconds)
+        try:
+            return fetch_with_obscura(url)
+        except AmazonPageBlocked as error:
+            _amazon_blocked_until = time.monotonic() + AMAZON_BLOCK_COOLDOWN_SECONDS
+            raise AmazonBlocked(str(error)) from error
+        except AmazonPageError as error:
+            raise RuntimeError(f"{request_error_message} ({error})") from error
+        finally:
+            _last_amazon_request_at = time.monotonic()
+
+
+def _fetch_amazon_page_requests(url: str, request_error_message: str) -> str:
     global _amazon_blocked_until, _last_amazon_request_at
     with _amazon_lock:
         now = time.monotonic()
@@ -1504,6 +1535,15 @@ def health():
 
 @app.post("/api/amazon/match")
 def match_product(product: MatchRequest):
+    if os.environ.get("SEARCH_MODE", "cascade") == "cascade":
+        # Owner's search order (1 Dec 2026): brand+size, then +title, then +pack+title. See search_cascade.py.
+        from search_cascade import run_cascade
+
+        return run_cascade(product)
+    return legacy_match_product(product)
+
+
+def legacy_match_product(product: MatchRequest):
     initial_queries = build_search_queries(product)
     if not initial_queries:
         return {

@@ -1,6 +1,6 @@
 # FinderApp recovery and change record
 
-Last updated: 2026-11-26
+Last updated: 2026-12-01
 
 This file is the project’s human-readable recovery guide and decision summary. The GitHub repository and its commits are the authoritative source for the exact code and file-by-file diffs. This is not a verbatim transcript; the original discussion remains in the v0 chat.
 
@@ -38,7 +38,25 @@ FinderApp reads supplier spreadsheets, retrieves supplier products and images, a
 - No external database or new integration was selected for this workflow; do not introduce one without a new request.
 - Image reference notes: the Amazon screenshot shows NIVEA MEN Sensitive Shower Gel in 4 × 250 ml and 2 × 250 ml offers. The app screenshot shows a supplier 250 ml, pack-of-6 product and five candidates, including single-item and multipack listings; the previous five-option cap could hide better matches.
 
-## Current revision (2026-11-26)
+## Current revision (2026-12-01): Obscura browser, owner's search order, free Docker host, MCP
+
+- **Browser:** Amazon pages are loaded with the Obscura headless browser (`backend/amazon_fetch.py`), WITHOUT `--stealth`. A CAPTCHA, automated-access page, sign-in redirect or Amazon error page stops the lookup (status `blocked`); nothing retries around it. Requests stay 3 s apart. `FETCHER=requests` switches back to plain HTTP.
+- **Search order** (`backend/search_cascade.py`, on by default; `SEARCH_MODE=legacy` restores the old query plan): option 1 Brand + Size, option 2 Brand + Size + Title, option 3 Brand + Size + "pack of N" + Title, option 4 the supplier photo shown next to each Amazon photo for the visual check (skipped when the row has no photo). Brand AND size must both be in the listing, otherwise it is dropped. Pack differences are the same product. Every results page is read (`AMAZON_MAX_PAGES`, default 20), including Amazon's "similar searches / more results" block on a "No results for" page. The next option runs only when the current one found no brand + size listing. No cap on matches.
+- **Brand finder** (`backend/brand_finder.py`, `backend/brands.json`): known multi-word brands first (longest prefix), else the first word, else the first two words when the first word is short or generic (MR, DR, OLD, LA...). Add brands to `brands.json` as suppliers grow.
+- **Sizes:** `48's` / `6's` are counts (48 pack); sizes that are not a measure or a count (`SINGLE`, `Large`) are not checked automatically and the result says so.
+- **Hosting:** one Docker container (`Dockerfile`, `start.sh`, `render.yaml`): Next.js site on `$PORT`, FastAPI matcher + MCP on 127.0.0.1:8001 behind the site's rewrites, Obscura binary copied from the `h4ckf0r0day/obscura:0.2.8` image. Nothing is stored (no database, no volume). Render free plan (no card; sleeps after 15 min idle).
+- **MCP:** `https://<host>/mcp/<MCP_TOKEN>` (streamable HTTP, JSON responses). Tools: `find_brand(title)`, `search_amazon_uk(title, size, pack, brand, ean, image_url)`. Without `MCP_TOKEN` the MCP route is off.
+- **AI photo check** (`/api/amazon/visual-match`, `image-query`, `categories`) uses the Vercel AI Gateway model strings; off Vercel it needs `AI_GATEWAY_API_KEY`. Without it, check photos by eye.
+- **Tests:** `cd backend && python -m pytest -q test_cascade.py` (10 tests, Amazon never contacted). `test_matcher.py` had 18 failing tests before this revision; run it with `SEARCH_MODE=legacy FETCHER=requests`, same 18 still fail, none new.
+- Not yet verified: a live Amazon search through Obscura (the build workspace cannot reach Amazon) and the Docker build itself (no Docker daemon there). First live test: the 50-row sample file on the free host.
+
+### Deploy on Render (free)
+1. render.com > New > Blueprint > connect GitHub > pick `fayri/finderapp`, branch with this revision. Render reads `render.yaml`.
+2. After the first deploy: open `https://<app>.onrender.com/api/health` (should say ok) and `/amazon`.
+3. MCP link for Claude: Render > the service > Environment > copy `MCP_TOKEN`; in Claude add a custom connector with `https://<app>.onrender.com/mcp/<MCP_TOKEN>`.
+4. Disconnect the Vercel project so the two do not both deploy from the repo.
+
+## Previous revision (2026-11-26)
 
 - Brand and exact item size now filter the Amazon candidates; pack differences remain allowed and are shown as informational. Strong title and visual evidence are still required for confident matches.
 - The search uses a supplied or title-inferred size even when the supplier title itself lacks it. Multipacks such as 4 × 120 ml and 120 ml × 4 are normalized consistently, and manual Amazon search links include the known brand and item size without requiring the supplier pack.

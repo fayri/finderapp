@@ -1,0 +1,16 @@
+# Render Blueprint: New + > Blueprint > pick this repo. Free plan: sleeps after 15 min idle, wakes in about a minute.
+services:
+  - type: web
+    name: finderapp
+    runtime: docker
+    plan: free
+    region: frankfurt
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/health
+    envVars:
+      - key: MCP_TOKEN          # secret part of the MCP link: https://<app>.onrender.com/mcp/<MCP_TOKEN>/
+        generateValue: true
+      - key: AMAZON_MAX_PAGES   # pages read per search option
+        value: "20"
+      - key: AI_GATEWAY_API_KEY # only for the optional AI photo check; leave empty to check photos by eye
+        sync: false

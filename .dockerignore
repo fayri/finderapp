@@ -1,0 +1,7 @@
+node_modules
+.next
+.git
+backend/.venv
+**/__pycache__
+output
+data
