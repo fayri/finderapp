@@ -9,6 +9,7 @@ import tempfile
 import unittest
 from urllib.parse import parse_qs, urlparse
 
+os.environ.setdefault("AMAZON_SET_UK_LOCATION", "0")  # no network in tests
 import main
 import search_cascade
 from brand_finder import find_brand

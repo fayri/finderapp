@@ -54,21 +54,13 @@ def page_is_blocked(html: str) -> bool:
 UK_POSTCODE = os.environ.get("AMAZON_UK_POSTCODE", "EC1A 1BB")
 _uk_state: dict = {"done": False, "result": ""}
 
-# Sets a UK delivery address and GBP on the Amazon session (like a visitor typing a postcode in "Deliver to").
+# Sets a UK delivery address and GBP on the Amazon session, as a visitor does by typing a postcode in "Deliver to".
 # Without it a server outside the UK (Render Frankfurt) gets search pages without prices.
-_UK_EVAL = (
-    "(async()=>{const r=await fetch('/portal-migration/hz/glow/get-rendered-address-selections?deviceType=desktop"
-    "&pageType=Search&actionSource=glow',{credentials:'include'});const t=await r.text();"
-    "const m=t.match(/anti-csrftoken-a2z[^>]*content=\\\"([^\\\"]+)\\\"/)||t.match(/anti-csrftoken-a2z\\\"\\s*:\\s*\\\"([^\\\"]+)/);"
-    "if(!m)return 'no-token '+r.status;"
-    "const b=new URLSearchParams({locationType:'LOCATION_INPUT',zipCode:'%s',storeContext:'generic',deviceType:'web',"
-    "pageType:'Search',actionSource:'glow',almBrandId:'undefined'});"
-    "const p=await fetch('/portal-migration/hz/glow/address-change?actionSource=glow',{method:'POST',credentials:'include',"
-    "headers:{'anti-csrftoken-a2z':m[1],'content-type':'application/x-www-form-urlencoded'},body:b.toString()});"
-    "document.cookie='i18n-prefs=GBP; domain=.amazon.co.uk; path=/';"
-    "return 'address-change '+p.status+' '+(await p.text()).slice(0,120)})()"
-    ".then(v=>document.documentElement.setAttribute('data-uk-result',v),e=>document.documentElement.setAttribute('data-uk-result','error '+e))"
-)
+# Done with a plain HTTP session (Amazon's own address form endpoints), then the session cookies are written
+# into Obscura's profile (cookies.json, the documented format), so every later Obscura page load uses them.
+_GLOW = "https://www.amazon.co.uk/portal-migration/hz/glow"
+_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
+       "Chrome/121.0.0.0 Safari/537.36")
 
 
 def ensure_uk_location(force: bool = False) -> str:
@@ -77,22 +69,44 @@ def ensure_uk_location(force: bool = False) -> str:
         return _uk_state["result"]
     _uk_state["done"] = True
     try:
-        os.makedirs(OBSCURA_STORAGE_DIR, exist_ok=True)
-        # A bare --eval returns a pending promise at once; with --dump Obscura keeps running the page
-        # (--wait seconds) before dumping, so the async requests finish and the result lands in the HTML.
-        out = subprocess.run(
-            [OBSCURA_BIN, "fetch", "https://www.amazon.co.uk/", "--quiet", "--storage-dir", OBSCURA_STORAGE_DIR,
-             "--timeout", str(OBSCURA_TIMEOUT_SECONDS), "--wait", "12", "--eval", _UK_EVAL % UK_POSTCODE,
-             "--dump", "html"],
-            capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=OBSCURA_TIMEOUT_SECONDS + 45, check=False,
-        )
-        import html as _html
         import re as _re
 
-        found = _re.search(r'data-uk-result="([^"]*)"', out.stdout or "")
-        _uk_state["result"] = (_html.unescape(found.group(1)) if found else
-                               "no result in page " + (out.stderr.strip()[-200:] or str(len(out.stdout or ""))))[:300]
+        import requests
+
+        session = requests.Session()
+        session.headers.update({"User-Agent": _UA, "Accept-Language": "en-GB,en;q=0.9"})
+        home = session.get("https://www.amazon.co.uk/", timeout=20)
+        if page_is_blocked(home.text):
+            _uk_state["result"] = "Amazon showed a check page; postcode not set"
+            return _uk_state["result"]
+        selections = session.get(f"{_GLOW}/get-rendered-address-selections",
+                                 params={"deviceType": "desktop", "pageType": "Gateway", "actionSource": "glow"},
+                                 headers={"Accept": "text/html,*/*"}, timeout=20)
+        token = _re.search(r'anti-csrftoken-a2z[^>]*content="([^"]+)"', selections.text) or \
+            _re.search(r'anti-csrftoken-a2z"\s*:\s*"([^"]+)"', selections.text)
+        if not token:
+            _uk_state["result"] = f"no address token (HTTP {selections.status_code})"
+            return _uk_state["result"]
+        change = session.post(
+            f"{_GLOW}/address-change", params={"actionSource": "glow"}, timeout=20,
+            headers={"anti-csrftoken-a2z": token.group(1), "Content-Type": "application/x-www-form-urlencoded",
+                     "X-Requested-With": "XMLHttpRequest"},
+            data={"locationType": "LOCATION_INPUT", "zipCode": UK_POSTCODE, "storeContext": "generic",
+                  "deviceType": "web", "pageType": "Gateway", "actionSource": "glow", "almBrandId": "undefined"},
+        )
+        session.cookies.set("i18n-prefs", "GBP", domain=".amazon.co.uk", path="/")
+        jar = []
+        for c in session.cookies:
+            if "amazon.co.uk" not in (c.domain or ""):
+                continue
+            jar.append({"name": c.name, "value": c.value or "", "domain": (c.domain or "").lstrip("."),
+                        "path": c.path or "/", "secure": bool(c.secure),
+                        "httpOnly": bool(c.has_nonstandard_attr("HttpOnly")), "sameSite": "",
+                        "expires": c.expires, "hostOnly": False})
+        os.makedirs(OBSCURA_STORAGE_DIR, exist_ok=True)
+        with open(os.path.join(OBSCURA_STORAGE_DIR, "cookies.json"), "w", encoding="utf-8") as handle:
+            json.dump(jar, handle)
+        _uk_state["result"] = f"address-change HTTP {change.status_code}: {change.text[:100]} ({len(jar)} cookies saved)"
     except Exception as error:  # noqa: BLE001 - never stop a search over this
         _uk_state["result"] = f"{type(error).__name__}: {error}"
     return _uk_state["result"]
