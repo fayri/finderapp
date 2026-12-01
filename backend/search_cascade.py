@@ -100,6 +100,7 @@ def title_hit(product_title: str, brand: str, candidate_title: str) -> float:
     return round(sum(1 for w in wanted if w in compact) / len(wanted), 3)
 
 
+MAX_PRICE_PAGES = int(os.environ.get("MAX_PRICE_PAGES", "40"))
 CLOSE_MATCH = float(os.environ.get("CLOSE_MATCH_TITLE_SHARE", "0.66"))
 
 
@@ -207,12 +208,33 @@ def run_cascade(
                            f"after {len(searched)} search option(s).",
                 "bestCandidate": None, "candidates": [], "scannedCandidateCount": scanned,
                 "searchedQueries": searched, "option": ""}
+    price_note = ""
+    # No £ price on the search page: open the product page and read the price there (owner, 1 Dec 2026 17:29).
+    try:
+        for candidate in [c for c in matches if not c.get("price")][:MAX_PRICE_PAGES]:
+            asin = str(candidate.get("asin") or "")
+            if not re.fullmatch(r"[A-Z0-9]{10}", asin):
+                continue
+            details = main.extract_amazon_product_details(
+                fetch(f"{main.AMAZON_ORIGIN}/dp/{asin}", "The Amazon UK product page could not be reached."))
+            if details.get("price"):
+                candidate["price"] = details["price"]
+                candidate["priceSource"] = "product page"
+                candidate.update(main.candidate_price_details(details["price"], candidate.get("amazonTitle") or candidate.get("title", ""), product.pack, raw_size))
+            else:
+                candidate["priceSource"] = "no £ price on the product page"
+            if details.get("seller") and not candidate.get("seller"):
+                candidate["seller"] = details["seller"]
+    except main.AmazonBlocked as error:
+        price_note = f" Price lookups stopped: {error}"
+    except (RuntimeError, ValueError):
+        pass
     matches.sort(key=lambda c: (c.get("titleHit", 0), main.candidate_sort_key(c)), reverse=True)
     best = matches[0]
     note = "" if size_checkable else f" Size '{raw_size}' could not be checked automatically; check it by eye."
     return {**base, "status": best["tier"],
             "message": f"{len(matches)} listing(s) with brand {brand} and size {raw_size} found by {used_option}."
                        + ("" if any(c.get("titleHit", 0) >= CLOSE_MATCH for c in matches)
-                          else " None has most of the title words: check by eye.") + note,
+                          else " None has most of the title words: check by eye.") + note + price_note,
             "bestCandidate": best, "candidates": matches, "scannedCandidateCount": scanned,
             "searchedQueries": searched, "option": used_option}

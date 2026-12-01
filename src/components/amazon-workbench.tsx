@@ -448,7 +448,10 @@ function MatchResultsTable({
                         {candidate.visualVerdict && ["strong", "possible", "different"].includes(candidate.visualVerdict) ? ` · AI photo check: ${visualLabels[candidate.visualVerdict]}` : ""}
                       </div>
                     </td>
-                    <td style={cell}>{candidate.price || "—"}</td>
+                    <td style={cell}>
+                      {candidate.price || "—"}
+                      {candidate.priceSource ? <div style={{ fontSize: "10px", color: "#64748b" }}>{candidate.priceSource}</div> : null}
+                    </td>
                     <td style={cell}>{pack}</td>
                     <td style={{ ...cell, fontSize: "11px", color: "#475569" }}>
                       {optionLabels[candidate.searchedBy] ?? candidate.searchedBy}

@@ -57,7 +57,7 @@ def search_amazon_uk(
     result = run_cascade(product)
     keep = ("asin", "title", "amazonTitle", "productUrl", "imageUrl", "price", "seller", "tier", "reason",
             "brandMatch", "sizeMatch", "variantMatch", "packMatchType", "amazonPackCount", "amazonPackBreakdown", "amazonUnitPrice", "searchedBy",
-            "fromMoreResults")
+            "fromMoreResults", "titleHit", "priceSource")
     result["candidates"] = [{k: c.get(k) for k in keep if k in c} for c in result.get("candidates", [])]
     result.pop("bestCandidate", None)
     return result

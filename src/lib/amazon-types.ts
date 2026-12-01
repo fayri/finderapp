@@ -47,6 +47,7 @@ export interface AmazonSearchCandidate {
   isSelected?: boolean;
   fromMoreResults?: boolean;
   titleHit?: number;
+  priceSource?: string;
 }
 
 export interface AmazonOfferDetailsResponse {

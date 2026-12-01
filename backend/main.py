@@ -593,15 +593,11 @@ def format_price(value: Decimal, currency: str) -> str:
 
 
 def format_price_gbp(price_str: str) -> str:
-    """Format price string to ensure GBP currency symbol (£) is used for UK marketplace."""
-    if not price_str:
+    """UK marketplace only (owner, 1 Dec 2026): keep a price only when it is in pounds (£).
+    A $, € or other currency means Amazon served a non-UK view; it is dropped, never relabelled as £."""
+    if not price_str or "£" not in price_str:
         return ""
-    # Replace any $ with £ for Amazon UK
-    formatted = price_str.replace("$", "£")
-    # Also handle cases where price might have "USD" or "GBP" text
-    formatted = re.sub(r"\bUSD\b", "GBP", formatted, flags=re.IGNORECASE)
-    formatted = re.sub(r"\b\$\b", "£", formatted)
-    return formatted
+    return price_str.strip()
 
 
 def candidate_price_details(price: str, title: str, source_pack: str, source_size: str) -> dict[str, Any]:

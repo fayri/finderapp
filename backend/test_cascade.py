@@ -110,6 +110,28 @@ class CascadeTests(unittest.TestCase):
         r = search_cascade.run_cascade(product(), fetch=blocked)
         self.assertEqual(r["status"], "blocked")
 
+    def test_missing_price_is_read_from_the_product_page_in_pounds_only(self):
+        q1 = "Carex HANDWASH SENSITIVE ANTI BAC 250ml"
+        pages = {
+            (q1, 1): page([card("B000000021", "Carex Sensitive Anti-Bac Hand Wash 250ml", price=""),
+                           card("B000000022", "Carex Sensitive Anti Bac Hand Wash 6 x 250ml", price="$9.99")]),
+        }
+        dp = {
+            "B000000021": '<span id="productTitle">x</span><div id="corePrice_feature_div"><span class="a-offscreen">£1.75</span></div>',
+            "B000000022": '<span id="productTitle">x</span><div id="corePrice_feature_div"><span class="a-offscreen">US$9.99</span></div>',
+        }
+        search = FakeAmazon(pages)
+
+        def fetch(url, msg):
+            if "/dp/" in url:
+                return dp[url.rsplit("/", 1)[1]]
+            return search(url, msg)
+
+        r = search_cascade.run_cascade(product(), fetch=fetch, max_pages=5)
+        prices = {c["asin"]: (c["price"], c.get("priceSource")) for c in r["candidates"]}
+        self.assertEqual(prices["B000000021"], ("£1.75", "product page"))
+        self.assertEqual(prices["B000000022"], ("", "no £ price on the product page"))  # $ never shown as £
+
     def test_counted_sizes(self):
         self.assertEqual(search_cascade.size_for_matching("48's"), ("48pk", True))
         self.assertEqual(search_cascade.size_for_query("6pk"), "6 pack")
