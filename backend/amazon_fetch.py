@@ -67,6 +67,7 @@ _UK_EVAL = (
     "headers:{'anti-csrftoken-a2z':m[1],'content-type':'application/x-www-form-urlencoded'},body:b.toString()});"
     "document.cookie='i18n-prefs=GBP; domain=.amazon.co.uk; path=/';"
     "return 'address-change '+p.status+' '+(await p.text()).slice(0,120)})()"
+    ".then(v=>document.documentElement.setAttribute('data-uk-result',v),e=>document.documentElement.setAttribute('data-uk-result','error '+e))"
 )
 
 
@@ -77,13 +78,21 @@ def ensure_uk_location(force: bool = False) -> str:
     _uk_state["done"] = True
     try:
         os.makedirs(OBSCURA_STORAGE_DIR, exist_ok=True)
+        # A bare --eval returns a pending promise at once; with --dump Obscura keeps running the page
+        # (--wait seconds) before dumping, so the async requests finish and the result lands in the HTML.
         out = subprocess.run(
             [OBSCURA_BIN, "fetch", "https://www.amazon.co.uk/", "--quiet", "--storage-dir", OBSCURA_STORAGE_DIR,
-             "--timeout", str(OBSCURA_TIMEOUT_SECONDS), "--eval", _UK_EVAL % UK_POSTCODE],
+             "--timeout", str(OBSCURA_TIMEOUT_SECONDS), "--wait", "12", "--eval", _UK_EVAL % UK_POSTCODE,
+             "--dump", "html"],
             capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=OBSCURA_TIMEOUT_SECONDS + 30, check=False,
+            timeout=OBSCURA_TIMEOUT_SECONDS + 45, check=False,
         )
-        _uk_state["result"] = (out.stdout.strip() or out.stderr.strip())[:300]
+        import html as _html
+        import re as _re
+
+        found = _re.search(r'data-uk-result="([^"]*)"', out.stdout or "")
+        _uk_state["result"] = (_html.unescape(found.group(1)) if found else
+                               "no result in page " + (out.stderr.strip()[-200:] or str(len(out.stdout or ""))))[:300]
     except Exception as error:  # noqa: BLE001 - never stop a search over this
         _uk_state["result"] = f"{type(error).__name__}: {error}"
     return _uk_state["result"]
