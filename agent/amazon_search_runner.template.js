@@ -38,7 +38,8 @@
     const text = await res.text();
     const low = text.toLowerCase();
     if (res.url.includes("validateCaptcha") || low.includes("enter the characters you see below") ||
-        low.includes("type the characters you see in this image") || low.includes("to discuss automated access to amazon data")) {
+        low.includes("type the characters you see in this image") || low.includes("to discuss automated access to amazon data") ||
+        low.includes("click the button below to continue shopping")) {
       throw new Blocked("Amazon is showing a CAPTCHA / automated-access page. The run stopped without retrying.");
     }
     if (res.status === 503 || low.includes("sorry! something went wrong")) {
