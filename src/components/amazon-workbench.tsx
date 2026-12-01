@@ -378,6 +378,7 @@ const optionLabels: Record<string, string> = {
   "option-3 brand+size+pack+title": "Brand + Size + Pack + Title",
   "agent:brand+title+size": "Brand + Title + Size",
   "agent:brand+size": "Brand + Size",
+  "agent:brand+variant+size": "Brand + Variant + Size",
   "agent:brand+size+pack+title": "Brand + Size + Pack + Title",
 };
 

@@ -63,7 +63,10 @@
   const weak = new Set(BRANDS.weakFirstWords.map(norm));
 
   function findBrand(title) {
-    const words = norm((title || "").replace(/\([^)]*\)/g, " ")).split(" ").filter((w) => w && w !== "-");
+    // "DUO / SUPERBRIGHT - ..." : the brand is after the slash
+    const head = (title || "").split(" - ")[0];
+    const named = head.includes("/") ? head.split("/").pop() + " " + (title || "").slice(head.length) : title;
+    const words = norm((named || "").replace(/\([^)]*\)/g, " ")).split(" ").filter((w) => w && w !== "-");
     if (!words.length) return "";
     const text = words.join(" ");
     for (const b of brandList) if (text === b || text.startsWith(b + " ")) return b;
@@ -101,7 +104,7 @@
   }
 
   const SIZE_TOKEN = /\b\d+(?:[.,]\d+)?\s*(?:ml|cl|l|ltr|g|kg|mg|oz|pk|pack|pcs?|sht|sheets?|ply|'s|s)\b|\bco:\w+|\bpm\s?\d+(?:\.\d+)?|\bFSC\b|[®^]/gi;
-  const GENERIC = new Set(["the", "and", "for", "with", "pack", "of", "new", "orig", "original", "wsl"]);
+  const GENERIC = new Set(["the", "and", "for", "with", "pack", "of", "new", "orig", "wsl"]);
   function titleWords(title, brand) {
     const bw = new Set(brand.toLowerCase().split(" "));
     return (title || "").replace(/\([^)]*\)/g, " ").replace(SIZE_TOKEN, " ").replace(/[-/:]/g, " ")
@@ -113,9 +116,11 @@
     const c = compact(candidateTitle);
     return Math.round((wanted.filter((w) => c.includes(w)).length / wanted.length) * 1000) / 1000;
   }
+  // The brand must be among the first 5 words of the Amazon title (where Amazon puts it), written as one word or
+  // several ("Superbright" = "Super Bright"). A brand word late in the title ("... Super Bright LED") does not count.
   function brandMatches(brand, title) {
-    const c = compact(title);
-    return brand.split(" ").every((w) => c.includes(compact(w)));
+    const head = compact((title || "").split(/\s+/).slice(0, 5).join(" "));
+    return head.includes(compact(brand));
   }
   function packCount(title) {
     const t = (title || "").toLowerCase();
@@ -131,8 +136,9 @@
     for (const el of doc.querySelectorAll('[data-component-type="s-search-result"][data-asin]')) {
       const asin = el.getAttribute("data-asin");
       if (!/^[A-Z0-9]{10}$/.test(asin || "")) continue;
-      const h2 = el.querySelector("h2");
-      const title = (h2 && (h2.getAttribute("aria-label") || h2.textContent) || "").replace(/^Sponsored Ad - /, "").replace(/\s+/g, " ").trim();
+      // Many cards have two headings: the brand ("Cushelle") and the product line. Read them all, not just the first.
+      const heads = [...el.querySelectorAll("h2")].map((h) => (h.getAttribute("aria-label") || h.textContent || "").trim()).filter(Boolean);
+      const title = [...new Set(heads)].join(" ").replace(/^Sponsored Ad - /, "").replace(/\s+/g, " ").trim();
       const priceEl = el.querySelector(".a-price:not(.a-text-price) .a-offscreen");
       const img = el.querySelector("img.s-image");
       out.push({ asin, title, url: `https://www.amazon.co.uk/dp/${asin}`, image: img ? img.getAttribute("src") : "",
@@ -175,7 +181,12 @@
     const words = titleWords(p.title, brand);
     const qsize = sz.kind === "count" ? (p.size.match(/\d+/) || [""])[0] + (/(pk|pack)/i.test(p.size) ? " pack" : "") : (p.size || "");
     const packN = String(p.pack || "").replace(/\D/g, "");
-    const options = [["brand+title+size", `${brand} ${words} ${qsize}`], ["brand+size", `${brand} ${qsize}`]];
+    // Supplier titles are often "PRODUCT - VARIANT" (ZOFLORA DISINFECTANT - LEMON ZING): Amazon titles lead with the
+    // variant ("Zoflora Lemon Zing ..."), so brand + variant + size is searched too (owner, 1 Dec 19:43).
+    const variant = p.title.includes(" - ") ? titleWords(p.title.split(" - ").slice(1).join(" "), brand) : "";
+    const options = [["brand+title+size", `${brand} ${words} ${qsize}`]];
+    if (variant && variant !== words) options.push(["brand+variant+size", `${brand} ${variant} ${qsize}`]);
+    options.push(["brand+size", `${brand} ${qsize}`]);
     if (packN && packN !== "1") options.push(["brand+size+pack+title", `${brand} ${qsize} pack of ${packN} ${words}`]);
     const out = { ...p, brand, brandSource: p.brand ? "file" : "title", sizeChecked: sz.kind !== "unchecked",
       status: "", message: "", searches: [], candidates: [] };

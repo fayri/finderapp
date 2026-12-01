@@ -1013,6 +1013,11 @@ def extract_amazon_candidates(html: str, ean: str) -> list[dict[str, Any]]:
             continue
         link = title_tag.find("a") or product.find("a", href=True)
         title = amazon_card_title(title_tag, link, image_tag)
+        # Cards often have a brand-only heading first ("Cushelle") and the product line in a second heading.
+        headings = [normalize_text(h.get("aria-label") or h.get_text(" ", strip=True)) for h in product.find_all("h2")]
+        headings = [h for h in dict.fromkeys(headings) if h]
+        if len(headings) > 1:
+            title = " ".join(headings)
         image_url = image_from_card(image_tag) if image_tag else ""
         href = str(link.get("href", "")) if link else ""
         asin = str(product.get("data-asin", "")).strip().upper()
