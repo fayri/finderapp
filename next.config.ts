@@ -4,6 +4,10 @@ const nextConfig: NextConfig = {
   cacheComponents: true,
   partialPrefetching: true,
   output: "standalone",
+  experimental: {
+    // A product search reads every Amazon results page (several minutes); the default 30 s proxy limit cut it off with HTTP 500.
+    proxyTimeout: 20 * 60 * 1000,
+  },
   async rewrites() {
     // BACKEND_URL is set in the Docker image (FastAPI matcher + MCP on 127.0.0.1:8001).
     const backend =
