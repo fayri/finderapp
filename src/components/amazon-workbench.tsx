@@ -330,6 +330,35 @@ function ImageFrame({ src, alt, label, width = 120, height = 120 }: { src: strin
   );
 }
 
+type AgentCandidate = { asin: string; title: string; url: string; image: string; price: string; priceSource?: string;
+  titleHit?: number; packCount?: number; searchedBy: string; fromMoreResults?: boolean; sponsored?: boolean };
+type AgentResult = { row: number; title: string; size: string; pack: string; ean: string; image: string; brand: string;
+  status: string; message: string; sizeChecked?: boolean; candidates: AgentCandidate[];
+  searches: Array<{ stage: string; query: string; pages: number; amazonNoResults: boolean; listings: number; brandAndSizeMatches: number }> };
+
+// Results of agent/amazon_search_runner (run by Claude in the user's own browser) -> the same table.
+function agentResultsToRows(data: unknown): AmazonMatchRow[] {
+  const list = (Array.isArray(data) ? data : (data as { results?: unknown[] })?.results) as AgentResult[] | undefined;
+  if (!Array.isArray(list)) throw new Error("expected a list of products");
+  return list.map((r, index) => {
+    const candidates: AmazonSearchCandidate[] = (r.candidates ?? []).map((c) => ({
+      asin: c.asin, title: c.title, amazonTitle: c.title, imageUrl: c.image, productUrl: c.url, price: c.price,
+      tier: (c.titleHit ?? 0) >= 0.66 ? "high" : "low", reason: "", titleScore: c.titleHit ?? 0, eanMatch: false,
+      brandMatch: true, sizeMatch: true, amazonPackCount: c.packCount, searchedBy: `agent:${c.searchedBy}`,
+      fromMoreResults: c.fromMoreResults, titleHit: c.titleHit, priceSource: c.priceSource,
+    }));
+    const used = (r.searches ?? []).filter((s) => s.brandAndSizeMatches > 0).map((s) => `agent:${s.stage}`);
+    return {
+      ean: r.ean ?? "", title: r.title ?? "", brand: r.brand ?? "", variant: "", size: r.size ?? "", pack: String(r.pack ?? ""),
+      regalImageUrl: r.image ?? "", rowNumber: r.row ?? index + 2, key: `agent-${r.row ?? index}`,
+      status: candidates.length ? (candidates.some((c) => c.tier === "high") ? "high" : "low") : r.status === "blocked" ? "blocked" : "not-found",
+      message: r.message ?? "", bestCandidate: candidates[0] ?? null, candidates, decision: null,
+      scannedCandidateCount: (r.searches ?? []).reduce((sum, s) => sum + (s.listings ?? 0), 0),
+      option: used.join(" + "), searchedQueries: r.searches, sizeChecked: r.sizeChecked,
+    };
+  });
+}
+
 const candidateKeyOf = (candidate: AmazonSearchCandidate) => candidate.asin || candidate.productUrl || candidate.title;
 
 // Only listings whose title has the supplier brand AND size (owner, 1 Dec 2026). Pack differences stay.
@@ -347,6 +376,9 @@ const optionLabels: Record<string, string> = {
   "option-1 brand+size+title": "Brand + Title + Size",
   "option-2 brand+size": "Brand + Size",
   "option-3 brand+size+pack+title": "Brand + Size + Pack + Title",
+  "agent:brand+title+size": "Brand + Title + Size",
+  "agent:brand+size": "Brand + Size",
+  "agent:brand+size+pack+title": "Brand + Size + Pack + Title",
 };
 
 function downloadSelected(results: AmazonMatchRow[], fileName: string): void {
@@ -1199,6 +1231,21 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
     }
   }
 
+  async function openResultsFile(event: React.ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    try {
+      const rows = agentResultsToRows(JSON.parse(await file.text()));
+      setResults(rows);
+      setUploadedFile(file);
+      setHasRun(true);
+      setErrorMessage(rows.length ? "" : "The results file has no products.");
+    } catch (error) {
+      setErrorMessage(`Could not read the results file: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
   function toggleSelected(rowNumber: number, key: string) {
     setResults((current) =>
       current.map((result) => {
@@ -1418,6 +1465,13 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
             {isRunning ? "Searching…" : "Start matching"}
             {!isRunning ? <ArrowRight size={17} /> : null}
           </button>
+        </div>
+        <div className="run-estimate" style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "8px" }}>
+          <span>Results from Claude&apos;s search in your browser (a .json file)?</span>
+          <label className="secondary-button" style={{ cursor: "pointer", padding: "6px 12px" }}>
+            <Upload size={14} aria-hidden="true" /> Open results file
+            <input type="file" accept=".json,application/json" style={{ display: "none" }} onChange={openResultsFile} disabled={isRunning} />
+          </label>
         </div>
         {source && queueSize > 0 ? (
           <p className="run-estimate">{queueSize} unique {queueSize === 1 ? "product" : "products"} · duplicate rows share a result · up to five Amazon searches per product</p>
