@@ -149,6 +149,13 @@ label:focus-visible {
   background: var(--green);
 }
 
+.build-version-time {
+  color: #68738a;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+
 .build-version code {
   color: var(--navy);
   font-family: var(--font-geist-mono), monospace;

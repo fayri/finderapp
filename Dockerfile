@@ -10,7 +10,10 @@ COPY package.json package-lock.json ./
 RUN npm ci
 COPY . .
 ENV BACKEND_URL=http://127.0.0.1:8001
-RUN npm run build
+# Build stamp (top right of every page). Render passes RENDER_GIT_COMMIT to Docker builds as a build argument.
+ARG RENDER_GIT_COMMIT
+ENV RENDER_GIT_COMMIT=${RENDER_GIT_COMMIT}
+RUN BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)" npm run build
 
 FROM node:22-bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends python3 python3-venv ca-certificates tini \
