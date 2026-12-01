@@ -34,7 +34,15 @@
     if (wait > 0) await sleep(wait);
     last = Date.now();
     F.requests++;
-    const res = await fetch(path, { credentials: "include" });
+    let res;
+    for (let attempt = 0; ; attempt++) {
+      try { res = await fetch(path, { credentials: "include" }); break; }
+      catch (e) { // network drop (not an Amazon check page): wait and try again, 3 times
+        if (attempt >= 3) throw e;
+        F.retries = (F.retries || 0) + 1;
+        await sleep([10000, 30000, 60000][attempt]);
+      }
+    }
     const text = await res.text();
     const low = text.toLowerCase();
     if (res.url.includes("validateCaptcha") || low.includes("enter the characters you see below") ||
