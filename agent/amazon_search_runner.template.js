@@ -205,8 +205,26 @@
     return out;
   }
 
+  // UK delivery address + GBP, set automatically when Amazon shows another country (no human step needed).
+  async function ensureUk() {
+    const doc = await get("/s?k=test");
+    const deliver = ((doc.querySelector("#glow-ingress-line2") || {}).textContent || "").trim();
+    if (/\b[A-Z]{1,2}\d[A-Z\d]?\s*\d?[A-Z]{0,2}\b/.test(deliver) && !/pakistan|germany|united states/i.test(deliver)) { F.deliver = deliver; return; }
+    const r = await fetch("/portal-migration/hz/glow/get-rendered-address-selections?deviceType=desktop&pageType=Search&actionSource=glow", { credentials: "include" });
+    const t = await r.text();
+    const m = t.match(/anti-csrftoken-a2z[^>]*content="([^"]+)"/) || t.match(/anti-csrftoken-a2z"\s*:\s*"([^"]+)"/);
+    if (!m) { F.deliver = `${deliver} (UK address could not be set)`; return; }
+    const body = new URLSearchParams({ locationType: "LOCATION_INPUT", zipCode: "__POSTCODE__", storeContext: "generic", deviceType: "web",
+      pageType: "Search", actionSource: "glow", almBrandId: "undefined" });
+    await fetch("/portal-migration/hz/glow/address-change?actionSource=glow", { method: "POST", credentials: "include",
+      headers: { "anti-csrftoken-a2z": m[1], "content-type": "application/x-www-form-urlencoded" }, body: body.toString() });
+    document.cookie = "i18n-prefs=GBP; domain=.amazon.co.uk; path=/";
+    F.deliver = "set to __POSTCODE__";
+  }
+
   (async () => {
     try {
+      await ensureUk();
       for (const p of PRODUCTS) {
         F.current = p.title;
         F.results.push(await searchProduct(p));

@@ -60,6 +60,7 @@ def main() -> None:
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--gap-ms", type=int, default=3000)
     ap.add_argument("--max-pages", type=int, default=20)
+    ap.add_argument("--postcode", default="EC1A 1BB")
     a = ap.parse_args()
     rows = read_rows(Path(a.source))[a.start:]
     if a.limit:
@@ -68,7 +69,8 @@ def main() -> None:
     js = (HERE / "amazon_search_runner.template.js").read_text(encoding="utf-8")
     js = (js.replace("__PRODUCTS__", json.dumps(rows, ensure_ascii=False))
             .replace("__BRANDS__", json.dumps({k: brands[k] for k in ("multiWordBrands", "weakFirstWords")}))
-            .replace("__GAP_MS__", str(a.gap_ms)).replace("__MAX_PAGES__", str(a.max_pages)))
+            .replace("__GAP_MS__", str(a.gap_ms)).replace("__MAX_PAGES__", str(a.max_pages))
+            .replace("__POSTCODE__", a.postcode))
     Path(a.out).write_text(js, encoding="utf-8")
     print(f"{len(rows)} products -> {a.out} ({len(js)} bytes)")
 
