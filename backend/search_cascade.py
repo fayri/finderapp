@@ -1,7 +1,7 @@
 """Amazon UK title search in the owner's priority order (owner, 1 Dec 2026).
 
-    Option 1  Brand + Size
-    Option 2  Brand + Size + Title
+    Option 1  Brand + Title + Size
+    Option 2  Brand + Size
     Option 3  Brand + Size + Pack + Title
     Option 4  Image: the supplier photo is shown next to every Amazon photo for the visual check
               (skipped when the supplier row has no photo).
@@ -10,7 +10,9 @@
 - Pack differences are the same product (6 x 500ml, 500ml x 6, 500ml - 6 pack, pack of 12): kept, pack shown.
 - Every results page of an option is read (up to AMAZON_MAX_PAGES), including Amazon's extra results
   ("Results for similar searches", "More results") shown when Amazon says "No results for ...".
-- The next option runs only when the current one found no listing with the brand and the size.
+- Brand and size are required; title and pack are optional (owner, 1 Dec 2026 17:08: "search using any pattern").
+  The next option runs until a listing has the brand, the size AND most of the title words (a close match);
+  listings with brand + size from every option run are kept (no cap), closest title first.
 - No cap on how many matches are returned (not 5 only).
 """
 from __future__ import annotations
@@ -69,9 +71,10 @@ def build_options(brand: str, size: str, pack: str, title: str) -> list[tuple[st
     query_size = size_for_query(size)
     words = title_words(title, brand)
     pack_n = re.sub(r"\D", "", str(pack or ""))
+    # Order (owner, 1 Dec 17:08: any pattern, brand + size required): the most specific search first, then the broad one.
     options = [
-        ("option-1 brand+size", f"{brand} {query_size}"),
-        ("option-2 brand+size+title", f"{brand} {query_size} {words}"),
+        ("option-1 brand+size+title", f"{brand} {words} {query_size}"),
+        ("option-2 brand+size", f"{brand} {query_size}"),
     ]
     if pack_n and pack_n != "1":
         options.append(("option-3 brand+size+pack+title", f"{brand} {query_size} pack of {pack_n} {words}"))
@@ -82,6 +85,22 @@ def build_options(brand: str, size: str, pack: str, title: str) -> list[tuple[st
             seen.add(query.casefold())
             out.append((stage, query))
     return out
+
+
+_GENERIC = {"the", "and", "for", "with", "pack", "pk", "of", "x", "new", "orig", "original", "wsl"}
+
+
+def title_hit(product_title: str, brand: str, candidate_title: str) -> float:
+    """Share of the supplier's product words (no brand, size, codes) that appear in the Amazon title."""
+    wanted = [w for w in re.findall(r"[a-z]{3,}", title_words(product_title, brand).lower()) if w not in _GENERIC]
+    if not wanted:
+        return 1.0
+    # Compare against the title with spaces and punctuation removed, so "Hand Wash" = HANDWASH and "Anti-Bac" = ANTI BAC.
+    compact = re.sub(r"[^a-z]", "", (candidate_title or "").lower())
+    return round(sum(1 for w in wanted if w in compact) / len(wanted), 3)
+
+
+CLOSE_MATCH = float(os.environ.get("CLOSE_MATCH_TITLE_SHARE", "0.66"))
 
 
 def has_next_page(html: str) -> bool:
@@ -146,31 +165,41 @@ def run_cascade(
 
     searched: list[dict[str, Any]] = []
     scanned = 0
-    matches: list[dict[str, Any]] = []
-    used_option = ""
+    found: dict[str, dict[str, Any]] = {}
+    used_options: list[str] = []
     try:
         for stage, query in build_options(brand, raw_size, product.pack, product.title):
             result = read_option(query, product.ean, fetch, max_pages)
             scanned += len(result["candidates"])
-            kept = []
+            kept = 0
+            close = 0
             for card in result["candidates"]:
                 classified = main.classify_candidate(effective, card)
-                if classified["brandMatch"] and (classified["sizeMatch"] or not size_checkable):
-                    classified["searchedBy"] = stage
-                    classified["fromMoreResults"] = bool(card.get("moreResults"))
-                    kept.append(classified)
+                if not (classified["brandMatch"] and (classified["sizeMatch"] or not size_checkable)):
+                    continue
+                key = classified.get("asin") or classified.get("productUrl") or classified.get("title", "")
+                classified["searchedBy"] = stage
+                classified["fromMoreResults"] = bool(card.get("moreResults"))
+                classified["titleHit"] = title_hit(product.title, brand, classified.get("amazonTitle") or classified.get("title", ""))
+                kept += 1
+                close += classified["titleHit"] >= CLOSE_MATCH
+                if key not in found:
+                    found[key] = classified
             searched.append({"stage": stage, "query": query, "pages": result["pages"],
                              "amazonNoResults": result["amazonNoResults"], "listings": len(result["candidates"]),
-                             "brandAndSizeMatches": len(kept)})
+                             "brandAndSizeMatches": kept, "closeTitleMatches": close})
             if kept:
-                matches, used_option = kept, stage
+                used_options.append(stage)
+            if any(c["titleHit"] >= CLOSE_MATCH for c in found.values()):
                 break
+        matches = list(found.values())
+        used_option = " + ".join(used_options)
     except main.AmazonBlocked as error:
-        return {**base, "status": "blocked", "message": str(error), "bestCandidate": None, "candidates": matches,
-                "scannedCandidateCount": scanned, "searchedQueries": searched, "option": used_option}
+        return {**base, "status": "blocked", "message": str(error), "bestCandidate": None, "candidates": list(found.values()),
+                "scannedCandidateCount": scanned, "searchedQueries": searched, "option": " + ".join(used_options)}
     except (RuntimeError, ValueError) as error:
-        return {**base, "status": "error", "message": str(error), "bestCandidate": None, "candidates": matches,
-                "scannedCandidateCount": scanned, "searchedQueries": searched, "option": used_option}
+        return {**base, "status": "error", "message": str(error), "bestCandidate": None, "candidates": list(found.values()),
+                "scannedCandidateCount": scanned, "searchedQueries": searched, "option": " + ".join(used_options)}
 
     if not matches:
         return {**base, "status": "not-found",
@@ -178,10 +207,12 @@ def run_cascade(
                            f"after {len(searched)} search option(s).",
                 "bestCandidate": None, "candidates": [], "scannedCandidateCount": scanned,
                 "searchedQueries": searched, "option": ""}
-    matches.sort(key=main.candidate_sort_key, reverse=True)
+    matches.sort(key=lambda c: (c.get("titleHit", 0), main.candidate_sort_key(c)), reverse=True)
     best = matches[0]
     note = "" if size_checkable else f" Size '{raw_size}' could not be checked automatically; check it by eye."
     return {**base, "status": best["tier"],
-            "message": f"{len(matches)} listing(s) with brand {brand} and size {raw_size} found by {used_option}.{note}",
+            "message": f"{len(matches)} listing(s) with brand {brand} and size {raw_size} found by {used_option}."
+                       + ("" if any(c.get("titleHit", 0) >= CLOSE_MATCH for c in matches)
+                          else " None has most of the title words: check by eye.") + note,
             "bestCandidate": best, "candidates": matches, "scannedCandidateCount": scanned,
             "searchedQueries": searched, "option": used_option}

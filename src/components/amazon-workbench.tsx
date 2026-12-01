@@ -344,9 +344,9 @@ function selectedListings(result: AmazonMatchRow): AmazonSearchCandidate[] {
 }
 
 const optionLabels: Record<string, string> = {
-  "option-1 brand+size": "Option 1 · Brand + Size",
-  "option-2 brand+size+title": "Option 2 · Brand + Size + Title",
-  "option-3 brand+size+pack+title": "Option 3 · Brand + Size + Pack + Title",
+  "option-1 brand+size+title": "Brand + Title + Size",
+  "option-2 brand+size": "Brand + Size",
+  "option-3 brand+size+pack+title": "Brand + Size + Pack + Title",
 };
 
 function downloadSelected(results: AmazonMatchRow[], fileName: string): void {
@@ -398,7 +398,7 @@ function MatchResultsTable({
         <strong style={{ color: "#1e293b", fontSize: "13px" }}>
           {pending ? "Searching…" : `${matches.length} Amazon listing${matches.length === 1 ? "" : "s"} with the same brand and size`}
         </strong>
-        {result.option ? <span>Found by {optionLabels[result.option] ?? result.option}</span> : null}
+        {result.option ? <span>Found by {result.option.split(" + ").map((o) => optionLabels[o] ?? o).join(", ")}</span> : null}
         {typeof result.scannedCandidateCount === "number" ? <span>{result.scannedCandidateCount} listings read</span> : null}
         {matches.length ? <span>{keys.filter((key) => selected.has(key)).length} selected</span> : null}
         {result.sizeChecked === false && result.size ? <span style={{ color: "#b45309" }}>Size “{result.size}” not checked automatically: check by eye</span> : null}
@@ -452,6 +452,7 @@ function MatchResultsTable({
                     <td style={cell}>{pack}</td>
                     <td style={{ ...cell, fontSize: "11px", color: "#475569" }}>
                       {optionLabels[candidate.searchedBy] ?? candidate.searchedBy}
+                      {typeof candidate.titleHit === "number" ? <div>Title words {Math.round(candidate.titleHit * 100)}%</div> : null}
                       {candidate.fromMoreResults ? <div style={{ color: "#b45309" }}>from Amazon&apos;s “more results”</div> : null}
                     </td>
                   </tr>
@@ -1407,7 +1408,7 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
           <div className="crawl-note">
             <Clock3 size={17} aria-hidden="true" />
             <span>
-              Search order for each product: (1) brand + size, (2) brand + size + title, (3) brand + size + pack + title. Every Amazon results page is read, including Amazon&apos;s &ldquo;more results&rdquo;; the next option runs only when no listing has the same brand and size. Only listings with the same brand AND size are shown; a different pack size (6 x 250ml, pack of 12) is the same product. Compare the supplier photo with each Amazon photo, tick the listings that are the same product (any number) and download them. When the file has no brand, it is read from the title. Amazon requests stay at least 3 seconds apart; a CAPTCHA stops the batch. Up to {MAX_PRODUCTS_PER_RUN} unique products per run.
+              Search for each product: (1) brand + title + size, (2) brand + size, (3) brand + size + pack + title. Brand and size are required, title and pack are optional. Every Amazon results page is read, including Amazon&apos;s &ldquo;more results&rdquo;; the next search runs until a listing also has most of the title words. Listings closest to the title come first. Only listings with the same brand AND size are shown; a different pack size (6 x 250ml, pack of 12) is the same product. Compare the supplier photo with each Amazon photo, tick the listings that are the same product (any number) and download them. When the file has no brand, it is read from the title. Amazon requests stay at least 3 seconds apart; a CAPTCHA stops the batch. Up to {MAX_PRODUCTS_PER_RUN} unique products per run.
             </span>
           </div>
           <button type="button" className="primary-button start-button" onClick={startMatching} disabled={!source || isParsing || isRunning || queueSize === 0}>

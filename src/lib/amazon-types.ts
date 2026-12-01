@@ -46,6 +46,7 @@ export interface AmazonSearchCandidate {
   // Selection state for UI
   isSelected?: boolean;
   fromMoreResults?: boolean;
+  titleHit?: number;
 }
 
 export interface AmazonOfferDetailsResponse {

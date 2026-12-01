@@ -51,11 +51,51 @@ def page_is_blocked(html: str) -> bool:
     return any(marker in lowered for marker in BLOCK_MARKERS)
 
 
+UK_POSTCODE = os.environ.get("AMAZON_UK_POSTCODE", "EC1A 1BB")
+_uk_state: dict = {"done": False, "result": ""}
+
+# Sets a UK delivery address and GBP on the Amazon session (like a visitor typing a postcode in "Deliver to").
+# Without it a server outside the UK (Render Frankfurt) gets search pages without prices.
+_UK_EVAL = (
+    "(async()=>{const r=await fetch('/portal-migration/hz/glow/get-rendered-address-selections?deviceType=desktop"
+    "&pageType=Search&actionSource=glow',{credentials:'include'});const t=await r.text();"
+    "const m=t.match(/anti-csrftoken-a2z[^>]*content=\\\"([^\\\"]+)\\\"/)||t.match(/anti-csrftoken-a2z\\\"\\s*:\\s*\\\"([^\\\"]+)/);"
+    "if(!m)return 'no-token '+r.status;"
+    "const b=new URLSearchParams({locationType:'LOCATION_INPUT',zipCode:'%s',storeContext:'generic',deviceType:'web',"
+    "pageType:'Search',actionSource:'glow',almBrandId:'undefined'});"
+    "const p=await fetch('/portal-migration/hz/glow/address-change?actionSource=glow',{method:'POST',credentials:'include',"
+    "headers:{'anti-csrftoken-a2z':m[1],'content-type':'application/x-www-form-urlencoded'},body:b.toString()});"
+    "document.cookie='i18n-prefs=GBP; domain=.amazon.co.uk; path=/';"
+    "return 'address-change '+p.status+' '+(await p.text()).slice(0,120)})()"
+)
+
+
+def ensure_uk_location(force: bool = False) -> str:
+    """Best effort, once per server start (or when forced). Returns what happened."""
+    if _uk_state["done"] and not force:
+        return _uk_state["result"]
+    _uk_state["done"] = True
+    try:
+        os.makedirs(OBSCURA_STORAGE_DIR, exist_ok=True)
+        out = subprocess.run(
+            [OBSCURA_BIN, "fetch", "https://www.amazon.co.uk/", "--quiet", "--storage-dir", OBSCURA_STORAGE_DIR,
+             "--timeout", str(OBSCURA_TIMEOUT_SECONDS), "--eval", _UK_EVAL % UK_POSTCODE],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=OBSCURA_TIMEOUT_SECONDS + 30, check=False,
+        )
+        _uk_state["result"] = (out.stdout.strip() or out.stderr.strip())[:300]
+    except Exception as error:  # noqa: BLE001 - never stop a search over this
+        _uk_state["result"] = f"{type(error).__name__}: {error}"
+    return _uk_state["result"]
+
+
 def fetch_with_obscura(url: str) -> str:
     """Load url in Obscura and return the rendered HTML. Raises AmazonPageBlocked / AmazonPageError."""
     if not obscura_available():
         raise AmazonPageError("The Obscura browser is not installed on this server (OBSCURA_BIN).")
     os.makedirs(OBSCURA_STORAGE_DIR, exist_ok=True)
+    if os.environ.get("AMAZON_SET_UK_LOCATION", "1") == "1":
+        ensure_uk_location()
     command = [
         OBSCURA_BIN,
         "fetch",
@@ -114,6 +154,17 @@ def obscura_selftest() -> dict:
         info["versionExit"] = out.returncode
     except Exception as error:  # noqa: BLE001 - report anything
         info["versionError"] = f"{type(error).__name__}: {error}"
+    info["ukLocation"] = ensure_uk_location(force=True)
+    try:
+        probe = ("JSON.stringify({deliver:(document.querySelector('#glow-ingress-line2')||{}).textContent||'',"
+                 "prices:document.querySelectorAll('.s-search-result .a-price .a-offscreen').length,"
+                 "cards:document.querySelectorAll('[data-component-type=s-search-result]').length})")
+        out = subprocess.run([OBSCURA_BIN, "fetch", "https://www.amazon.co.uk/s?k=zoflora+120ml", "--quiet", "--timeout", "25",
+                              "--storage-dir", OBSCURA_STORAGE_DIR, "--eval", probe],
+                             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=45, check=False)
+        info["searchProbe"] = out.stdout.strip()[:300] or out.stderr.strip()[-300:]
+    except Exception as error:  # noqa: BLE001
+        info["searchProbeError"] = f"{type(error).__name__}: {error}"
     try:
         out = subprocess.run([OBSCURA_BIN, "fetch", "https://www.amazon.co.uk/", "--quiet", "--timeout", "25",
                               "--storage-dir", OBSCURA_STORAGE_DIR, "--eval", "document.title"],

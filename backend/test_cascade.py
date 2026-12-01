@@ -50,40 +50,44 @@ def product(**kw) -> main.MatchRequest:
 
 
 class CascadeTests(unittest.TestCase):
-    def test_option_1_stops_and_keeps_only_brand_and_size(self):
+    Q1 = "Carex HANDWASH SENSITIVE ANTI BAC 250ml"   # brand + title + size
+    Q2 = "Carex 250ml"                               # brand + size
+
+    def test_specific_search_first_keeps_only_brand_and_size_and_stops_on_close_match(self):
         amazon = FakeAmazon({
-            ("Carex 250ml", 1): page([
+            (self.Q1, 1): page([
                 card("B000000001", "Carex Sensitive Antibacterial Hand Wash 250ml"),
-                card("B000000002", "Carex Sensitive Hand Wash 6 x 250ml"),
+                card("B000000002", "Carex Sensitive Anti-Bac Hand Wash 6 x 250ml"),
                 card("B000000003", "Carex Sensitive Hand Wash 500ml"),
                 card("B000000004", "Dettol Sensitive Hand Wash 250ml"),
             ], next_page=True),
-            ("Carex 250ml", 2): page([card("B000000005", "Carex Aloe Vera Hand Wash 250 ml Pack of 12")]),
+            (self.Q1, 2): page([card("B000000005", "Carex Aloe Vera Hand Wash 250 ml Pack of 12")]),
         })
         r = search_cascade.run_cascade(product(), fetch=amazon, max_pages=20)
         asins = [c["asin"] for c in r["candidates"]]
-        self.assertEqual(r["option"], "option-1 brand+size")
+        self.assertEqual(r["option"], "option-1 brand+size+title")
         self.assertEqual(set(asins), {"B000000001", "B000000002", "B000000005"})  # 500ml and Dettol dropped
-        self.assertEqual(amazon.calls, [("Carex 250ml", 1), ("Carex 250ml", 2)])  # every page, then stop
-        self.assertEqual(asins[-1], "B000000005")  # the other variant ranks below the sensitive ones
+        self.assertEqual(amazon.calls, [(self.Q1, 1), (self.Q1, 2)])  # every page, close match found: stop
+        self.assertEqual(asins[-1], "B000000005")  # other scent last
+        self.assertEqual(r["candidates"][0]["titleHit"], 1.0)
         self.assertEqual(r["imageCheck"], "compare the supplier photo with each Amazon photo")
 
-    def test_no_results_goes_to_next_option_but_reads_more_results(self):
-        q2 = "Carex 250ml HANDWASH SENSITIVE ANTI BAC"
+    def test_brand_and_size_without_title_words_runs_the_next_search_and_keeps_both(self):
         amazon = FakeAmazon({
-            ("Carex 250ml", 1): page([card("B000000009", "Palmolive Hand Wash 250ml")], no_results=True),
-            (q2, 1): page([card("B000000010", "Carex Sensitive Anti-Bac Handwash 250ml")]),
+            (self.Q1, 1): page([card("B000000009", "Carex Aloe Vera Hand Wash 250ml")]),
+            (self.Q2, 1): page([card("B000000010", "Carex Sensitive Anti-Bac Handwash 250ml"),
+                                card("B000000009", "Carex Aloe Vera Hand Wash 250ml")]),
         })
         r = search_cascade.run_cascade(product(), fetch=amazon, max_pages=20)
-        self.assertEqual(r["option"], "option-2 brand+size+title")
-        self.assertTrue(r["searchedQueries"][0]["amazonNoResults"])
-        self.assertEqual(r["searchedQueries"][0]["listings"], 1)  # the "more results" card was read
-        self.assertEqual([c["asin"] for c in r["candidates"]], ["B000000010"])
+        self.assertEqual(r["option"], "option-1 brand+size+title + option-2 brand+size")
+        self.assertEqual([c["asin"] for c in r["candidates"]], ["B000000010", "B000000009"])  # closest title first
+        self.assertEqual(len(amazon.calls), 2)  # option 3 not needed
 
-    def test_more_results_close_match_counts(self):
-        amazon = FakeAmazon({("Carex 250ml", 1): page([card("B000000011", "Carex Hand Wash 250ml")], no_results=True)})
+    def test_no_results_reads_more_results(self):
+        amazon = FakeAmazon({(self.Q1, 1): page([card("B000000011", "Carex Sensitive Anti Bac Hand Wash 250ml")], no_results=True)})
         r = search_cascade.run_cascade(product(), fetch=amazon, max_pages=20)
-        self.assertEqual(r["option"], "option-1 brand+size")
+        self.assertTrue(r["searchedQueries"][0]["amazonNoResults"])
+        self.assertEqual(r["option"], "option-1 brand+size+title")
         self.assertTrue(r["candidates"][0]["fromMoreResults"])
 
     def test_all_options_fail(self):
@@ -91,7 +95,7 @@ class CascadeTests(unittest.TestCase):
         r = search_cascade.run_cascade(product(), fetch=amazon, max_pages=20)
         self.assertEqual(r["status"], "not-found")
         self.assertEqual([s["stage"] for s in r["searchedQueries"]],
-                         ["option-1 brand+size", "option-2 brand+size+title", "option-3 brand+size+pack+title"])
+                         ["option-1 brand+size+title", "option-2 brand+size", "option-3 brand+size+pack+title"])
         self.assertIn("pack of 6", r["searchedQueries"][2]["query"])
 
     def test_pack_one_has_no_option_3_and_no_photo_skips_image(self):
@@ -144,7 +148,7 @@ class McpTests(unittest.TestCase):
     def test_tools_over_http(self):
         os.environ["MCP_TOKEN"] = "testtoken"
         import server  # first import adds /mcp/<MCP_TOKEN>
-        amazon = FakeAmazon({("Carex 250ml", 1): page([card("B000000001", "Carex Sensitive Hand Wash 250ml")])})
+        amazon = FakeAmazon({("Carex HANDWASH SENSITIVE ANTI BAC 250ml", 1): page([card("B000000001", "Carex Sensitive Anti-Bac Hand Wash 250ml")])})
         original = main.fetch_amazon_page
         main.fetch_amazon_page = amazon
         try:
