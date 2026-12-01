@@ -1035,7 +1035,19 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
     setErrorMessage("");
   }
 
+  // Owner, 1 Dec 2026: searching from the server (Render, Frankfurt) times out and shows non-UK results, so the
+  // search runs in the owner's own browser through Claude (agent/README.md). Set NEXT_PUBLIC_SERVER_SEARCH=1 to
+  // bring the server search back.
+  const serverSearch = process.env.NEXT_PUBLIC_SERVER_SEARCH === "1";
+
   async function startMatching() {
+    if (!serverSearch) {
+      setErrorMessage(
+        "Searching runs in your own browser through Claude (UK address, £ prices): ask Claude in the chat to search this file. " +
+          "When it sends you the results file, open it here with \"Open results file\".",
+      );
+      return;
+    }
     if (!source || !mapping || isRunning) return;
     setErrorMessage("");
     const products = mappedProducts(source, mapping);
