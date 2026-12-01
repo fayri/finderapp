@@ -1529,7 +1529,11 @@ def discover_product_brand(product: MatchRequest, candidates_by_key: dict[str, d
 
 
 @app.get("/health")
-def health():
+def health(deep: int = 0):
+    if deep:
+        from amazon_fetch import obscura_selftest
+
+        return {"status": "ok", "fetcher": FETCHER, "obscura": obscura_selftest()}
     return {"status": "ok"}
 
 
@@ -1539,7 +1543,12 @@ def match_product(product: MatchRequest):
         # Owner's search order (1 Dec 2026): brand+size, then +title, then +pack+title. See search_cascade.py.
         from search_cascade import run_cascade
 
-        return run_cascade(product)
+        try:
+            return run_cascade(product)
+        except Exception as error:  # never a bare HTTP 500: show the reason on the page
+            return {"status": "error", "message": f"Matcher error: {type(error).__name__}: {error}",
+                    "regalImageUrl": product.regal_image_url, "bestCandidate": None, "candidates": [],
+                    "scannedCandidateCount": 0, "searchedQueries": [], "discoveredBrand": ""}
     return legacy_match_product(product)
 
 

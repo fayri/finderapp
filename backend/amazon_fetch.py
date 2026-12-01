@@ -73,11 +73,15 @@ def fetch_with_obscura(url: str) -> str:
             command,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=OBSCURA_TIMEOUT_SECONDS + 20,
             check=False,
         )
     except subprocess.TimeoutExpired as error:
         raise AmazonPageError("Amazon UK took too long to load.") from error
+    except OSError as error:  # binary missing, not executable, or a library it needs is missing
+        raise AmazonPageError(f"Obscura could not start: {error}") from error
     if completed.returncode != 0:
         detail = (completed.stderr or completed.stdout or "").strip().splitlines()[-1:] or [""]
         raise AmazonPageError(f"Obscura could not load the page: {detail[0][:200]}")
@@ -98,3 +102,25 @@ def fetch_with_obscura(url: str) -> str:
             "Amazon is showing a CAPTCHA or an automated-access page. The lookup stopped without retrying."
         )
     return html
+
+
+def obscura_selftest() -> dict:
+    """Used by /health?deep=1: is the binary there, does it start, can it load a page."""
+    info: dict = {"bin": OBSCURA_BIN, "found": obscura_available()}
+    try:
+        out = subprocess.run([OBSCURA_BIN, "--version"], capture_output=True, text=True, encoding="utf-8",
+                             errors="replace", timeout=20, check=False)
+        info["version"] = (out.stdout or out.stderr).strip()[:200]
+        info["versionExit"] = out.returncode
+    except Exception as error:  # noqa: BLE001 - report anything
+        info["versionError"] = f"{type(error).__name__}: {error}"
+    try:
+        out = subprocess.run([OBSCURA_BIN, "fetch", "https://www.amazon.co.uk/", "--quiet", "--timeout", "25",
+                              "--storage-dir", OBSCURA_STORAGE_DIR, "--eval", "document.title"],
+                             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=45, check=False)
+        info["amazonTitle"] = out.stdout.strip()[:200]
+        info["amazonExit"] = out.returncode
+        info["amazonStderr"] = out.stderr.strip()[-300:]
+    except Exception as error:  # noqa: BLE001
+        info["amazonError"] = f"{type(error).__name__}: {error}"
+    return info
