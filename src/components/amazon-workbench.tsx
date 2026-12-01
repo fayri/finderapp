@@ -1,6 +1,7 @@
 "use client";
 
 import { useRef, useState } from "react";
+import type React from "react";
 import Link from "next/link";
 import { ToolNavigation } from "@/components/tool-navigation";
 import {
@@ -90,7 +91,7 @@ function imageSource(src: string): string {
   return src;
 }
 
-const MAX_PRODUCTS_PER_RUN = 100;
+const MAX_PRODUCTS_PER_RUN = 1000; // owner, 1 Dec 2026: 500 to 1,000+ products per run
 const MAX_CONCURRENT_PRODUCTS = 2;
 
 interface ColumnMapping {
@@ -329,6 +330,141 @@ function ImageFrame({ src, alt, label, width = 120, height = 120 }: { src: strin
   );
 }
 
+const candidateKeyOf = (candidate: AmazonSearchCandidate) => candidate.asin || candidate.productUrl || candidate.title;
+
+// Only listings whose title has the supplier brand AND size (owner, 1 Dec 2026). Pack differences stay.
+function brandAndSizeMatches(result: AmazonMatchRow): AmazonSearchCandidate[] {
+  const options = result.candidates.length ? result.candidates : result.bestCandidate ? [result.bestCandidate] : [];
+  return options.filter((option) => option.brandMatch === true && option.sizeMatch === true);
+}
+
+function selectedListings(result: AmazonMatchRow): AmazonSearchCandidate[] {
+  const keys = new Set(result.selectedCandidateKeys ?? []);
+  return brandAndSizeMatches(result).filter((candidate) => keys.has(candidateKeyOf(candidate)));
+}
+
+const optionLabels: Record<string, string> = {
+  "option-1 brand+size": "Option 1 · Brand + Size",
+  "option-2 brand+size+title": "Option 2 · Brand + Size + Title",
+  "option-3 brand+size+pack+title": "Option 3 · Brand + Size + Pack + Title",
+};
+
+function downloadSelected(results: AmazonMatchRow[], fileName: string): void {
+  const headers = [
+    "Row", "EAN", "Brand", "Supplier title", "Size", "Pack", "Supplier image",
+    "Amazon ASIN", "Amazon title", "Amazon price", "Amazon pack", "Amazon URL", "Amazon image", "Found by", "From more results",
+  ];
+  const rows = results.flatMap((result) =>
+    selectedListings(result).map((candidate) =>
+      [
+        String(result.rowNumber), result.ean, result.brand, result.title, result.size, result.pack, result.regalImageUrl,
+        candidate.asin, candidate.amazonTitle || candidate.title, candidate.price,
+        candidate.amazonPackCount && candidate.amazonPackCount > 1 ? `Pack of ${candidate.amazonPackCount}` : "Single",
+        candidate.productUrl, candidate.imageUrl, optionLabels[candidate.searchedBy] ?? candidate.searchedBy,
+        candidate.fromMoreResults ? "yes" : "",
+      ].map((value) => formulaSafe(String(value ?? ""))),
+    ),
+  );
+  const csv = Papa.unparse([headers, ...rows], { quotes: true });
+  const blob = new Blob([`﻿${csv}`], { type: "text/csv;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = `${fileName.replace(/\.[^.]+$/, "") || "amazon-matches"}-selected.csv`;
+  anchor.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function MatchResultsTable({
+  result,
+  onToggle,
+  onToggleAll,
+}: {
+  result: AmazonMatchRow;
+  onToggle: (key: string) => void;
+  onToggleAll: (keys: string[], select: boolean) => void;
+}) {
+  const matches = brandAndSizeMatches(result);
+  const selected = new Set(result.selectedCandidateKeys ?? []);
+  const keys = matches.map(candidateKeyOf);
+  const allSelected = keys.length > 0 && keys.every((key) => selected.has(key));
+  const pending = result.status === "pending";
+  const cell: React.CSSProperties = { padding: "10px 8px", verticalAlign: "middle", borderBottom: "1px solid #eef2f6" };
+  const head: React.CSSProperties = { padding: "8px", textAlign: "left", fontSize: "11px", fontWeight: 600, color: "#64748b", textTransform: "uppercase", letterSpacing: "0.4px" };
+
+  return (
+    <div style={{ padding: "0 16px 16px" }}>
+      <div style={{ display: "flex", flexWrap: "wrap", gap: "8px 16px", alignItems: "baseline", fontSize: "12px", color: "#475569", marginBottom: "8px" }}>
+        <strong style={{ color: "#1e293b", fontSize: "13px" }}>
+          {pending ? "Searching…" : `${matches.length} Amazon listing${matches.length === 1 ? "" : "s"} with the same brand and size`}
+        </strong>
+        {result.option ? <span>Found by {optionLabels[result.option] ?? result.option}</span> : null}
+        {typeof result.scannedCandidateCount === "number" ? <span>{result.scannedCandidateCount} listings read</span> : null}
+        {matches.length ? <span>{keys.filter((key) => selected.has(key)).length} selected</span> : null}
+        {result.sizeChecked === false && result.size ? <span style={{ color: "#b45309" }}>Size “{result.size}” not checked automatically: check by eye</span> : null}
+      </div>
+      {!pending && !matches.length ? (
+        <p style={{ margin: 0, fontSize: "13px", color: "#64748b" }}>
+          {result.message || "No listing with the same brand and size was found."}{" "}
+          <a href={amazonSearchUrl(result)} target="_blank" rel="noreferrer" style={{ color: "#3b82f6" }}>Search Amazon UK <ExternalLink size={12} aria-hidden="true" /></a>
+        </p>
+      ) : null}
+      {matches.length ? (
+        <div style={{ overflowX: "auto" }}>
+          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "13px", minWidth: "640px" }}>
+            <thead>
+              <tr style={{ backgroundColor: "#f8fafc" }}>
+                <th style={{ ...head, width: "40px" }}>
+                  <input type="checkbox" aria-label="Select all listings for this product" checked={allSelected} onChange={() => onToggleAll(keys, !allSelected)} />
+                </th>
+                <th style={{ ...head, width: "96px" }}>Photo</th>
+                <th style={head}>Amazon listing</th>
+                <th style={{ ...head, width: "80px" }}>Price</th>
+                <th style={{ ...head, width: "110px" }}>Pack</th>
+                <th style={{ ...head, width: "150px" }}>Found by</th>
+              </tr>
+            </thead>
+            <tbody>
+              {matches.map((candidate) => {
+                const key = candidateKeyOf(candidate);
+                const isSelected = selected.has(key);
+                const title = candidate.amazonTitle || candidate.title;
+                const pack = candidate.amazonPackCount && candidate.amazonPackCount > 1 ? `Pack of ${candidate.amazonPackCount}` : "Single";
+                return (
+                  <tr key={key} style={{ backgroundColor: isSelected ? "#eff6ff" : "#fff", cursor: "pointer" }} onClick={() => onToggle(key)}>
+                    <td style={cell} onClick={(event) => event.stopPropagation()}>
+                      <input type="checkbox" aria-label={`Select ${title}`} checked={isSelected} onChange={() => onToggle(key)} />
+                    </td>
+                    <td style={cell}>
+                      <ImageFrame src={candidate.imageUrl} alt={`Amazon photo: ${title}`} label="Amazon photo" width={80} height={80} />
+                    </td>
+                    <td style={cell}>
+                      <a href={candidate.productUrl} target="_blank" rel="noreferrer" onClick={(event) => event.stopPropagation()} style={{ color: "#1e293b", fontWeight: 500, textDecoration: "none" }}>
+                        {title} <ExternalLink size={11} aria-hidden="true" />
+                      </a>
+                      <div style={{ fontSize: "11px", color: "#64748b", marginTop: "4px" }}>
+                        {candidate.asin ? `ASIN ${candidate.asin}` : ""}
+                        {candidate.seller ? ` · ${candidate.seller}` : ""}
+                        {candidate.visualVerdict && ["strong", "possible", "different"].includes(candidate.visualVerdict) ? ` · AI photo check: ${visualLabels[candidate.visualVerdict]}` : ""}
+                      </div>
+                    </td>
+                    <td style={cell}>{candidate.price || "—"}</td>
+                    <td style={cell}>{pack}</td>
+                    <td style={{ ...cell, fontSize: "11px", color: "#475569" }}>
+                      {optionLabels[candidate.searchedBy] ?? candidate.searchedBy}
+                      {candidate.fromMoreResults ? <div style={{ color: "#b45309" }}>from Amazon&apos;s “more results”</div> : null}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 function SourceProductReference({ result }: { result: AmazonMatchRow }) {
   const sourceDetails = [
     result.brand && `Brand: ${result.brand}`,
@@ -355,7 +491,7 @@ function SourceProductReference({ result }: { result: AmazonMatchRow }) {
 
         {sourceDetails.length ? <p className="amazon-compare-detail" style={{ color: "#475569", fontSize: "13px", margin: "0 0 8px 0" }}>{sourceDetails.join(" · ")}</p> : null}
         {result.brandSource === "amazon" && result.brand ? (
-          <p className="amazon-label-text" style={{ color: "#059669", fontSize: "13px", margin: "0 0 8px 0" }}><strong>Brand found:</strong> {result.brand} from Amazon product details</p>
+          <p className="amazon-label-text" style={{ color: "#059669", fontSize: "13px", margin: "0 0 8px 0" }}><strong>Brand found:</strong> {result.brand} (read automatically)</p>
         ) : null}
         {result.imageTerms ? <p className="amazon-label-text" style={{ color: "#0369a1", fontSize: "13px", margin: "0" }}><strong>Label read:</strong> {result.imageTerms}</p> : null}
         {!result.regalImageUrl ? (
@@ -966,6 +1102,9 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
               candidates: verifiedMatch.candidates ?? [],
               scannedCandidateCount: matchPayload.scannedCandidateCount ?? matchPayload.candidates.length,
               decision: null,
+              option: matchPayload.option,
+              searchedQueries: matchPayload.searchedQueries,
+              sizeChecked: matchPayload.sizeChecked,
             };
             resultsByKey.set(product.key, rowResult);
             setResults(products.map((item) => resultsByKey.get(item.key) ?? emptyRow(item, "pending", "Waiting in the search queue.")));
@@ -1056,6 +1195,32 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
     }
   }
 
+  function toggleSelected(rowNumber: number, key: string) {
+    setResults((current) =>
+      current.map((result) => {
+        if (result.rowNumber !== rowNumber) return result;
+        const keys = new Set(result.selectedCandidateKeys ?? []);
+        if (keys.has(key)) keys.delete(key);
+        else keys.add(key);
+        return { ...result, selectedCandidateKeys: [...keys] };
+      }),
+    );
+  }
+
+  function setSelected(rowNumber: number, keys: string[], select: boolean) {
+    setResults((current) =>
+      current.map((result) => {
+        if (result.rowNumber !== rowNumber) return result;
+        const next = new Set(result.selectedCandidateKeys ?? []);
+        for (const key of keys) {
+          if (select) next.add(key);
+          else next.delete(key);
+        }
+        return { ...result, selectedCandidateKeys: [...next] };
+      }),
+    );
+  }
+
   function updateDecision(rowNumber: number, decision: "confirmed" | "rejected") {
     setResults((current) =>
       current.map((result) => (result.rowNumber === rowNumber ? { ...result, decision } : result)),
@@ -1094,6 +1259,7 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
 
   const products = source && mapping ? mappedProducts(source, mapping) : [];
   const queueSize = uniqueProducts(products).length;
+  const selectedTotal = results.reduce((sum, result) => sum + selectedListings(result).length, 0);
   const highCount = results.filter((result) => result.status === "high").length;
   const reviewCount = results.filter((result) => result.status === "medium" || result.status === "low").length;
   const notFoundCount = results.filter((result) => result.status === "not-found").length;
@@ -1241,7 +1407,7 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
           <div className="crawl-note">
             <Clock3 size={17} aria-hidden="true" />
             <span>
-              Supplier ^ marks are removed before matching. When no brand is supplied, the matcher checks likely Amazon detail pages one at a time before a brand-refined search. Category only expands search. The complete returned Amazon result page is scanned; candidates are filtered by the known brand and exact item size when supplied. Pack count may differ and is used only for pack details and price estimates. Compound pack labels such as 2×5 are read as two packs of five (10 total). The closest five titles are ranked for review. A confident result still needs a strong title match (at least 90% meaningful-word coverage), strong visual evidence (at least 85%), and no brand, variant, or size conflict; an EAN cannot override a visual mismatch. Two products are processed at once, Amazon requests remain at least 3 seconds apart, and CAPTCHA/rate-limit responses stop the batch. Up to {MAX_PRODUCTS_PER_RUN} unique products per run.
+              Search order for each product: (1) brand + size, (2) brand + size + title, (3) brand + size + pack + title. Every Amazon results page is read, including Amazon&apos;s &ldquo;more results&rdquo;; the next option runs only when no listing has the same brand and size. Only listings with the same brand AND size are shown; a different pack size (6 x 250ml, pack of 12) is the same product. Compare the supplier photo with each Amazon photo, tick the listings that are the same product (any number) and download them. When the file has no brand, it is read from the title. Amazon requests stay at least 3 seconds apart; a CAPTCHA stops the batch. Up to {MAX_PRODUCTS_PER_RUN} unique products per run.
             </span>
           </div>
           <button type="button" className="primary-button start-button" onClick={startMatching} disabled={!source || isParsing || isRunning || queueSize === 0}>
@@ -1280,9 +1446,14 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
                 <p className="section-kicker">03 / Match review</p>
                 <h2>Compare the images and listing details</h2>
               </div>
-              <button type="button" className="secondary-button export-button" onClick={() => downloadResults(results, uploadedFile?.name ?? "amazon-matches")} disabled={!results.length}>
-                <Download size={15} aria-hidden="true" /> Export CSV
-              </button>
+              <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+                <button type="button" className="primary-button export-button" onClick={() => downloadSelected(results, uploadedFile?.name ?? "amazon-matches")} disabled={!selectedTotal}>
+                  <Download size={15} aria-hidden="true" /> Download selected ({selectedTotal})
+                </button>
+                <button type="button" className="secondary-button export-button" onClick={() => downloadResults(results, uploadedFile?.name ?? "amazon-matches")} disabled={!results.length}>
+                  <Download size={15} aria-hidden="true" /> Export CSV
+                </button>
+              </div>
             </div>
             <div className="amazon-summary-grid" aria-label="Match summary">
               <div className="amazon-summary-card summary-high"><strong>{highCount}</strong><span>High · EAN evidence</span></div>
@@ -1291,136 +1462,16 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
               <span className="result-count">{results.length} source {results.length === 1 ? "row" : "rows"}</span>
             </div>
             <div className="amazon-results-list" style={{ width: "100%", marginTop: "20px" }}>
-              {results.map((result, resultIndex) => {
-                const candidateOptions = result.candidates.length
-                  ? result.candidates
-                  : result.bestCandidate
-                    ? [result.bestCandidate]
-                    : [];
-
-                const selectedCandidateKey = result.selectedCandidateKey || (result.bestCandidate ? (result.bestCandidate.asin || result.bestCandidate.productUrl || result.bestCandidate.title) : "");
-                const selectedCandidate = candidateOptions.find(c => (c.asin || c.productUrl || c.title) === selectedCandidateKey);
-                const sourceTitle = titleWithSize([result.brand, result.title, result.variant].filter(Boolean).join(" "), result.size);
-                const candidateRowExpanded = expandedCandidateRows.has(result.key);
-
-                const toggleCandidateRow = () => {
-                  setExpandedCandidateRows(prev => {
-                    const next = new Set(prev);
-                    if (next.has(result.key)) next.delete(result.key);
-                    else next.add(result.key);
-                    return next;
-                  });
-                };
-
-                // Required brand and size matching — filter out candidates where the supplier has
-                // brand/size specified and the Amazon candidate definitively mismatches.
-                const filteredCandidates = candidateOptions.filter((option) => {
-                  const brandMatch = !result.brand || option.brandMatch !== false;
-                  const sizeMatch = !result.size || option.sizeMatch !== false;
-                  return brandMatch && sizeMatch;
-                });
-
-                return (
-                  <div key={`${result.key}-${resultIndex}`} className="amazon-result-group" style={{ marginBottom: "24px", border: "1px solid #e2e8f0", borderRadius: "12px", overflow: "hidden", backgroundColor: "#fff" }}>
-                    <SourceProductReference result={result} />
-
-                    <div style={{ display: "flex", alignItems: "center", gap: "8px", padding: "0 16px 12px 16px", cursor: "pointer", borderBottom: "1px solid #f0f2f5" }}
-                      onClick={toggleCandidateRow}
-                    >
-                      <button type="button" style={{ padding: "4px 8px", border: "1px solid #e2e8f0", borderRadius: "4px", backgroundColor: "#fff", fontSize: "11px", color: "#64748b", cursor: "pointer", display: "flex", alignItems: "center", gap: "4px" }} onClick={(e) => e.stopPropagation()}>
-                        {candidateRowExpanded ? (
-                          <>
-                            <ChevronUp size={12} aria-hidden="true" />
-                            Collapse
-                          </>
-                        ) : (
-                          <>
-                            <ChevronDown size={12} aria-hidden="true" />
-                            Expand candidates
-                          </>
-                        )}
-                      </button>
-                      <span style={{ fontSize: "11px", fontWeight: 600, color: "#64748b" }}>{filteredCandidates.length} Amazon candidate{filteredCandidates.length !== 1 ? "s" : ""}</span>
-                    </div>
-
-                    {candidateRowExpanded && filteredCandidates.length ? (
-                      <div className="amazon-candidate-table-container" style={{ overflowX: "auto" }}>
-                        <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
-                          <thead>
-                            <tr style={{ backgroundColor: "#f8fafc", borderBottom: "1px solid #e2e8f0" }}>
-                              <th style={{ padding: "8px", textAlign: "left", width: "48px" }}>Select</th>
-                              <th style={{ padding: "8px", textAlign: "left", width: "130px" }}>Image</th>
-                              <th style={{ padding: "8px", textAlign: "left" }}>Product</th>
-                              <th style={{ padding: "8px", textAlign: "left", width: "140px" }}>Scores</th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {filteredCandidates.map((option, index) => {
-                              const candidateKey = option.asin || option.productUrl || option.title;
-                              const isSelected = Boolean(
-                                selectedCandidate && selectedCandidate.asin === option.asin && selectedCandidate.productUrl === option.productUrl && selectedCandidate.title === option.title,
-                              );
-                              const isExpanded = expandedCandidates.has(candidateKey);
-
-                              const handleCandidateSelect = () => updateCandidate(result.rowNumber, option);
-                              const handleCandidateDetails = (updated: AmazonSearchCandidate) => updateCandidateDetails(result.rowNumber, updated);
-                              const toggleExpand = () => {
-                                setExpandedCandidates(prev => {
-                                  const next = new Set(prev);
-                                  if (next.has(candidateKey)) next.delete(candidateKey);
-                                  else next.add(candidateKey);
-                                  return next;
-                                });
-                              };
-
-                              return (
-                                <CandidateRow
-                                  key={candidateKey}
-                                  candidate={option}
-                                  index={index}
-                                  isSelected={isSelected}
-                                  onSelect={handleCandidateSelect}
-                                  onDetails={handleCandidateDetails}
-                                  sourceTitle={sourceTitle}
-                                  fallbackSearchUrl={amazonSearchUrl(result)}
-                                  result={result}
-                                  onToggleExpand={toggleExpand}
-                                  isExpanded={isExpanded}
-                                />
-                              );
-                            })}
-                          </tbody>
-                        </table>
-                      </div>
-                    ) : candidateRowExpanded && filteredCandidates.length === 0 && candidateOptions.length > 0 ? (
-                      <div style={{ padding: "16px", color: "#64748b", fontStyle: "italic" }}>
-                        No Amazon candidates returned.
-                        <a className="amazon-product-link" href={amazonSearchUrl(result)} target="_blank" rel="noreferrer" style={{ marginLeft: "12px", fontSize: "12px", color: "#3b82f6" }}>
-                          Search Amazon UK <ExternalLink size={12} aria-hidden="true" />
-                        </a>
-                      </div>
-                    ) : null}
-
-                    {!candidateRowExpanded && filteredCandidates.length === 0 && candidateOptions.length > 0 ? (
-                      <div style={{ padding: "0 16px 12px 16px", color: "#64748b", fontStyle: "italic", fontSize: "12px" }}>
-                        No Amazon candidates returned.
-                        <a className="amazon-product-link" href={amazonSearchUrl(result)} target="_blank" rel="noreferrer" style={{ marginLeft: "12px", fontSize: "12px", color: "#3b82f6" }}>
-                          Search Amazon UK <ExternalLink size={12} aria-hidden="true" />
-                        </a>
-                      </div>
-                    ) : null}
-
-                    {!candidateRowExpanded && candidateOptions.length === 0 ? (
-                      <div style={{ padding: "16px", color: "#64748b", fontStyle: "italic" }}>
-                        {result.message || "No Amazon matches found."}
-                        <a className="amazon-product-link" href={amazonSearchUrl(result)} target="_blank" rel="noreferrer" style={{ marginLeft: "12px", fontSize: "12px", color: "#3b82f6" }}>
-                          Search Amazon UK <ExternalLink size={12} aria-hidden="true" />
-                        </a>
-                      </div>
-                    ) : null}
-                  </div>
-                );
-              })}
+              {results.map((result, resultIndex) => (
+                <div key={`${result.key}-${resultIndex}`} className="amazon-result-group" style={{ marginBottom: "24px", border: "1px solid #e2e8f0", borderRadius: "12px", overflow: "hidden", backgroundColor: "#fff" }}>
+                  <SourceProductReference result={result} />
+                  <MatchResultsTable
+                    result={result}
+                    onToggle={(key) => toggleSelected(result.rowNumber, key)}
+                    onToggleAll={(keys, select) => setSelected(result.rowNumber, keys, select)}
+                  />
+                </div>
+              ))}
             </div>
             <p className="results-disclaimer amazon-disclaimer">
               Title match measures source-title word coverage; image match is an independent AI visual estimate, not a probability. Load each Amazon listing&apos;s full title, seller, and current page price for manual review before confirming. Amazon prices can change. High matches require an exact EAN in the Amazon result text.

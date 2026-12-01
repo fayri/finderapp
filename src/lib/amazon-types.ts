@@ -42,9 +42,10 @@ export interface AmazonSearchCandidate {
   seller?: string;
   listingDetailsChecked?: boolean;
   listingDetailsMessage?: string;
-  searchedBy: "ean" | "detail" | "image" | "brand" | "category" | "brand-size" | "brand-size-variant" | "brand-title-size" | "brand-title-size-variant" | "brand-title" | "brand-title-variant" | "size-title" | "size-title-variant" | "title-only" | "title-variant" | "image" | "image-brand-size" | "brand-size-category" | "brand-title-category" | "brand-only";
+  searchedBy: string | "ean" | "detail" | "image" | "brand" | "category" | "brand-size" | "brand-size-variant" | "brand-title-size" | "brand-title-size-variant" | "brand-title" | "brand-title-variant" | "size-title" | "size-title-variant" | "title-only" | "title-variant" | "image" | "image-brand-size" | "brand-size-category" | "brand-title-category" | "brand-only";
   // Selection state for UI
   isSelected?: boolean;
+  fromMoreResults?: boolean;
 }
 
 export interface AmazonOfferDetailsResponse {
@@ -64,7 +65,10 @@ export interface AmazonMatchResponse {
   bestCandidate: AmazonSearchCandidate | null;
   candidates: AmazonSearchCandidate[];
   scannedCandidateCount?: number;
-  searchedQueries: Array<{ stage: string; query: string }>;
+  searchedQueries: Array<{ stage: string; query: string; pages?: number; amazonNoResults?: boolean; listings?: number; brandAndSizeMatches?: number }>;
+  option?: string;
+  imageCheck?: string;
+  sizeChecked?: boolean;
 }
 
 export interface AmazonMatchRow extends AmazonProductInput {
@@ -79,4 +83,9 @@ export interface AmazonMatchRow extends AmazonProductInput {
   decision: AmazonReviewDecision;
   // Track which candidate the user selected for this row
   selectedCandidateKey?: string;
+  // Listings the user ticked (any number) - owner, 1 Dec 2026
+  selectedCandidateKeys?: string[];
+  option?: string;
+  searchedQueries?: AmazonMatchResponse["searchedQueries"];
+  sizeChecked?: boolean;
 }
