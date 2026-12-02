@@ -13,7 +13,7 @@
     const m = event.data;
     if (!m || m.source !== "finder-page") return;
     if (m.type === "FINDER_PING") return announce();
-    if (m.type === "FINDER_START" || m.type === "FINDER_STOP" || m.type === "FINDER_STATUS") {
+    if (m.type === "FINDER_START" || m.type === "FINDER_STOP" || m.type === "FINDER_STATUS" || m.type === "FINDER_DETAILS") {
       chrome.runtime.sendMessage(m).then((reply) => {
         if (reply) window.postMessage({ source: "finder-ext", ...reply }, location.origin);
       }).catch((err) => window.postMessage({ source: "finder-ext", type: "FINDER_ERROR", error: String(err && err.message || err) }, location.origin));

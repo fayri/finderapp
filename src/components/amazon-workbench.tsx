@@ -8,6 +8,7 @@ import {
   ArrowRight,
   Check,
   Clock3,
+  Copy,
   Download,
   ExternalLink,
   FileSpreadsheet,
@@ -18,7 +19,7 @@ import {
   X,
 } from "lucide-react";
 import Papa from "papaparse";
-import { calculateProfit, DEFAULT_PROFIT_SETTINGS, parseCost, parsePounds, PRESETS, type FeePreset, type ProfitSettings } from "@/lib/profit";
+import { calculateProfit, ceil2, DEFAULT_PROFIT_SETTINGS, parcelWeight, parseCost, parsePounds, presetFor, PRESETS, type FeePreset, type ParcelWeight, type ProfitSettings } from "@/lib/profit";
 
 import { AmazonSingleItemTest } from "@/components/amazon-single-item-test";
 import type {
@@ -335,7 +336,8 @@ function ImageFrame({ src, alt, label, width = 120, height = 120 }: { src: strin
 }
 
 type AgentCandidate = { asin: string; title: string; url: string; image: string; price: string; priceSource?: string;
-  titleHit?: number; packCount?: number; searchedBy: string; fromMoreResults?: boolean; sponsored?: boolean };
+  titleHit?: number; packCount?: number; searchedBy: string; fromMoreResults?: boolean; sponsored?: boolean;
+  category?: string; categorySource?: string; imageLarge?: string };
 type AgentResult = { row: number; title: string; size: string; pack: string; ean: string; image: string; brand: string;
   status: string; message: string; sizeChecked?: boolean; candidates: AgentCandidate[];
   searches: Array<{ stage: string; query: string; pages: number; amazonNoResults: boolean; listings: number; brandAndSizeMatches: number }> };
@@ -350,6 +352,7 @@ function agentResultsToRows(data: unknown): AmazonMatchRow[] {
       tier: (c.titleHit ?? 0) >= 0.66 ? "high" : "low", reason: "", titleScore: c.titleHit ?? 0, eanMatch: false,
       brandMatch: true, sizeMatch: true, amazonPackCount: c.packCount, searchedBy: `agent:${c.searchedBy}`,
       fromMoreResults: c.fromMoreResults, titleHit: c.titleHit, priceSource: c.priceSource, packCount: c.packCount,
+      category: c.category, categorySource: c.categorySource, imageLarge: c.imageLarge,
     }));
     const used = (r.searches ?? []).filter((s) => s.brandAndSizeMatches > 0).map((s) => `agent:${s.stage}`);
     return {
@@ -386,46 +389,87 @@ const optionLabels: Record<string, string> = {
   "agent:brand+size+pack+title": "Brand + Size + Pack + Title",
 };
 
-function unitCostFor(result: AmazonMatchRow, regal: Record<string, [number, string]>): { cost: number; source: string } {
+// Regal list: EAN -> [unit cost, code, case size, case (sterling) price].
+type RegalCosts = Record<string, [number, string, number?, number?, number?]>;
+
+// Supplier cost for one product (owner, 2 Dec 2026): the pack (sterling/case) price and its pack size.
+// Unit cost = pack price / pack size, used only when the Amazon listing has a different pack.
+interface SupplierCost { packPrice: number; pack: number; unit: number; source: string; unitKg?: number }
+
+function supplierCostFor(result: AmazonMatchRow, regal: RegalCosts, s: ProfitSettings): SupplierCost {
+  const filePack = parseInt(String(result.pack || "").replace(/\D/g, ""), 10) || 0;
   const own = parseCost(result.cost);
-  if (Number.isFinite(own) && own > 0) return { cost: own, source: "your file" };
+  const regalKg = regal[String(result.ean || "").replace(/\D/g, "").replace(/^0+/, "")]?.[4] || undefined;
+  if (Number.isFinite(own) && own > 0) {
+    const pack = filePack || 1;
+    return s.costIs === "unit"
+      ? { packPrice: ceil2(own * pack), pack, unit: own, source: "your file (unit cost)", unitKg: regalKg }
+      : { packPrice: own, pack, unit: ceil2(own / pack), source: "your file (pack price)", unitKg: regalKg };
+  }
   const hit = regal[String(result.ean || "").replace(/\D/g, "").replace(/^0+/, "")];
-  if (hit) return { cost: hit[0], source: `Regal list (${hit[1]})` };
-  return { cost: NaN, source: "no cost found" };
+  if (hit) {
+    const regalPack = hit[2] || 1;
+    const casePrice = hit[3] || hit[0] * regalPack;
+    const pack = filePack || regalPack;
+    const unit = ceil2(casePrice / regalPack);
+    return { packPrice: pack === regalPack ? casePrice : ceil2(unit * pack), pack, unit, source: `Regal ${hit[1]}`, unitKg: hit[4] || undefined };
+  }
+  return { packPrice: NaN, pack: filePack || 1, unit: NaN, source: "no cost found" };
 }
 
-type ListingProfit = ReturnType<typeof calculateProfit> & { ok: true; units: number; preset: FeePreset } | { ok: false; units: number; preset: FeePreset };
+type ProfitCalc = ReturnType<typeof calculateProfit>;
+interface ListingProfit {
+  ok: boolean; calc: ProfitCalc | null; amazonPack: number; mode: "same" | "unit"; modeText: string;
+  preset: FeePreset; presetFrom: string; listingPrice: number; weight: ParcelWeight;
+}
 
-function listingProfit(result: AmazonMatchRow, candidate: AmazonSearchCandidate, unit: number, s: ProfitSettings): ListingProfit {
+function listingProfit(result: AmazonMatchRow, candidate: AmazonSearchCandidate, sup: SupplierCost, s: ProfitSettings): ListingProfit {
   const o = result.overrides?.[candidateKeyOf(candidate)] ?? {};
-  const units = o.units && o.units > 0 ? o.units : candidate.packCount && candidate.packCount > 0 ? candidate.packCount : 1;
-  const preset = (o.preset ?? s.preset) as FeePreset;
-  const price = o.price && o.price > 0 ? o.price : parsePounds(candidate.price);
-  if (!Number.isFinite(price) || !Number.isFinite(unit)) return { ok: false, units, preset };
-  return { ok: true, units, preset, ...calculateProfit(price, unit * units, s, preset) };
+  const amazonPack = o.units && o.units > 0 ? o.units : candidate.packCount && candidate.packCount > 0 ? candidate.packCount : 1;
+  const preset = (o.preset as FeePreset | undefined) ?? (candidate.category ? presetFor(candidate.category) : s.preset);
+  const presetFrom = o.preset ? "chosen by you" : candidate.category ? `Amazon category: ${candidate.category}` : "default (no category read yet)";
+  const listingPrice = o.price && o.price > 0 ? o.price : parsePounds(candidate.price);
+  const same = amazonPack === sup.pack;
+  const mode = same ? "same" : "unit";
+  const modeText = same ? `Same pack (${amazonPack}): supplier pack price` : `Per unit: Amazon pack ${amazonPack}, supplier pack ${sup.pack}`;
+  // Packaging by parcel weight (brain section 61): the listing's pieces when costed as a pack, one piece per unit.
+  const weight = parcelWeight(candidate.amazonTitle || candidate.title, result.title + " " + (result.size || ""), amazonPack, sup.unitKg);
+  const st: ProfitSettings = { ...s, misc: weight.slot === "small" ? s.misc : (s.miscMed ?? 0.35) };
+  const base = { amazonPack, mode, modeText, preset, presetFrom, listingPrice, weight } as const;
+  if (!Number.isFinite(listingPrice) || !Number.isFinite(sup.packPrice)) return { ok: false, calc: null, ...base };
+  // Per unit: one parcel holds the whole Amazon pack, so its shipping and packaging are shared by the units in it.
+  const calc = same
+    ? calculateProfit(listingPrice, sup.packPrice, st, preset)
+    : calculateProfit(ceil2(listingPrice / amazonPack), sup.unit, { ...st, ship: ceil2(st.ship / amazonPack), misc: ceil2(st.misc / amazonPack) }, preset);
+  return { ok: true, calc, ...base };
 }
 
-const gbp = (x: number) => (Number.isFinite(x) ? `${x < 0 ? "-" : ""}£${Math.abs(x).toFixed(2)}` : "—");
-const pc = (x: number) => (Number.isFinite(x) ? `${x.toFixed(1)}%` : "—");
+const gbp = (x: number | undefined) => (typeof x === "number" && Number.isFinite(x) ? `${x < 0 ? "-" : ""}£${Math.abs(x).toFixed(2)}` : "—");
+const pc = (x: number | undefined) => (typeof x === "number" && Number.isFinite(x) ? `${x.toFixed(1)}%` : "—");
+const feeShort = (p: FeePreset) => PRESETS[p].name.replace(/ \d.*$/, "").replace(/ 1\d%$/, "");
+// Amazon image URLs carry their size (…_AC_UL320_.jpg); the same photo at 1000 px is …_AC_SL1000_.jpg.
+const largeAmazonImage = (c: AmazonSearchCandidate) => c.imageLarge || (c.imageUrl || "").replace(/\._[^/]*?_\.(jpg|jpeg|png|webp)$/i, "._AC_SL1000_.$1");
 
-function downloadSelected(results: AmazonMatchRow[], fileName: string, s: ProfitSettings, regal: Record<string, [number, string]>): void {
+function downloadSelected(results: AmazonMatchRow[], fileName: string, s: ProfitSettings, regal: RegalCosts): void {
   const headers = [
-    "Row", "EAN", "Brand", "Supplier title", "Size", "Pack", "Supplier image", "Unit cost", "Cost source",
-    "Amazon ASIN", "Amazon title", "Amazon price", "Pieces", "Product cost", "Referral %", "Amazon fee", "VAT", "Shipping", "Packaging",
-    "Net profit", "Margin %", "ROI %", "Break-even", "Amazon URL", "Amazon image", "Found by", "From more results",
+    "Row", "EAN", "Brand", "Supplier title", "Size", "Supplier pack", "Supplier pack price", "Supplier unit cost", "Cost source", "Supplier image",
+    "Amazon ASIN", "Amazon URL", "Amazon title", "Amazon price", "Amazon pack", "Costed as", "Selling price used", "Product cost used",
+    "Fee category", "Category from", "Referral %", "Amazon fee", "VAT", "Shipping", "Packaging", "Parcel weight", "Net profit", "Margin %", "ROI %", "Break-even",
+    "Amazon image", "Found by", "From more results",
   ];
   const rows = results.flatMap((result) => {
-    const uc = unitCostFor(result, regal);
+    const sup = supplierCostFor(result, regal, s);
     return selectedListings(result).map((candidate) => {
-      const k = listingProfit(result, candidate, uc.cost, s);
-      const f = (x: number) => (k.ok && Number.isFinite(x) ? x.toFixed(2) : "");
+      const k = listingProfit(result, candidate, sup, s);
+      const c = k.calc;
+      const f = (x: number | undefined) => (c && typeof x === "number" && Number.isFinite(x) ? x.toFixed(2) : "");
       return [
-        String(result.rowNumber), result.ean, result.brand, result.title, result.size, result.pack, result.regalImageUrl,
-        Number.isFinite(uc.cost) ? String(uc.cost) : "", uc.source,
-        candidate.asin, candidate.amazonTitle || candidate.title, candidate.price, String(k.units),
-        k.ok ? f(k.cog) : "", k.ok ? String(k.refPct) : "", k.ok ? f(k.fees) : "", k.ok ? f(k.vat) : "", k.ok ? f(k.ship) : "", k.ok ? f(k.misc) : "",
-        k.ok ? f(k.net) : "", k.ok ? f(k.margin) : "", k.ok ? f(k.roi) : "", k.ok ? f(k.breakEven) : "",
-        candidate.productUrl, candidate.imageUrl, optionLabels[candidate.searchedBy] ?? candidate.searchedBy, candidate.fromMoreResults ? "yes" : "",
+        String(result.rowNumber), result.ean, result.brand, result.title, result.size, String(sup.pack), f(sup.packPrice) || (Number.isFinite(sup.packPrice) ? sup.packPrice.toFixed(2) : ""),
+        Number.isFinite(sup.unit) ? sup.unit.toFixed(2) : "", sup.source, result.regalImageUrl,
+        candidate.asin, candidate.asin ? `https://www.amazon.co.uk/dp/${candidate.asin}` : candidate.productUrl, candidate.amazonTitle || candidate.title,
+        Number.isFinite(k.listingPrice) ? k.listingPrice.toFixed(2) : candidate.price, String(k.amazonPack), k.modeText, f(c?.price), f(c?.cog),
+        PRESETS[k.preset].name, k.presetFrom, c ? String(c.refPct) : "", f(c?.fees), f(c?.vat), f(c?.ship), f(c?.misc), k.weight.kg != null ? `${k.weight.kg} kg (${k.weight.slot})` : "assumed small", f(c?.net), c ? c.margin.toFixed(1) : "", c ? c.roi.toFixed(1) : "", f(c?.breakEven),
+        largeAmazonImage(candidate), optionLabels[candidate.searchedBy] ?? candidate.searchedBy, candidate.fromMoreResults ? "yes" : "",
       ].map((value) => formulaSafe(String(value ?? "")));
     });
   });
@@ -449,41 +493,91 @@ function ProfitSettingsBar({ s, onChange }: { s: ProfitSettings; onChange: (patc
   );
   return (
     <details style={{ margin: "8px 0 16px", border: "1px solid #e2e8f0", borderRadius: "10px", padding: "10px 14px", background: "#fff" }}>
-      <summary style={{ cursor: "pointer", fontWeight: 600 }}>Profit settings (ProfitPeek method, Pro seller) · shipping {gbp(s.ship)} · packaging {gbp(s.misc)} · fee {PRESETS[s.preset].name}</summary>
+      <summary style={{ cursor: "pointer", fontWeight: 600 }}>Profit settings (ProfitPeek method, FBM, Pro seller) · shipping {gbp(s.ship)} · packaging {gbp(s.misc)} / {gbp(s.miscMed ?? 0.35)} by weight · fee category automatic</summary>
       <div style={{ display: "flex", flexWrap: "wrap", gap: "12px", marginTop: "10px" }}>
         {field("ship", "Shipping £ ex VAT", "0.01")}
-        {field("misc", "Packaging £ ex VAT", "0.01")}
+        {field("misc", "Packaging under 2 kg £", "0.01")}
+        <label style={{ display: "grid", gap: "3px", fontSize: "12px", color: "#64748b" }}>
+          Medium box 2–15 kg £
+          <input type="number" step="0.01" min="0" value={s.miscMed ?? 0.35} onChange={(e) => onChange({ miscMed: parseFloat(e.target.value) || 0 })}
+            style={{ width: "110px", padding: "5px 7px", border: "1px solid #cbd5e1", borderRadius: "6px", fontSize: "14px" }} />
+        </label>
         {field("vatPct", "VAT %", "0.1")}
         {field("dsfPct", "Digital services fee %", "0.1")}
         {field("targetRoi", "Target ROI % (max buy)", "1")}
         <label style={{ display: "grid", gap: "3px", fontSize: "12px", color: "#64748b" }}>
-          Default fee category
+          Fee category when Amazon shows none
           <select value={s.preset} onChange={(e) => onChange({ preset: e.target.value as FeePreset })} style={{ padding: "5px 7px", fontSize: "14px" }}>
             {Object.entries(PRESETS).map(([key, p]) => <option key={key} value={key}>{p.name}</option>)}
           </select>
         </label>
+        <label style={{ display: "grid", gap: "3px", fontSize: "12px", color: "#64748b" }}>
+          Cost column in your file is
+          <select value={s.costIs ?? "pack"} onChange={(e) => onChange({ costIs: e.target.value as "pack" | "unit" })} style={{ padding: "5px 7px", fontSize: "14px" }}>
+            <option value="pack">the pack (sterling) price</option>
+            <option value="unit">the unit price</option>
+          </select>
+        </label>
       </div>
-      <p style={{ margin: "8px 0 0", fontSize: "12px", color: "#64748b" }}>Unit cost comes from the file&apos;s cost column, else the Regal price list by EAN. Product cost = unit cost × pieces in the Amazon listing. Saved in this browser.</p>
+      <p style={{ margin: "8px 0 0", fontSize: "12px", color: "#64748b" }}>
+        Same pack on Amazon and supplier: listing price against the supplier pack price. Different pack: Amazon price ÷ Amazon pack against supplier pack price ÷ supplier pack.
+        Fee category comes from the Amazon product page. All amounts rounded up. Saved in this browser.
+      </p>
     </details>
   );
 }
 
+function AsinChip({ asin, url }: { asin: string; url: string }) {
+  const [copied, setCopied] = useState(false);
+  if (!asin) return null;
+  const copy = (event: React.MouseEvent) => {
+    event.stopPropagation();
+    navigator.clipboard?.writeText(asin).then(() => { setCopied(true); window.setTimeout(() => setCopied(false), 1200); }).catch(() => {});
+  };
+  return (
+    <span style={{ display: "inline-flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }} onClick={(e) => e.stopPropagation()}>
+      <span style={{ fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", fontSize: "14px", fontWeight: 700, color: "#0f172a", background: "#fef3c7", border: "1px solid #f59e0b", borderRadius: "6px", padding: "2px 8px", userSelect: "all", letterSpacing: "0.5px" }}>{asin}</span>
+      <button type="button" onClick={copy} title="Copy ASIN" style={{ display: "inline-flex", alignItems: "center", gap: "3px", fontSize: "12px", padding: "2px 8px", border: "1px solid #cbd5e1", borderRadius: "6px", background: copied ? "#dcfce7" : "#fff", cursor: "pointer" }}>
+        {copied ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}{copied ? "Copied" : "Copy"}
+      </button>
+      <a href={url} target="_blank" rel="noreferrer" style={{ display: "inline-flex", alignItems: "center", gap: "3px", fontSize: "12px", color: "#2563eb" }}>
+        Product page <ExternalLink size={11} aria-hidden="true" />
+      </a>
+    </span>
+  );
+}
+
+function BigImage({ src, label }: { src: string; label: string }) {
+  const [failed, setFailed] = useState(false);
+  return (
+    <figure style={{ margin: 0, display: "grid", gap: "6px", justifyItems: "center" }}>
+      <figcaption style={{ fontSize: "12px", fontWeight: 600, color: "#475569" }}>{label}</figcaption>
+      <div style={{ width: "min(380px, 42vw)", aspectRatio: "1", background: "#fff", border: "1px solid #e2e8f0", borderRadius: "10px", display: "flex", alignItems: "center", justifyContent: "center", overflow: "hidden" }}>
+        {src && !failed ? (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img src={imageSource(src)} alt={label} onError={() => setFailed(true)} style={{ width: "100%", height: "100%", objectFit: "contain" }} />
+        ) : <span style={{ color: "#94a3b8", fontSize: "13px" }}>{src ? "Image unavailable" : "No image"}</span>}
+      </div>
+    </figure>
+  );
+}
+
+type ListingDetails = { price?: string; category?: string; image?: string; error?: string };
+
 function MatchResultsTable({
-  result,
-  profit,
-  unitCost,
-  onToggle,
-  onToggleAll,
-  onOverride,
+  result, profit, sup, onToggle, onToggleAll, onOverride, onFetchDetails, extensionReady,
 }: {
   result: AmazonMatchRow;
   profit: ProfitSettings;
-  unitCost: { cost: number; source: string };
+  sup: SupplierCost;
   onToggle: (key: string) => void;
   onToggleAll: (keys: string[], select: boolean) => void;
   onOverride: (key: string, patch: { price?: number; units?: number; preset?: FeePreset }) => void;
+  onFetchDetails: (asins: string[]) => Promise<void>;
+  extensionReady: boolean;
 }) {
   const [open, setOpen] = useState<string | null>(null);
+  const [fetching, setFetching] = useState<Set<string>>(new Set());
   const matches = brandAndSizeMatches(result);
   const selected = new Set(result.selectedCandidateKeys ?? []);
   const keys = matches.map(candidateKeyOf);
@@ -493,8 +587,16 @@ function MatchResultsTable({
   const num: React.CSSProperties = { ...cell, textAlign: "right", whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" };
   const head: React.CSSProperties = { padding: "8px 6px", textAlign: "left", fontSize: "11px", fontWeight: 600, color: "#64748b", whiteSpace: "nowrap" };
   const headN: React.CSSProperties = { ...head, textAlign: "right" };
-  const profits = matches.map((c) => listingProfit(result, c, unitCost.cost, profit));
-  const best = profits.filter((k) => k.ok).sort((a, b) => (b.ok && a.ok ? b.net - a.net : 0))[0];
+  const profits = matches.map((c) => listingProfit(result, c, sup, profit));
+  const nets = profits.filter((k) => k.ok && k.calc).map((k) => k.calc!.net);
+  const bestNet = nets.length ? Math.max(...nets) : NaN;
+  const category = matches.find((c) => c.category)?.category;
+
+  async function fetchDetails(asins: string[]) {
+    setFetching((f) => new Set([...f, ...asins]));
+    try { await onFetchDetails(asins); } finally { setFetching((f) => { const n = new Set(f); asins.forEach((a) => n.delete(a)); return n; }); }
+  }
+  const noPrice = matches.filter((c, i) => c.asin && !Number.isFinite(profits[i].listingPrice)).map((c) => c.asin);
 
   return (
     <div style={{ padding: "0 16px 16px" }}>
@@ -503,9 +605,16 @@ function MatchResultsTable({
           {pending ? "Searching…" : `${matches.length} Amazon listing${matches.length === 1 ? "" : "s"} with the same brand and size`}
         </strong>
         {result.option ? <span>Found by {result.option.split(" + ").map((o) => optionLabels[o] ?? o).join(", ")}</span> : null}
-        <span>Unit cost {Number.isFinite(unitCost.cost) ? `${gbp(unitCost.cost)} (${unitCost.source})` : "not found: add a cost column"}</span>
-        {best && best.ok ? <span style={{ color: best.net > 0 ? "#0f7a3d" : "#b42318" }}>Best net {gbp(best.net)}</span> : null}
+        <span>Supplier: pack {sup.pack} at {gbp(sup.packPrice)} · unit {gbp(sup.unit)} ({sup.source})</span>
+        <span>Fee category: {category ? `${feeShort(presetFor(category))} (from Amazon: ${category.split(" > ").slice(0, 2).join(" > ")})` : `${feeShort(profit.preset)} (default: no Amazon category yet)`}</span>
+        {Number.isFinite(bestNet) ? <span style={{ color: bestNet > 0 ? "#0f7a3d" : "#b42318" }}>Best net {gbp(bestNet)}</span> : null}
         {matches.length ? <span>{keys.filter((key) => selected.has(key)).length} selected</span> : null}
+        {noPrice.length && extensionReady ? (
+          <button type="button" disabled={noPrice.every((a) => fetching.has(a))} onClick={() => fetchDetails(noPrice)}
+            style={{ fontSize: "12px", padding: "2px 8px", border: "1px solid #cbd5e1", borderRadius: "6px", background: "#fff", cursor: "pointer" }}>
+            Get missing prices ({noPrice.length})
+          </button>
+        ) : null}
         {result.sizeChecked === false && result.size ? <span style={{ color: "#b45309" }}>Size “{result.size}” not checked automatically: check by eye</span> : null}
       </div>
       {!pending && !matches.length ? (
@@ -516,7 +625,7 @@ function MatchResultsTable({
       ) : null}
       {matches.length ? (
         <div style={{ overflowX: "auto" }}>
-          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "13px", minWidth: "980px" }}>
+          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "13px", minWidth: "1040px" }}>
             <thead>
               <tr style={{ backgroundColor: "#f8fafc" }}>
                 <th style={{ ...head, width: "36px" }}>
@@ -525,7 +634,7 @@ function MatchResultsTable({
                 <th style={{ ...head, width: "76px" }}>Photo</th>
                 <th style={head}>Amazon listing</th>
                 <th style={headN}>Price</th>
-                <th style={headN}>Pieces</th>
+                <th style={headN}>Pack</th>
                 <th style={headN}>Product cost</th>
                 <th style={headN}>Amazon fee</th>
                 <th style={headN}>VAT</th>
@@ -540,8 +649,11 @@ function MatchResultsTable({
                 const isSelected = selected.has(key);
                 const title = candidate.amazonTitle || candidate.title;
                 const k = profits[i];
-                const color = k.ok ? (k.net > 0 ? "#0f7a3d" : "#b42318") : undefined;
+                const c = k.calc;
+                const color = c ? (c.net > 0 ? "#0f7a3d" : "#b42318") : undefined;
                 const o = result.overrides?.[key] ?? {};
+                const url = candidate.asin ? `https://www.amazon.co.uk/dp/${candidate.asin}` : candidate.productUrl;
+                const hasPrice = Number.isFinite(k.listingPrice);
                 return (
                   <React.Fragment key={key}>
                     <tr style={{ backgroundColor: isSelected ? "#eff6ff" : "#fff", cursor: "pointer" }} onClick={() => setOpen(open === key ? null : key)}>
@@ -549,69 +661,101 @@ function MatchResultsTable({
                         <input type="checkbox" aria-label={`Select ${title}`} checked={isSelected} onChange={() => onToggle(key)} />
                       </td>
                       <td style={cell}>
-                        <ImageFrame src={candidate.imageUrl} alt={`Amazon photo: ${title}`} label="Amazon photo" width={64} height={64} />
+                        <ImageFrame src={candidate.imageUrl} alt={`Amazon photo: ${title}`} label="click to enlarge" width={64} height={64} />
                       </td>
                       <td style={cell}>
-                        <a href={candidate.productUrl} target="_blank" rel="noreferrer" onClick={(event) => event.stopPropagation()} style={{ color: "#1e293b", fontWeight: 500, textDecoration: "none" }}>
-                          {title} <ExternalLink size={11} aria-hidden="true" />
-                        </a>
+                        <div style={{ marginBottom: "4px" }}><AsinChip asin={candidate.asin} url={url} /></div>
+                        <div style={{ color: "#1e293b", fontWeight: 500 }}>{title}</div>
                         <div style={{ fontSize: "11px", color: "#64748b", marginTop: "3px" }}>
-                          {candidate.asin ? `ASIN ${candidate.asin}` : ""}
-                          {typeof candidate.titleHit === "number" ? ` · title words ${Math.round(candidate.titleHit * 100)}%` : ""}
+                          {typeof candidate.titleHit === "number" ? `title words ${Math.round(candidate.titleHit * 100)}%` : ""}
                           {candidate.fromMoreResults ? " · from Amazon's more results" : ""}
-                          {candidate.priceSource ? ` · ${candidate.priceSource}` : ""}
-                          {" · click for the profit breakdown"}
+                          {candidate.priceSource ? ` · price: ${candidate.priceSource}` : ""}
+                          {` · fee: ${feeShort(k.preset)}`}
+                          {k.weight.slot !== "small" ? ` · ${k.weight.slot === "medium" ? "medium box" : "over 15 kg: check"}` : ""}
+                          {" · click row for photos and breakdown"}
                         </div>
                       </td>
-                      <td style={num}>{candidate.price || "—"}</td>
-                      <td style={num}>{k.units > 1 ? `${k.units} ×` : "1"}</td>
-                      <td style={num}>{k.ok ? gbp(k.cog) : "—"}</td>
-                      <td style={num}>{k.ok ? gbp(k.fees) : "—"}</td>
-                      <td style={num}>{k.ok ? gbp(k.vat) : "—"}</td>
-                      <td style={{ ...num, color, fontWeight: 600 }}>{k.ok ? gbp(k.net) : "—"}</td>
-                      <td style={{ ...num, color }}>{k.ok ? pc(k.margin) : "—"}</td>
-                      <td style={num}>{k.ok ? pc(k.roi) : "—"}</td>
+                      <td style={num} onClick={(event) => event.stopPropagation()}>
+                        {candidate.price && !o.price ? candidate.price : (
+                          <div style={{ display: "grid", gap: "4px", justifyItems: "end" }}>
+                            <input type="number" step="0.01" min="0" placeholder="£ price" aria-label={`Price for ${candidate.asin}`} defaultValue={o.price ?? ""}
+                              onChange={(e) => onOverride(key, { price: parseFloat(e.target.value) || undefined })}
+                              style={{ width: "78px", padding: "3px 5px", fontSize: "13px", textAlign: "right", border: "1px solid #cbd5e1", borderRadius: "5px" }} />
+                            {candidate.asin && extensionReady ? (
+                              <button type="button" disabled={fetching.has(candidate.asin)} onClick={() => fetchDetails([candidate.asin])}
+                                style={{ fontSize: "11px", padding: "2px 6px", border: "1px solid #cbd5e1", borderRadius: "5px", background: "#fff", cursor: "pointer" }}>
+                                {fetching.has(candidate.asin) ? "Fetching…" : "Get price"}
+                              </button>
+                            ) : null}
+                            {candidate.priceSource && /no £|failed|check page/i.test(candidate.priceSource) ? <span style={{ fontSize: "10px", color: "#b45309" }}>{candidate.priceSource}</span> : null}
+                          </div>
+                        )}
+                      </td>
+                      <td style={num} title={k.modeText}>
+                        {k.amazonPack}
+                        <div style={{ fontSize: "10px", color: k.mode === "same" ? "#0f7a3d" : "#b45309" }}>{k.mode === "same" ? "same pack" : `per unit (supp. ${sup.pack})`}</div>
+                      </td>
+                      <td style={num}>{c ? gbp(c.cog) : "—"}</td>
+                      <td style={num}>{c ? gbp(c.fees) : "—"}</td>
+                      <td style={num}>{c ? gbp(c.vat) : "—"}</td>
+                      <td style={{ ...num, color, fontWeight: 600 }}>{c ? gbp(c.net) : "—"}</td>
+                      <td style={{ ...num, color }}>{c ? pc(c.margin) : "—"}</td>
+                      <td style={num}>{c ? pc(c.roi) : "—"}</td>
                     </tr>
                     {open === key ? (
                       <tr style={{ backgroundColor: "#f8fafc" }}>
-                        <td colSpan={11} style={{ padding: "12px 16px", borderBottom: "1px solid #e2e8f0" }}>
+                        <td colSpan={11} style={{ padding: "14px 16px", borderBottom: "1px solid #e2e8f0" }}>
+                          <div style={{ display: "flex", flexWrap: "wrap", gap: "16px", justifyContent: "center", marginBottom: "14px" }}>
+                            <BigImage src={result.regalImageUrl} label="Supplier" />
+                            <BigImage src={largeAmazonImage(candidate)} label={`Amazon ${candidate.asin}`} />
+                          </div>
                           <div style={{ display: "flex", flexWrap: "wrap", gap: "24px" }}>
                             <div style={{ display: "grid", gap: "8px", alignContent: "start" }}>
-                              <label style={{ fontSize: "12px", color: "#64748b", display: "grid", gap: "3px" }}>Selling price £
+                              <AsinChip asin={candidate.asin} url={url} />
+                              <label style={{ fontSize: "12px", color: "#64748b", display: "grid", gap: "3px" }}>Selling price £ (listing)
                                 <input type="number" step="0.01" min="0" defaultValue={o.price ?? (Number.isFinite(parsePounds(candidate.price)) ? parsePounds(candidate.price) : "")}
                                   onChange={(e) => onOverride(key, { price: parseFloat(e.target.value) || undefined })} style={{ width: "120px", padding: "5px 7px", fontSize: "14px" }} />
                               </label>
-                              <label style={{ fontSize: "12px", color: "#64748b", display: "grid", gap: "3px" }}>Pieces in this listing
-                                <input type="number" step="1" min="1" defaultValue={k.units} onChange={(e) => onOverride(key, { units: parseInt(e.target.value, 10) || undefined })} style={{ width: "120px", padding: "5px 7px", fontSize: "14px" }} />
+                              <label style={{ fontSize: "12px", color: "#64748b", display: "grid", gap: "3px" }}>Pieces in this Amazon listing
+                                <input type="number" step="1" min="1" defaultValue={k.amazonPack} onChange={(e) => onOverride(key, { units: parseInt(e.target.value, 10) || undefined })} style={{ width: "120px", padding: "5px 7px", fontSize: "14px" }} />
                               </label>
                               <label style={{ fontSize: "12px", color: "#64748b", display: "grid", gap: "3px" }}>Fee category
                                 <select value={k.preset} onChange={(e) => onOverride(key, { preset: e.target.value as FeePreset })} style={{ padding: "5px 7px", fontSize: "14px" }}>
                                   {Object.entries(PRESETS).map(([pk, p]) => <option key={pk} value={pk}>{p.name}</option>)}
                                 </select>
                               </label>
+                              <span style={{ fontSize: "11px", color: "#64748b", maxWidth: "260px" }}>{k.presetFrom}</span>
+                              {candidate.asin && extensionReady ? (
+                                <button type="button" disabled={fetching.has(candidate.asin)} onClick={() => fetchDetails([candidate.asin])}
+                                  style={{ fontSize: "12px", padding: "4px 8px", border: "1px solid #cbd5e1", borderRadius: "6px", background: "#fff", cursor: "pointer", justifySelf: "start" }}>
+                                  {fetching.has(candidate.asin) ? "Reading product page…" : "Refresh price & category from product page"}
+                                </button>
+                              ) : null}
                             </div>
-                            {k.ok ? (
-                              <table style={{ fontSize: "13px", borderCollapse: "collapse", minWidth: "300px" }}>
+                            {c ? (
+                              <table style={{ fontSize: "13px", borderCollapse: "collapse", minWidth: "320px" }}>
                                 <tbody>
                                   {[
-                                    ["Selling price (inc VAT)", gbp(k.price)],
-                                    [`Referral fee ${k.refPct}%${k.referralMin ? " (minimum)" : ""}`, gbp(k.referral)],
-                                    [`Digital services fee ${profit.dsfPct}%`, gbp(k.dsf)],
-                                    ["VAT on the sale", gbp(k.vat)],
-                                    [`Product cost ${k.units} × ${gbp(unitCost.cost)}`, gbp(k.cog)],
-                                    ["Shipping (ex VAT)", gbp(k.ship)],
-                                    ["Packaging (ex VAT)", gbp(k.misc)],
-                                    ["Total cost per sale", gbp(k.totalCost)],
-                                    ["Net profit", gbp(k.net)],
-                                    ["Margin / ROI", `${pc(k.margin)} / ${pc(k.roi)}`],
-                                    ["Break-even price", gbp(k.breakEven)],
-                                    [`Max buy per listing for ${profit.targetRoi}% ROI`, gbp(k.maxBuy)],
+                                    ["Costed as", k.modeText],
+                                    [k.mode === "same" ? "Selling price (inc VAT)" : `Unit price ${gbp(k.listingPrice)} ÷ ${k.amazonPack}`, gbp(c.price)],
+                                    [`Referral fee ${c.refPct}%${c.referralMin ? " (minimum)" : ""} · ${feeShort(k.preset)}`, gbp(c.referral)],
+                                    [`Digital services fee ${profit.dsfPct}%`, gbp(c.dsf)],
+                                    ["VAT on the sale", gbp(c.vat)],
+                                    [k.mode === "same" ? `Product cost (supplier pack of ${sup.pack})` : `Unit cost ${gbp(sup.packPrice)} ÷ ${sup.pack}`, gbp(c.cog)],
+                                    [k.mode === "same" ? "Shipping (ex VAT)" : `Shipping ${gbp(profit.ship)} ÷ ${k.amazonPack}`, gbp(c.ship)],
+                                    [`Packaging (${k.weight.slot === "small" ? "under 2 kg" : k.weight.slot === "medium" ? "medium box" : "over 15 kg: check"}${k.weight.kg != null ? `, about ${k.weight.kg} kg` : ""})`, gbp(c.misc)],
+                                    ["Weight from", k.weight.why],
+                                    ["Total cost", gbp(c.totalCost)],
+                                    ["Net profit", gbp(c.net)],
+                                    ["Margin / ROI", `${pc(c.margin)} / ${pc(c.roi)}`],
+                                    ["Break-even price", gbp(c.breakEven)],
+                                    [`Max buy for ${profit.targetRoi}% ROI`, gbp(c.maxBuy)],
                                   ].map(([label, value]) => (
                                     <tr key={label}><td style={{ padding: "3px 16px 3px 0", color: label === "Net profit" ? "#1e293b" : "#475569", fontWeight: label === "Net profit" ? 700 : 400 }}>{label}</td><td style={{ textAlign: "right", fontVariantNumeric: "tabular-nums", fontWeight: label === "Net profit" ? 700 : 400 }}>{value}</td></tr>
                                   ))}
                                 </tbody>
                               </table>
-                            ) : <p style={{ fontSize: "13px", color: "#64748b" }}>Needs a £ price and a unit cost.</p>}
+                            ) : <p style={{ fontSize: "13px", color: "#64748b" }}>Needs a £ price (type it or use Get price) and a supplier cost.</p>}
                           </div>
                         </td>
                       </tr>
@@ -626,6 +770,7 @@ function MatchResultsTable({
     </div>
   );
 }
+
 
 function SourceProductReference({ result }: { result: AmazonMatchRow }) {
   const sourceDetails = [
@@ -1103,6 +1248,7 @@ function ColumnSelect({
 export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const controllerRef = useRef<AbortController | null>(null);
+  const detailWaiters = useRef(new Map<string, (details: Record<string, ListingDetails>) => void>());
   const [source, setSource] = useState<ParsedSource | null>(null);
   const [mapping, setMapping] = useState<ColumnMapping | null>(null);
   const [isDragging, setIsDragging] = useState(false);
@@ -1117,7 +1263,7 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
   const [extVersion, setExtVersion] = useState("");
   const [extStatus, setExtStatus] = useState("");
   const [profitSettings, setProfitSettings] = useState<ProfitSettings>(DEFAULT_PROFIT_SETTINGS);
-  const [regalCosts, setRegalCosts] = useState<Record<string, [number, string]>>({});
+  const [regalCosts, setRegalCosts] = useState<RegalCosts>({});
   const extRun = useRef<{ byRow: Map<number, MappedProduct[]> } | null>(null);
 
   useEffect(() => {
@@ -1134,6 +1280,10 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
       const m = event.data as { source?: string; type?: string; [k: string]: unknown };
       if (!m || m.source !== "finder-ext") return;
       if (m.type === "FINDER_READY") setExtVersion(String(m.version || "1"));
+      if (m.type === "FINDER_DETAILS") {
+        const done = detailWaiters.current.get(String(m.requestId));
+        if (done) { detailWaiters.current.delete(String(m.requestId)); done((m.details as Record<string, ListingDetails>) || {}); }
+      }
       if (m.type === "FINDER_ERROR") {
         setErrorMessage(`The Chrome extension could not search: ${String(m.error || "error")}. Check that amazon.co.uk opens in Chrome, then press Start again.`);
         setIsRunning(false);
@@ -1462,6 +1612,28 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
     }
   }
 
+  // Product page for a few ASINs, read by the extension in the Amazon tab: £ price, category (fee) and large photo.
+  async function fetchListingDetails(asins: string[]) {
+    const requestId = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const details = await new Promise<Record<string, ListingDetails>>((resolve) => {
+      detailWaiters.current.set(requestId, resolve);
+      window.setTimeout(() => { if (detailWaiters.current.delete(requestId)) resolve({}); }, 30000 + asins.length * 5000);
+      window.postMessage({ source: "finder-page", type: "FINDER_DETAILS", requestId, asins }, window.location.origin);
+    });
+    setResults((current) => current.map((result) => {
+      if (!result.candidates.some((c) => details[c.asin])) return result;
+      const candidates = result.candidates.map((c) => {
+        const d = details[c.asin];
+        if (!d) return c;
+        if (d.error) return { ...c, priceSource: c.price ? c.priceSource : `product page failed: ${d.error}` };
+        const page = /^£/.test(d.price || "") ? d.price! : "";
+        return { ...c, price: page || c.price, priceSource: page ? "product page" : c.price ? c.priceSource : "no £ price on the product page",
+          category: d.category || c.category, categorySource: d.category ? "product page" : c.categorySource, imageLarge: d.image || c.imageLarge };
+      });
+      return { ...result, candidates, bestCandidate: candidates[0] ?? result.bestCandidate };
+    }));
+  }
+
   function setListingOverride(rowNumber: number, key: string, patch: { price?: number; units?: number; preset?: FeePreset }) {
     setResults((current) => current.map((result) => {
       if (result.rowNumber !== rowNumber) return result;
@@ -1760,7 +1932,9 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
                   <MatchResultsTable
                     result={result}
                     profit={profitSettings}
-                    unitCost={unitCostFor(result, regalCosts)}
+                    sup={supplierCostFor(result, regalCosts, profitSettings)}
+                    extensionReady={!!extVersion}
+                    onFetchDetails={fetchListingDetails}
                     onToggle={(key) => toggleSelected(result.rowNumber, key)}
                     onToggleAll={(keys, select) => setSelected(result.rowNumber, keys, select)}
                     onOverride={(key, patch) => setListingOverride(result.rowNumber, key, patch)}

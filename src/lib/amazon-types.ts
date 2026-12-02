@@ -51,6 +51,9 @@ export interface AmazonSearchCandidate {
   titleHit?: number;
   priceSource?: string;
   packCount?: number;
+  category?: string; // Amazon breadcrumb from the product page (decides the referral fee)
+  categorySource?: string;
+  imageLarge?: string;
 }
 
 export interface AmazonOfferDetailsResponse {
@@ -91,7 +94,7 @@ export interface AmazonMatchRow extends AmazonProductInput {
   // Listings the user ticked (any number) - owner, 1 Dec 2026
   selectedCandidateKeys?: string[];
   // Per-listing calculator edits (selling price, pieces, fee category), keyed like the selection
-  overrides?: Record<string, { price?: number; units?: number; preset?: "flat" | "beauty" | "grocery" | "home" | "kitchen" | "tools" | "baby" | "clothing" }>;
+  overrides?: Record<string, { price?: number; units?: number; preset?: string }>;
   option?: string;
   searchedQueries?: AmazonMatchResponse["searchedQueries"];
   sizeChecked?: boolean;

@@ -2,6 +2,25 @@
 // so Amazon sees the user's own Chrome: UK connection, their cookies, £ prices. Same rules as
 // agent/amazon_search_runner.template.js (owner, 1-2 Dec 2026).
 function finderRun(PRODUCTS, BRANDS, OPTS) {
+  // (Kept inside each injected function: chrome.scripting sends only the function itself to the page.)
+  // Reads a product page (Document): £ price, category breadcrumb and the large photo. Used by finderRun and by the
+  // on-demand "Get price & category" button (finderDetails).
+  function finderReadDetails(doc) {
+    const pounds = (t) => (t && t.includes("£") ? t.trim() : "");
+    let price = "";
+    for (const sel of ["#corePrice_feature_div .a-offscreen", "#corePriceDisplay_desktop_feature_div .a-offscreen",
+      "#apex_desktop .a-price .a-offscreen", "#tabular-buybox .a-offscreen", "#price_inside_buybox"]) {
+      const el = doc.querySelector(sel);
+      price = pounds(el ? el.textContent : "");
+      if (price) break;
+    }
+    const crumbs = [...doc.querySelectorAll("#wayfinding-breadcrumbs_feature_div li a")].map((a) => a.textContent.replace(/\s+/g, " ").trim()).filter(Boolean);
+    const sub = doc.querySelector("#nav-subnav");
+    const category = crumbs.length ? crumbs.join(" > ") : (sub && sub.getAttribute("data-category")) || "";
+    const img = doc.querySelector("#landingImage, #imgTagWrapperId img");
+    const image = img ? img.getAttribute("data-old-hires") || img.getAttribute("src") || "" : "";
+    return { price, category, image };
+  }
   if (window.__finder && window.__finder.state === "running") return "already running";
 
   
@@ -139,10 +158,10 @@ function finderRun(PRODUCTS, BRANDS, OPTS) {
   const hasNext = (doc) => { const n = doc.querySelector(".s-pagination-next"); return !!(n && n.tagName === "A" && !n.classList.contains("s-pagination-disabled")); };
   const noResults = (doc) => /no results for|did not match any products/i.test(doc.body ? doc.body.textContent.slice(0, 20000) : "");
 
-  async function readQuery(query) {
+  async function readQuery(query, maxPages) {
     const cards = [], seen = new Set();
     let pages = 0, amazonNoResults = false;
-    for (let page = 1; page <= MAX_PAGES; page++) {
+    for (let page = 1; page <= (maxPages || MAX_PAGES); page++) {
       const doc = await get(`/s?k=${encodeURIComponent(query)}&page=${page}`);
       pages++;
       if (page === 1) F.deliver = (doc.querySelector("#glow-ingress-line2") || {}).textContent?.trim() || F.deliver;
@@ -154,15 +173,10 @@ function finderRun(PRODUCTS, BRANDS, OPTS) {
     return { cards, pages, amazonNoResults };
   }
 
-  async function productPagePrice(asin) {
+  // Product page: £ price, category (breadcrumb, for the referral fee) and the large photo.
+  async function productDetails(asin) {
     const doc = await get(`/dp/${asin}`);
-    for (const sel of ["#corePrice_feature_div .a-offscreen", "#corePriceDisplay_desktop_feature_div .a-offscreen",
-      "#apex_desktop .a-price .a-offscreen", "#tabular-buybox .a-offscreen", "#price_inside_buybox"]) {
-      const el = doc.querySelector(sel);
-      const p = pounds(el ? el.textContent : "");
-      if (p) return p;
-    }
-    return "";
+    return finderReadDetails(doc);
   }
 
   async function searchProduct(p) {
@@ -199,12 +213,18 @@ function finderRun(PRODUCTS, BRANDS, OPTS) {
       if ([...found.values()].some((c) => c.titleHit >= CLOSE)) break;
     }
     const list = [...found.values()];
-    for (const c of list) {
-      if (c.price) continue;
-      c.price = await productPagePrice(c.asin);
-      c.priceSource = c.price ? "product page" : "no £ price on the product page";
-    }
     list.sort((a, b) => b.titleHit - a.titleHit || (a.sponsored - b.sponsored));
+    // Product page for the closest match (category for the fee, large photo) and for every listing without a £ price.
+    for (const [i, c] of list.entries()) {
+      if (i > 0 && c.price) continue;
+      const d = await productDetails(c.asin);
+      if (!c.price) { c.price = d.price; c.priceSource = d.price ? "product page" : "no £ price on the product page"; }
+      if (d.category) { c.category = d.category; c.categorySource = "product page"; }
+      if (d.image) c.imageLarge = d.image;
+    }
+    // Listings of one product share its category: the closest match's category is used for the others.
+    const cat = (list.find((c) => c.category) || {}).category || "";
+    for (const c of list) if (!c.category && cat) { c.category = cat; c.categorySource = "closest match"; }
     out.candidates = list;
     out.status = list.length ? "found" : "not-found";
     out.message = list.length
@@ -248,4 +268,42 @@ function finderRun(PRODUCTS, BRANDS, OPTS) {
     F.finished = Date.now();
   })();
   return `started ${PRODUCTS.length} products`;
+}
+
+
+// On demand from the results table: product pages for a few ASINs, 3 s apart. Runs in the Amazon tab (main world).
+async function finderDetails(asins) {
+  // (Kept inside each injected function: chrome.scripting sends only the function itself to the page.)
+  // Reads a product page (Document): £ price, category breadcrumb and the large photo. Used by finderRun and by the
+  // on-demand "Get price & category" button (finderDetails).
+  function finderReadDetails(doc) {
+    const pounds = (t) => (t && t.includes("£") ? t.trim() : "");
+    let price = "";
+    for (const sel of ["#corePrice_feature_div .a-offscreen", "#corePriceDisplay_desktop_feature_div .a-offscreen",
+      "#apex_desktop .a-price .a-offscreen", "#tabular-buybox .a-offscreen", "#price_inside_buybox"]) {
+      const el = doc.querySelector(sel);
+      price = pounds(el ? el.textContent : "");
+      if (price) break;
+    }
+    const crumbs = [...doc.querySelectorAll("#wayfinding-breadcrumbs_feature_div li a")].map((a) => a.textContent.replace(/\s+/g, " ").trim()).filter(Boolean);
+    const sub = doc.querySelector("#nav-subnav");
+    const category = crumbs.length ? crumbs.join(" > ") : (sub && sub.getAttribute("data-category")) || "";
+    const img = doc.querySelector("#landingImage, #imgTagWrapperId img");
+    const image = img ? img.getAttribute("data-old-hires") || img.getAttribute("src") || "" : "";
+    return { price, category, image };
+  }
+  const out = {};
+  for (const [i, asin] of asins.entries()) {
+    if (!/^[A-Z0-9]{10}$/.test(asin)) continue;
+    if (i) await new Promise((r) => setTimeout(r, 3000));
+    try {
+      const res = await fetch(`/dp/${asin}`, { credentials: "include" });
+      const text = await res.text();
+      if (/validateCaptcha|enter the characters you see below|click the button below to continue shopping/i.test(res.url + text.slice(0, 30000))) {
+        out[asin] = { error: "Amazon showed a check page" }; break;
+      }
+      out[asin] = finderReadDetails(new DOMParser().parseFromString(text, "text/html"));
+    } catch (e) { out[asin] = { error: String(e && e.message || e) }; }
+  }
+  return out;
 }

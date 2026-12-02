@@ -84,9 +84,17 @@ async function stop() {
   return { type: "FINDER_PROGRESS", state: "stopping", done: run.sent, total: run.total };
 }
 
+async function details(msg) {
+  const asins = (Array.isArray(msg.asins) ? msg.asins : []).filter((a) => /^[A-Z0-9]{10}$/.test(a)).slice(0, 20);
+  const tab = await amazonTab();
+  const [res] = await chrome.scripting.executeScript({ target: { tabId: tab }, world: "MAIN", func: finderDetails, args: [asins] });
+  return { type: "FINDER_DETAILS", requestId: msg.requestId, details: (res && res.result) || {} };
+}
+
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   if (!msg || msg.source !== "finder-page") return false;
   const job = msg.type === "FINDER_START" ? start(msg, sender) : msg.type === "FINDER_STOP" ? stop()
+    : msg.type === "FINDER_DETAILS" ? details(msg)
     : load().then(() => ({ type: "FINDER_PROGRESS", state: run ? run.state : "idle", done: run ? run.sent : 0, total: run ? run.total : 0 }));
   job.then(reply, (e) => reply({ type: "FINDER_ERROR", error: String(e && e.message || e) }));
   return true;
