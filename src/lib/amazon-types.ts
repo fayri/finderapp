@@ -12,6 +12,7 @@ export interface AmazonProductInput {
   imageTerms?: string;
   // Supplier unit cost from the file's Cost column (owner, 2 Dec 2026); empty = Regal price list by EAN
   cost?: string;
+  costIsUnit?: boolean; // the cost column is a unit price (header says unit / piece)
 }
 
 export type AmazonVisualVerdict = "strong" | "possible" | "different" | "uncertain" | "unavailable";
@@ -51,7 +52,7 @@ export interface AmazonSearchCandidate {
   titleHit?: number;
   priceSource?: string;
   packCount?: number;
-  category?: string; // Amazon breadcrumb from the product page (decides the referral fee)
+  category?: string; // Amazon fee category: Best Sellers Rank root ("Grocery") or the breadcrumb (decides the referral fee)
   categorySource?: string;
   imageLarge?: string;
 }
@@ -69,7 +70,8 @@ export interface AmazonMatchResponse {
   status: AmazonMatchStatus;
   message: string;
   regalImageUrl: string;
-  supplierImageFrom?: string; // where a missing supplier photo was found (supplier site by code, or an open product database by EAN)
+  supplierImageFrom?: string; // where a missing supplier photo was found
+  supplierSite?: { status: "found" | "missing" | "failed"; url: string; note: string }; // supplier website check (rows without a photo)
   discoveredBrand?: string;
   bestCandidate: AmazonSearchCandidate | null;
   candidates: AmazonSearchCandidate[];
@@ -82,6 +84,7 @@ export interface AmazonMatchResponse {
 
 export interface AmazonMatchRow extends AmazonProductInput {
   supplierImageFrom?: string; // where a missing supplier photo was found
+  supplierSite?: { status: "found" | "missing" | "failed"; url: string; note: string }; // supplier website check (rows without a photo)
   brandSource?: "supplier" | "amazon";
   rowNumber: number;
   key: string;

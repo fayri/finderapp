@@ -245,7 +245,7 @@ export async function POST(request: Request) {
       },
       cache: "no-store",
       redirect: "follow",
-      signal: AbortSignal.timeout(8_000),
+      signal: AbortSignal.timeout(25_000), // regalsales.co.uk can take 20 s+ (owner, 2 Dec 2026)
     });
 
     if (new URL(response.url).origin !== REGAL_ORIGIN) {

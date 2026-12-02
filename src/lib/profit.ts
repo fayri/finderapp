@@ -47,7 +47,8 @@ export interface ProfitSettings {
   dsfPct: number;
   targetRoi: number;
   preset: FeePreset;
-  costIs?: "pack" | "unit"; // what the file's cost column holds (default: the supplier pack / sterling price)
+  costIs?: "pack" | "unit";
+  dsfOn?: boolean; // digital services fee charged (default true; sellerassistant.app leaves it out) // what the file's cost column holds (default: the supplier pack / sterling price)
 }
 
 export const DEFAULT_PROFIT_SETTINGS: ProfitSettings = { ship: 2.07, shipMed: 2.7, shipHeavy: 4.59, misc: 0.12, miscMed: 0.35, vatPct: 20, dsfPct: 2, targetRoi: 25, preset: "flat" };
@@ -97,14 +98,15 @@ export function calculateProfit(price: number, cog: number, s: ProfitSettings, p
   const r = refPct / 100;
   const referralRaw = round2(price * r);
   const referral = price > 0 ? Math.max(referralRaw, p.min) : 0;
-  const dsf = round2(referral * (s.dsfPct / 100));
+  const dsfPct = s.dsfOn === false ? 0 : s.dsfPct;
+  const dsf = round2(referral * (dsfPct / 100));
   const fees = referral + dsf;
   const v = s.vatPct / 100;
   const vat = round2(price * (v / (1 + v)));
   const totalCost = round2(s.ship + fees + vat + s.misc + cog);
   const net = round2(price - totalCost);
   const capital = cog + s.ship + s.misc;
-  const k = 1 + s.dsfPct / 100;
+  const k = 1 + dsfPct / 100;
   const denom = 1 - k * r - v / (1 + v);
   const t = s.targetRoi / 100;
   return {

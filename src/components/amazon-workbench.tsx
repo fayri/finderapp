@@ -135,7 +135,7 @@ function initialMapping(source: ParsedSource): ColumnMapping {
     size: detectedColumn(source.headers, /^size$|volume|weight|net\s*content/i),
     pack: detectedColumn(source.headers, /^pack$|pack\s*size|case\s*qty/i),
     image: detectedColumn(source.headers, /image|picture|photo|img/i),
-    cost: detectedColumn(source.headers, /^cost|unit\s*cost|cost\s*price|sterling\s*unit|piece\s*price|^price$|unit\s*price/i),
+    cost: detectedColumn(source.headers, /sterling\s*price|case\s*price|pack\s*price/i) ?? detectedColumn(source.headers, /^cost|unit\s*cost|cost\s*price|sterling\s*unit|piece\s*price|^price$|unit\s*price/i),
   };
 }
 
@@ -159,6 +159,7 @@ function mappedProducts(source: ParsedSource, mapping: ColumnMapping): MappedPro
       pack: cleanSupplierText(cell(row, mapping.pack)).slice(0, 40),
       regalImageUrl: cell(row, mapping.image).slice(0, 2048),
       cost: cell(row, mapping.cost ?? null).slice(0, 20),
+      costIsUnit: mapping.cost !== null && /unit|piece/i.test(source.headers[mapping.cost] ?? ""),
     };
     const key = JSON.stringify([
       input.ean,
@@ -431,6 +432,30 @@ async function findSupplierImage(result: AmazonMatchRow, regal: RegalCosts): Pro
   return null;
 }
 
+
+// Supplier website gate (owner, 2 Dec 2026 15:01/15:29): a row without a photo in the file is checked on
+// regalsales.co.uk by EAN first. Found: its photo is used and the row is searched. Not on the site (EAN changed,
+// replaced, discontinued): the row is NOT searched on Amazon and says so with the search link.
+const regalSearchUrl = (ean: string) => `https://regalsales.co.uk/search?q=${encodeURIComponent(ean)}`;
+
+async function checkSupplierSite(ean: string, stopped: () => boolean): Promise<{ status: "found" | "missing" | "failed"; imageUrl: string; note: string }> {
+  let failures = 0;
+  while (!stopped()) {
+    try {
+      const r = await fetch("/api/lookup", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ean }) });
+      const d = (await r.json().catch(() => ({}))) as { result?: { status?: string; imageUrl?: string; title?: string }; error?: string; retryAfterSeconds?: number };
+      if (r.status === 429) { await new Promise((res) => setTimeout(res, Math.max(1, d.retryAfterSeconds ?? 10) * 1000)); continue; }
+      if (r.ok && d.result?.status === "matched") return { status: "found", imageUrl: d.result.imageUrl ?? "", note: d.result.title ?? "" };
+      if (r.ok && d.result?.status === "not-found") return { status: "missing", imageUrl: "", note: "" };
+      throw new Error(d.error || `HTTP ${r.status}`);
+    } catch (error) {
+      if (++failures >= 3) return { status: "failed", imageUrl: "", note: error instanceof Error ? error.message : String(error) };
+      await new Promise((res) => setTimeout(res, 12000));
+    }
+  }
+  return { status: "failed", imageUrl: "", note: "stopped" };
+}
+
 // Regal list: EAN -> [unit cost, code, case size, case (sterling) price].
 type RegalCosts = Record<string, [number, string, number?, number?, number?]>;
 
@@ -444,7 +469,7 @@ function supplierCostFor(result: AmazonMatchRow, regal: RegalCosts, s: ProfitSet
   const regalKg = regal[String(result.ean || "").replace(/\D/g, "").replace(/^0+/, "")]?.[4] || undefined;
   if (Number.isFinite(own) && own > 0) {
     const pack = filePack || 1;
-    return s.costIs === "unit"
+    return (result.costIsUnit ?? s.costIs === "unit")
       ? { packPrice: ceil2(own * pack), pack, unit: own, source: "your file (unit cost)", unitKg: regalKg }
       : { packPrice: own, pack, unit: ceil2(own / pack), source: "your file (pack price)", unitKg: regalKg };
   }
@@ -541,6 +566,117 @@ function downloadSupplierPhotos(results: AmazonMatchRow[], fileName: string): vo
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+
+// ---------- Google Sheet (team sheet, tab Sheet3, Regal layout; owner 2 Dec 2026 15:29) ----------
+type RegalSheet = { date: string; fields: string[]; rows: Record<string, Array<string | number>> };
+const SUPPLIER_FIELDS = ["New", "Category", "No", "Description", "Size", "Pack", "Layer", "Pallet", "Sterling Price", "Sterling Unit", "Free Stock",
+  "PO", "Due Date", "EAN", "Case Barcode", "Origin", "Weight (kg)", "Width (m)", "Length (m)", "Height (m)", "Languages", "First Addresses"];
+type SheetRow = Record<string, string | number>;
+
+function sheetRowsFor(results: AmazonMatchRow[], source: ParsedSource | null, s: ProfitSettings, regal: RegalCosts, regalSheet: RegalSheet | null): SheetRow[] {
+  const today = new Date().toLocaleDateString("en-GB");
+  const seen = new Set<string>();
+  return results.flatMap((result) => {
+    const sup = supplierCostFor(result, regal, s);
+    const fileRow = source?.rows[result.rowNumber - 1];
+    const fromFile = (field: string) => {
+      const i = source ? source.headers.findIndex((h) => h.trim().toLowerCase() === field.toLowerCase()) : -1;
+      return i >= 0 && fileRow ? String(fileRow[i] ?? "").trim() : "";
+    };
+    const builtIn = regalSheet?.rows[String(result.ean || "").replace(/\D/g, "").replace(/^0+/, "")];
+    let usedBuiltIn = false;
+    const supplier: SheetRow = {};
+    SUPPLIER_FIELDS.forEach((field, i) => {
+      const own = fromFile(field);
+      if (own) { supplier[field] = own; return; }
+      if (builtIn && builtIn[i] !== "" && builtIn[i] !== undefined) { supplier[field] = builtIn[i]; usedBuiltIn = true; }
+    });
+    supplier["Description"] ||= result.title; supplier["Size"] ||= result.size; supplier["Pack"] ||= String(sup.pack);
+    supplier["EAN"] ||= result.ean;
+    if (Number.isFinite(sup.packPrice)) supplier["Sterling Price"] ||= sup.packPrice;
+    if (Number.isFinite(sup.unit)) supplier["Sterling Unit"] ||= sup.unit;
+    return selectedListings(result).flatMap((candidate) => {
+      const dupKey = `${result.ean}|${candidate.asin}`;
+      if (seen.has(dupKey)) return []; // the same product on two rows of the file: saved once
+      seen.add(dupKey);
+      const k = listingProfit(result, candidate, sup, s);
+      const c = k.calc;
+      const notes = [
+        `Finder ${today}`, k.modeText, `fee ${PRESETS[k.preset].name}${candidate.category ? ` (${candidate.category})` : ""}`,
+        c ? `margin ${c.margin.toFixed(1)}%, ROI ${c.roi.toFixed(1)}%` : "no £ price",
+        usedBuiltIn ? `supplier columns from the Regal sheet of ${regalSheet?.date}` : "",
+      ].filter(Boolean).join("; ");
+      return [{
+        ...supplier,
+        "Net Profit": c ? c.net : "",
+        "Selling Price (per unit)": c ? c.price : Number.isFinite(k.listingPrice) ? k.listingPrice : "",
+        "Amazon link": candidate.asin ? `https://www.amazon.co.uk/dp/${candidate.asin}` : candidate.productUrl,
+        "Ref. ASIN": candidate.asin,
+        Notes: notes,
+      }];
+    });
+  });
+}
+
+function SheetSaver({ rows }: { rows: () => SheetRow[] }) {
+  const envUrl = process.env.NEXT_PUBLIC_SHEET_URL || "";
+  const [cfg, setCfg] = useState<{ url: string; pin: string }>(() => {
+    try { return { url: envUrl, pin: "", ...JSON.parse(window.localStorage.getItem("finder.sheet") || "{}") }; } catch { return { url: envUrl, pin: "" }; }
+  });
+  const [state, setState] = useState<{ step: "idle" | "checking" | "confirm" | "saving" | "done" | "error"; text: string; rows?: SheetRow[]; dups?: number[][] }>({ step: "idle", text: "" });
+  const save = (next: { url: string; pin: string }) => { setCfg(next); try { window.localStorage.setItem("finder.sheet", JSON.stringify(next)); } catch { /* per browser only */ } };
+  const ready = /^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(cfg.url.trim()) && cfg.pin.trim().length > 0;
+  async function call(action: "check" | "append", list: SheetRow[]) {
+    const r = await fetch(cfg.url.trim(), { method: "POST", headers: { "content-type": "text/plain;charset=utf-8" }, body: JSON.stringify({ pin: cfg.pin.trim(), action, rows: list }) });
+    const d = await r.json();
+    if (!d.ok) throw new Error(d.error || "The sheet did not accept the rows.");
+    return d as { duplicates?: number[][]; added?: number; firstRow?: number; lastRow?: number; highlighted?: number[]; sheet?: string };
+  }
+  async function start() {
+    const list = rows();
+    if (!list.length) { setState({ step: "error", text: "Tick at least one Amazon listing first." }); return; }
+    setState({ step: "checking", text: `Checking the sheet for ${list.length} row(s)…` });
+    try {
+      const d = await call("check", list);
+      setState({ step: "confirm", text: "", rows: list, dups: d.duplicates ?? [] });
+    } catch (e) { setState({ step: "error", text: e instanceof Error ? e.message : String(e) }); }
+  }
+  async function append() {
+    if (!state.rows) return;
+    setState({ ...state, step: "saving", text: "Adding rows…" });
+    try {
+      const d = await call("append", state.rows);
+      setState({ step: "done", text: `Added ${d.added} row(s) to ${d.sheet ?? "Sheet3"} (rows ${d.firstRow}–${d.lastRow}).${d.highlighted?.length ? ` ${d.highlighted.length} already on the sheet: highlighted yellow.` : ""}` });
+    } catch (e) { setState({ step: "error", text: e instanceof Error ? e.message : String(e) }); }
+  }
+  const dupList = (state.dups ?? []).map((d, i) => (d.length ? `${state.rows?.[i]["Description"]} (${state.rows?.[i]["Ref. ASIN"]}): row ${d.join(", ")}` : "")).filter(Boolean);
+  const input: React.CSSProperties = { padding: "5px 7px", border: "1px solid #cbd5e1", borderRadius: "6px", fontSize: "13px" };
+  return (
+    <div style={{ margin: "8px 0 16px", border: "1px solid #e2e8f0", borderRadius: "10px", padding: "10px 14px", background: "#fff", fontSize: "13px" }}>
+      <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "center" }}>
+        <strong>Google Sheet (Sheet3)</strong>
+        <input aria-label="Sheet web app link" placeholder="Apps Script web app link (…/exec)" value={cfg.url} onChange={(e) => save({ ...cfg, url: e.target.value })} style={{ ...input, width: "320px" }} />
+        <input aria-label="Sheet PIN" placeholder="PIN" type="password" value={cfg.pin} onChange={(e) => save({ ...cfg, pin: e.target.value })} style={{ ...input, width: "80px" }} />
+        <button type="button" className="primary-button" disabled={!ready || state.step === "checking" || state.step === "saving"} onClick={start}>Save selected to Google Sheet</button>
+        {!ready ? <span style={{ color: "#64748b" }}>Paste the sheet&apos;s web app link and PIN once (kept in this browser).</span> : null}
+      </div>
+      {state.step === "confirm" ? (
+        <div role="alertdialog" style={{ marginTop: "8px", padding: "8px 10px", background: dupList.length ? "#fffbeb" : "#f0fdf4", border: `1px solid ${dupList.length ? "#f59e0b" : "#86efac"}`, borderRadius: "8px" }}>
+          <p style={{ margin: "0 0 6px" }}>{state.rows?.length} row(s) will be added at the bottom of Sheet3.</p>
+          {dupList.length ? (
+            <>
+              <p style={{ margin: "0 0 4px", color: "#b45309", fontWeight: 600 }}>Warning: {dupList.length} already on the sheet (same EAN and ASIN). They will be added and highlighted yellow with the old row(s):</p>
+              <ul style={{ margin: "0 0 6px 18px" }}>{dupList.slice(0, 12).map((t) => <li key={t}>{t}</li>)}{dupList.length > 12 ? <li>…and {dupList.length - 12} more</li> : null}</ul>
+            </>
+          ) : null}
+          <button type="button" className="primary-button" onClick={append}>Add {state.rows?.length} row(s)</button>{" "}
+          <button type="button" className="text-button" onClick={() => setState({ step: "idle", text: "" })}>Cancel</button>
+        </div>
+      ) : state.text ? <p role="status" style={{ margin: "6px 0 0", color: state.step === "error" ? "#b42318" : state.step === "done" ? "#0f7a3d" : "#475569" }}>{state.text}</p> : null}
+    </div>
+  );
+}
+
 function ProfitSettingsBar({ s, onChange }: { s: ProfitSettings; onChange: (patch: Partial<ProfitSettings>) => void }) {
   const field = (key: "ship" | "misc" | "vatPct" | "dsfPct" | "targetRoi", label: string, step: string) => (
     <label style={{ display: "grid", gap: "3px", fontSize: "12px", color: "#64748b" }}>
@@ -566,7 +702,11 @@ function ProfitSettingsBar({ s, onChange }: { s: ProfitSettings; onChange: (patc
         {field("misc", "Packaging under 2 kg £", "0.01")}
         {extra("miscMed", "Packaging 2 kg and over £", 0.35)}
         {field("vatPct", "VAT %", "0.1")}
-        {field("dsfPct", "Digital services fee %", "0.1")}
+        <label style={{ display: "grid", gap: "3px", fontSize: "12px", color: "#64748b" }}>
+          <span><input type="checkbox" checked={s.dsfOn !== false} onChange={(e) => onChange({ dsfOn: e.target.checked })} /> Digital services fee %</span>
+          <input type="number" step="0.1" min="0" value={s.dsfPct} disabled={s.dsfOn === false} onChange={(e) => onChange({ dsfPct: parseFloat(e.target.value) || 0 })}
+            style={{ width: "110px", padding: "5px 7px", border: "1px solid #cbd5e1", borderRadius: "6px", fontSize: "14px" }} />
+        </label>
         {field("targetRoi", "Target ROI % (max buy)", "1")}
         <label style={{ display: "grid", gap: "3px", fontSize: "12px", color: "#64748b" }}>
           Fee category when Amazon shows none
@@ -802,7 +942,7 @@ function MatchResultsTable({
                                     ["Costed as", k.modeText],
                                     [k.mode === "same" ? "Selling price (inc VAT)" : `Unit price ${gbp(k.listingPrice)} ÷ ${k.amazonPack}`, gbp(c.price)],
                                     [`Referral fee ${c.refPct}%${c.referralMin ? " (minimum)" : ""} · ${feeShort(k.preset)}`, gbp(c.referral)],
-                                    [`Digital services fee ${profit.dsfPct}%`, gbp(c.dsf)],
+                                    [profit.dsfOn === false ? "Digital services fee (off)" : `Digital services fee ${profit.dsfPct}% of the referral`, gbp(c.dsf)],
                                     ["VAT on the sale", gbp(c.vat)],
                                     [k.mode === "same" ? `Product cost (supplier pack of ${sup.pack})` : `Unit cost ${gbp(sup.packPrice)} ÷ ${sup.pack}`, gbp(c.cog)],
                                     [k.mode === "same" ? `Shipping (parcel ${k.weight.slot === "small" ? "under 2 kg" : k.weight.slot === "medium" ? "2–15 kg" : "over 15 kg"})` : `Shipping per parcel ÷ ${k.amazonPack}`, gbp(c.ship)],
@@ -868,7 +1008,12 @@ function SourceProductReference({ result, onSetImage }: { result: AmazonMatchRow
         {result.supplierImageFrom ? (
           <p style={{ color: "#b45309", fontSize: "13px", margin: "8px 0 0 0" }}>Supplier photo was missing: found {result.supplierImageFrom}. Check it is the same product.</p>
         ) : null}
-        {!result.regalImageUrl ? (
+        {result.supplierSite && result.supplierSite.status !== "found" ? (
+          <p role="status" style={{ color: "#b42318", fontSize: "14px", fontWeight: 600, margin: "8px 0 0 0" }}>
+            {result.supplierSite.status === "missing" ? "REGALSALES.CO.UK has no data for this EAN" : "Could not check REGALSALES.CO.UK for this EAN"}: not searched on Amazon.{" "}
+            <a href={result.supplierSite.url} target="_blank" rel="noreferrer" style={{ color: "#2563eb", fontWeight: 400 }}>{result.supplierSite.url.replace("https://", "")} <ExternalLink size={11} aria-hidden="true" /></a>
+          </p>
+        ) : !result.regalImageUrl ? (
           <div style={{ margin: "8px 0 0 0", fontSize: "13px" }}>
             <p className="amazon-source-image-warning" role="status" style={{ color: "#dc2626", margin: 0 }}>
               No supplier photo: not in your file, not on the supplier&apos;s site, not in the open product databases by EAN.
@@ -1340,6 +1485,9 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
   const [uploadedFile, setUploadedFile] = useState<File | null>(null);
   const [results, setResults] = useState<AmazonMatchRow[]>([]);
   const imageTried = useRef(new Set<string>());
+  const [regalSheet, setRegalSheet] = useState<RegalSheet | null>(null);
+  const gateStop = useRef(false);
+  const [supplierGate, setSupplierGate] = useState(true);
   const [progress, setProgress] = useState<AmazonProgress>(initialProgress);
   // Product Finder Chrome extension (owner, 2 Dec 2026): the search runs in the user's own Chrome (UK, £).
   const [extVersion, setExtVersion] = useState("");
@@ -1357,6 +1505,7 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
       if (document.documentElement.dataset.finderExtension) setExtVersion(document.documentElement.dataset.finderExtension);
     });
     fetch("/regal_costs.json").then((r) => r.json()).then((d) => setRegalCosts(d.costs || {})).catch(() => {});
+    fetch("/regal_sheet.json").then((r) => r.json()).then((d) => setRegalSheet(d)).catch(() => {});
     const onMessage = (event: MessageEvent) => {
       if (event.source !== window || event.origin !== window.location.origin) return;
       const m = event.data as { source?: string; type?: string; [k: string]: unknown };
@@ -1379,7 +1528,7 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
           for (const r of rows) { const src = current.find((row) => row.rowNumber === r.rowNumber); if (src) byKey.set(src.key, r); }
           return current.map((row) => {
             const r = byKey.get(row.key);
-            return r ? { ...r, rowNumber: row.rowNumber, key: row.key, cost: row.cost, regalImageUrl: row.regalImageUrl || r.regalImageUrl, selectedCandidateKeys: row.selectedCandidateKeys, overrides: row.overrides } : row;
+            return r ? { ...r, rowNumber: row.rowNumber, key: row.key, cost: row.cost, costIsUnit: row.costIsUnit, supplierSite: row.supplierSite, supplierImageFrom: row.supplierImageFrom, regalImageUrl: row.regalImageUrl || r.regalImageUrl, selectedCandidateKeys: row.selectedCandidateKeys, overrides: row.overrides } : row;
           });
         });
       }
@@ -1475,11 +1624,33 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
       setResults(all.map((product) => ({ ...emptyRow(product, "pending", "Waiting in the search queue."), regalImageUrl: product.regalImageUrl })));
       setHasRun(true);
       setIsRunning(true);
+      gateStop.current = false;
+      let toSearch = queue;
+      const noPhoto = supplierGate ? queue.filter((p) => !p.regalImageUrl && p.ean) : [];
+      if (noPhoto.length) {
+        const skipped = new Set<string>();
+        for (const [i, p] of noPhoto.entries()) {
+          if (gateStop.current) break;
+          setExtStatus(`Checking regalsales.co.uk for products with no photo in your file: ${i + 1} of ${noPhoto.length} (about 10 s each)…`);
+          const site = await checkSupplierSite(p.ean, () => gateStop.current);
+          const url = regalSearchUrl(p.ean);
+          if (site.status === "found") p.regalImageUrl = site.imageUrl || p.regalImageUrl;
+          else skipped.add(p.key);
+          const message = site.status === "missing" ? "REGALSALES.CO.UK has no data for this EAN: not searched on Amazon."
+            : site.status === "failed" ? `Could not check regalsales.co.uk for this EAN (${site.note}): not searched on Amazon.` : "";
+          setResults((cur) => cur.map((row) => row.key !== p.key ? row : site.status === "found"
+            ? { ...row, regalImageUrl: p.regalImageUrl, supplierImageFrom: site.imageUrl ? "supplier website (regalsales.co.uk)" : undefined, supplierSite: { status: "found", url, note: site.note } }
+            : { ...row, status: "not-found", message, supplierSite: { status: site.status, url, note: site.note } }));
+        }
+        if (gateStop.current) { setIsRunning(false); setExtStatus("Stopped while checking the supplier website."); return; }
+        toSearch = queue.filter((p) => !skipped.has(p.key));
+        if (!toSearch.length) { setIsRunning(false); setExtStatus("No product left to search: none of them is on regalsales.co.uk."); return; }
+      }
       setExtStatus("Starting the search in your Chrome…");
-      setProgress({ completed: 0, total: queue.length, activeProducts: [] });
+      setProgress({ completed: 0, total: toSearch.length, activeProducts: [] });
       window.postMessage({
         source: "finder-page", type: "FINDER_START",
-        products: queue.map((p) => ({ row: p.rowNumber, title: p.title, size: p.size, pack: p.pack, ean: p.ean, image: p.regalImageUrl, brand: p.brand, cost: p.cost ?? "" })),
+        products: toSearch.map((p) => ({ row: p.rowNumber, title: p.title, size: p.size, pack: p.pack, ean: p.ean, image: p.regalImageUrl, brand: p.brand, cost: p.cost ?? "" })),
       }, window.location.origin);
       return;
     }
@@ -1696,7 +1867,7 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
 
   // Fill missing / broken supplier photos once per product, a few at a time.
   useEffect(() => {
-    const todo = results.filter((r) => r.status !== "pending" && !imageTried.current.has(`${r.ean}|${r.regalImageUrl}`)).slice(0, 4);
+    const todo = results.filter((r) => r.status !== "pending" && r.supplierSite?.status !== "missing" && r.supplierSite?.status !== "failed" && !imageTried.current.has(`${r.ean}|${r.regalImageUrl}`)).slice(0, 4);
     if (!todo.length) return;
     todo.forEach((r) => imageTried.current.add(`${r.ean}|${r.regalImageUrl}`));
     let live = true;
@@ -1980,6 +2151,12 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
               : "Product Finder Chrome extension not found: install it in Chrome (Extensions → Developer mode → Load unpacked) and reload this page."}
           </p>
         ) : null}
+        {!serverSearch ? (
+          <label className="run-estimate" style={{ display: "flex", gap: "6px", alignItems: "center" }}>
+            <input type="checkbox" checked={supplierGate} onChange={(e) => setSupplierGate(e.target.checked)} disabled={isRunning} />
+            Rows with no photo in the file: check regalsales.co.uk by EAN first, and skip the ones the supplier does not list
+          </label>
+        ) : null}
         {source && queueSize > 0 ? (
           <p className="run-estimate">{queueSize} unique {queueSize === 1 ? "product" : "products"} · duplicate rows share a result · up to five Amazon searches per product</p>
         ) : null}
@@ -1994,7 +2171,7 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
                   <span>{!serverSearch ? (progress.activeProducts[0]?.title ? `Now: ${progress.activeProducts[0].title}` : extStatus) : (activeProgressLabel || "Preparing Amazon search queries")}</span>
                 </div>
               </div>
-              <button type="button" className="text-button" onClick={() => { controllerRef.current?.abort(); if (!serverSearch) window.postMessage({ source: "finder-page", type: "FINDER_STOP" }, window.location.origin); }}>Stop</button>
+              <button type="button" className="text-button" onClick={() => { controllerRef.current?.abort(); gateStop.current = true; if (!serverSearch) window.postMessage({ source: "finder-page", type: "FINDER_STOP" }, window.location.origin); }}>Stop</button>
             </div>
             <div className="progress-track" aria-label={`${progress.completed} of ${progress.total} products checked`}>
               <span style={{ width: `${progress.total ? (progress.completed / progress.total) * 100 : 0}%` }} />
@@ -2030,6 +2207,7 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
               <span className="result-count">{results.length} source {results.length === 1 ? "row" : "rows"}</span>
             </div>
             <ProfitSettingsBar s={profitSettings} onChange={updateProfitSettings} />
+            <SheetSaver rows={() => sheetRowsFor(results, source, profitSettings, regalCosts, regalSheet)} />
             <div className="amazon-results-list" style={{ width: "100%", marginTop: "20px" }}>
               {results.map((result, resultIndex) => (
                 <div key={`${result.key}-${resultIndex}`} className="amazon-result-group" style={{ marginBottom: "24px", border: "1px solid #e2e8f0", borderRadius: "12px", overflow: "hidden", backgroundColor: "#fff" }}>

@@ -16,10 +16,16 @@ function finderRun(PRODUCTS, BRANDS, OPTS) {
     }
     const crumbs = [...doc.querySelectorAll("#wayfinding-breadcrumbs_feature_div li a")].map((a) => a.textContent.replace(/\s+/g, " ").trim()).filter(Boolean);
     const sub = doc.querySelector("#nav-subnav");
-    const category = crumbs.length ? crumbs.join(" > ") : (sub && sub.getAttribute("data-category")) || "";
+    const breadcrumb = crumbs.length ? crumbs.join(" > ") : (sub && sub.getAttribute("data-category")) || "";
+    // Amazon's fee category is closest to the Best Sellers Rank root ("#563 in Grocery (See Top 100 in Grocery)"),
+    // which can differ from the breadcrumb; sellerassistant.app / Seller Central use that one (owner, 2 Dec 2026).
+    const details = ["#detailBulletsWrapper_feature_div", "#productDetails_detailBullets_sections1", "#prodDetails", "#SalesRank", "#detailBullets_feature_div"]
+      .map((q) => (doc.querySelector(q) || {}).textContent || "").join(" ").replace(/\s+/g, " ");
+    const bsr = details.match(/Best Sellers Rank:?\s*#?[\d,]+\s+in\s+([^(#]+?)\s*\(/i);
+    const category = bsr ? bsr[1].trim() : breadcrumb;
     const img = doc.querySelector("#landingImage, #imgTagWrapperId img");
     const image = img ? img.getAttribute("data-old-hires") || img.getAttribute("src") || "" : "";
-    return { price, category, image };
+    return { price, category, breadcrumb, image };
   }
   if (window.__finder && window.__finder.state === "running") return "already running";
 
@@ -219,7 +225,7 @@ function finderRun(PRODUCTS, BRANDS, OPTS) {
       if (i > 0 && c.price) continue;
       const d = await productDetails(c.asin);
       if (!c.price) { c.price = d.price; c.priceSource = d.price ? "product page" : "no £ price on the product page"; }
-      if (d.category) { c.category = d.category; c.categorySource = "product page"; }
+      if (d.category) { c.category = d.category; c.categorySource = d.category === d.breadcrumb ? "product page breadcrumb" : "Best Sellers Rank"; c.breadcrumb = d.breadcrumb; }
       if (d.image) c.imageLarge = d.image;
     }
     // Listings of one product share its category: the closest match's category is used for the others.
@@ -287,10 +293,16 @@ async function finderDetails(asins) {
     }
     const crumbs = [...doc.querySelectorAll("#wayfinding-breadcrumbs_feature_div li a")].map((a) => a.textContent.replace(/\s+/g, " ").trim()).filter(Boolean);
     const sub = doc.querySelector("#nav-subnav");
-    const category = crumbs.length ? crumbs.join(" > ") : (sub && sub.getAttribute("data-category")) || "";
+    const breadcrumb = crumbs.length ? crumbs.join(" > ") : (sub && sub.getAttribute("data-category")) || "";
+    // Amazon's fee category is closest to the Best Sellers Rank root ("#563 in Grocery (See Top 100 in Grocery)"),
+    // which can differ from the breadcrumb; sellerassistant.app / Seller Central use that one (owner, 2 Dec 2026).
+    const details = ["#detailBulletsWrapper_feature_div", "#productDetails_detailBullets_sections1", "#prodDetails", "#SalesRank", "#detailBullets_feature_div"]
+      .map((q) => (doc.querySelector(q) || {}).textContent || "").join(" ").replace(/\s+/g, " ");
+    const bsr = details.match(/Best Sellers Rank:?\s*#?[\d,]+\s+in\s+([^(#]+?)\s*\(/i);
+    const category = bsr ? bsr[1].trim() : breadcrumb;
     const img = doc.querySelector("#landingImage, #imgTagWrapperId img");
     const image = img ? img.getAttribute("data-old-hires") || img.getAttribute("src") || "" : "";
-    return { price, category, image };
+    return { price, category, breadcrumb, image };
   }
   const out = {};
   for (const [i, asin] of asins.entries()) {

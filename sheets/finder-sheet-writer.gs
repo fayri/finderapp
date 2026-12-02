@@ -1,0 +1,89 @@
+/*
+ * Product Finder -> Google Sheet ("Save selected to Google Sheet" button on /amazon).
+ *
+ * One-time setup (sheet owner):
+ *  1. Open the team sheet -> Extensions -> Apps Script. Delete any code there and paste this whole file.
+ *  2. Change SHARED_PIN below to a short secret (e.g. 4821). Teammates type the same PIN on the Finder page once.
+ *  3. Deploy -> New deployment -> type "Web app": Execute as "Me", Who has access "Anyone". Deploy, approve,
+ *     copy the Web app URL (https://script.google.com/macros/s/.../exec) and paste it on the Finder page
+ *     (Profit settings -> Google Sheet link). After later code changes: Deploy -> Manage deployments -> Edit -> New version.
+ *
+ * It only appends rows to the tab SHEET_NAME (columns matched by the header names in row 1) and never edits or deletes
+ * existing rows, except: when a saved product (same EAN + ASIN) is already on the sheet, the old row(s) and the new row
+ * are highlighted yellow and the new row's Notes say which row it repeats (owner, 2 Dec 2026: warn and highlight).
+ */
+var SHARED_PIN = "YOUR_PIN";
+var SHEET_NAME = "Sheet3";
+var DUPLICATE_COLOUR = "#fde68a";
+
+function doPost(e) {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    var data = JSON.parse(e.postData.contents);
+    if (String(data.pin) !== SHARED_PIN) return json_({ ok: false, error: "Wrong PIN: use the PIN set in the sheet's Apps Script." });
+    var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEET_NAME);
+    if (!sheet) return json_({ ok: false, error: "No tab called " + SHEET_NAME + " in this sheet." });
+    var lastCol = sheet.getLastColumn();
+    var header = sheet.getRange(1, 1, 1, lastCol).getValues()[0].map(function (h) { return String(h).trim(); });
+    // Sheet3 has one blank header between "First Addresses" and "Ref. ASIN": it holds the Amazon link.
+    header = header.map(function (h, i) { return h || (header[i + 1] === "Ref. ASIN" ? "Amazon link" : ""); });
+    var eanCol = header.indexOf("EAN"), asinCol = header.indexOf("Ref. ASIN"), notesCol = header.indexOf("Notes");
+    if (eanCol < 0 || asinCol < 0) return json_({ ok: false, error: "Row 1 of " + SHEET_NAME + " needs the headers EAN and Ref. ASIN." });
+
+    var rows = Array.isArray(data.rows) ? data.rows.slice(0, 2000) : [];
+    var lastRow = sheet.getLastRow();
+    var existing = {};
+    if (lastRow > 1) {
+      var vals = sheet.getRange(2, 1, lastRow - 1, lastCol).getValues();
+      for (var r = 0; r < vals.length; r++) {
+        var k = key_(vals[r][eanCol], vals[r][asinCol]);
+        if (k) (existing[k] = existing[k] || []).push(r + 2);
+      }
+    }
+    var dups = rows.map(function (row) { return existing[key_(row["EAN"], row["Ref. ASIN"])] || []; });
+
+    if (data.action === "check") {
+      return json_({ ok: true, sheet: SHEET_NAME, count: rows.length, duplicates: dups, header: header });
+    }
+    if (data.action !== "append") return json_({ ok: false, error: "Unknown action." });
+    if (!rows.length) return json_({ ok: true, added: 0 });
+
+    var start = lastRow + 1;
+    var out = rows.map(function (row, i) {
+      return header.map(function (h, c) {
+        var v = h ? row[h] : "";
+        if (c === notesCol && dups[i].length) v = (v ? v + " | " : "") + "ALREADY ON SHEET: row " + dups[i].join(", ");
+        return v === undefined || v === null ? "" : v;
+      });
+    });
+    sheet.getRange(start, 1, out.length, lastCol).setValues(out);
+    if (lastRow >= 3) sheet.getRange(lastRow, 1, 1, lastCol).copyTo(sheet.getRange(start, 1, out.length, lastCol), SpreadsheetApp.CopyPasteType.PASTE_FORMAT, false);
+    var highlighted = [];
+    dups.forEach(function (old, i) {
+      if (!old.length) return;
+      sheet.getRange(start + i, 1, 1, lastCol).setBackground(DUPLICATE_COLOUR);
+      old.forEach(function (n) { sheet.getRange(n, 1, 1, lastCol).setBackground(DUPLICATE_COLOUR); });
+      highlighted.push(start + i);
+    });
+    return json_({ ok: true, added: out.length, firstRow: start, lastRow: start + out.length - 1, highlighted: highlighted });
+  } catch (err) {
+    return json_({ ok: false, error: String(err) });
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function doGet() {
+  return json_({ ok: true, service: "Product Finder sheet writer", sheet: SHEET_NAME });
+}
+
+function key_(ean, asin) {
+  var e = String(ean || "").replace(/\D/g, "").replace(/^0+/, "");
+  var a = String(asin || "").trim().toUpperCase();
+  return e && a ? e + "|" + a : "";
+}
+
+function json_(obj) {
+  return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
+}
