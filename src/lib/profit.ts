@@ -38,7 +38,9 @@ export function presetFor(category: string | undefined): FeePreset {
 }
 
 export interface ProfitSettings {
-  ship: number;
+  ship: number; // shipping per parcel under 2 kg (Next Day, rate card section 43)
+  shipMed?: number; // parcel 2 kg to 15 kg
+  shipHeavy?: number; // parcel over 15 kg (team does not usually select these: row flagged)
   misc: number; // small packaging, parcels under 2 kg
   miscMed?: number; // medium box, 2 kg to 15 kg (brain sections 43, 61)
   vatPct: number;
@@ -48,7 +50,7 @@ export interface ProfitSettings {
   costIs?: "pack" | "unit"; // what the file's cost column holds (default: the supplier pack / sterling price)
 }
 
-export const DEFAULT_PROFIT_SETTINGS: ProfitSettings = { ship: 2.07, misc: 0.12, miscMed: 0.35, vatPct: 20, dsfPct: 2, targetRoi: 25, preset: "flat" };
+export const DEFAULT_PROFIT_SETTINGS: ProfitSettings = { ship: 2.07, shipMed: 2.7, shipHeavy: 4.59, misc: 0.12, miscMed: 0.35, vatPct: 20, dsfPct: 2, targetRoi: 25, preset: "flat" };
 
 // Owner (2 Dec 2026): always round UP (ceil). Money to the penny, percentages to 0.1. The tiny offset stops float
 // noise (2.0000000001) from adding a penny.
@@ -147,4 +149,12 @@ export function parcelWeight(listingTitle: string, supplierTitle: string, units:
   else if (b && b.kg > 0) { kg = b.count > 1 ? b.kg * 1.1 + 0.03 * b.count : (b.kg * 1.1 + 0.03) * u; why = `estimated from the listing title (${b.text})${b.count === 1 && u > 1 ? ` x ${u}` : ""}`; }
   const slot = kg == null || kg < 2 ? "small" : kg <= 15 ? "medium" : "heavy";
   return { kg: kg == null ? null : k3(kg), slot, why };
+}
+
+// Shipping and packaging are PER PARCEL, chosen by the parcel's weight slab (owner, 2 Dec 2026 14:08: a parcel can hold
+// several items; 0.1 kg or 0.2 kg is the same under-2 kg slab, so the price does not change).
+export function parcelCosts(slot: ParcelWeight["slot"], s: ProfitSettings): { ship: number; misc: number } {
+  if (slot === "small") return { ship: s.ship, misc: s.misc };
+  if (slot === "medium") return { ship: s.shipMed ?? 2.7, misc: s.miscMed ?? 0.35 };
+  return { ship: s.shipHeavy ?? 4.59, misc: s.miscMed ?? 0.35 };
 }

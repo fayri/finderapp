@@ -19,7 +19,7 @@ import {
   X,
 } from "lucide-react";
 import Papa from "papaparse";
-import { calculateProfit, ceil2, DEFAULT_PROFIT_SETTINGS, parcelWeight, parseCost, parsePounds, presetFor, PRESETS, type FeePreset, type ParcelWeight, type ProfitSettings } from "@/lib/profit";
+import { calculateProfit, ceil2, DEFAULT_PROFIT_SETTINGS, parcelCosts, parcelWeight, parseCost, parsePounds, presetFor, PRESETS, type FeePreset, type ParcelWeight, type ProfitSettings } from "@/lib/profit";
 
 import { AmazonSingleItemTest } from "@/components/amazon-single-item-test";
 import type {
@@ -389,6 +389,48 @@ const optionLabels: Record<string, string> = {
   "agent:brand+size+pack+title": "Brand + Size + Pack + Title",
 };
 
+
+// Missing or broken supplier photo (owner, 2 Dec 2026 14:08-14:10): first try the supplier again (Regal photo URL built
+// from the Regal product code found by EAN), then the internet by EAN (Open Food / Beauty / Products / Pet Food Facts).
+function imageLoads(src: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    const img = new window.Image();
+    const timer = window.setTimeout(() => resolve(false), 15000);
+    img.onload = () => { window.clearTimeout(timer); resolve(img.naturalWidth > 20); };
+    img.onerror = () => { window.clearTimeout(timer); resolve(false); };
+    img.src = imageSource(src);
+  });
+}
+
+const OPEN_FACTS = ["world.openbeautyfacts.org", "world.openfoodfacts.org", "world.openproductsfacts.org", "world.openpetfoodfacts.org"];
+
+async function findSupplierImage(result: AmazonMatchRow, regal: RegalCosts): Promise<{ url: string; from: string } | null> {
+  if (result.regalImageUrl && (await imageLoads(result.regalImageUrl))) return null; // the file's own photo works
+  const digits = String(result.ean || "").replace(/\D/g, "");
+  const code = regal[digits.replace(/^0+/, "")]?.[1];
+  if (code) {
+    for (const n of [0, 1]) {
+      const url = `https://regalsales.co.uk/product/image/mediumsmall/${code}_${n}.jpeg`;
+      if (await imageLoads(url)) return { url, from: `supplier (Regal photo for code ${code})` };
+    }
+  }
+  if (digits.length >= 8) {
+    const eans = [...new Set([digits.replace(/^0+/, "").padStart(13, "0"), digits])];
+    for (const host of OPEN_FACTS) {
+      for (const ean of eans) {
+        try {
+          const r = await fetch(`https://${host}/api/v2/product/${ean}.json?fields=image_front_url,image_url`);
+          if (!r.ok) continue;
+          const d = (await r.json()) as { status?: number; product?: { image_front_url?: string; image_url?: string } };
+          const url = d.product?.image_front_url || d.product?.image_url || "";
+          if (d.status === 1 && /^https:\/\//.test(url) && (await imageLoads(url))) return { url, from: `internet by EAN (${host.split(".")[1]})` };
+        } catch { /* try the next source */ }
+      }
+    }
+  }
+  return null;
+}
+
 // Regal list: EAN -> [unit cost, code, case size, case (sterling) price].
 type RegalCosts = Record<string, [number, string, number?, number?, number?]>;
 
@@ -434,7 +476,7 @@ function listingProfit(result: AmazonMatchRow, candidate: AmazonSearchCandidate,
   const modeText = same ? `Same pack (${amazonPack}): supplier pack price` : `Per unit: Amazon pack ${amazonPack}, supplier pack ${sup.pack}`;
   // Packaging by parcel weight (brain section 61): the listing's pieces when costed as a pack, one piece per unit.
   const weight = parcelWeight(candidate.amazonTitle || candidate.title, result.title + " " + (result.size || ""), amazonPack, sup.unitKg);
-  const st: ProfitSettings = { ...s, misc: weight.slot === "small" ? s.misc : (s.miscMed ?? 0.35) };
+  const st: ProfitSettings = { ...s, ...parcelCosts(weight.slot, s) };
   const base = { amazonPack, mode, modeText, preset, presetFrom, listingPrice, weight } as const;
   if (!Number.isFinite(listingPrice) || !Number.isFinite(sup.packPrice)) return { ok: false, calc: null, ...base };
   // Per unit: one parcel holds the whole Amazon pack, so its shipping and packaging are shared by the units in it.
@@ -452,7 +494,7 @@ const largeAmazonImage = (c: AmazonSearchCandidate) => c.imageLarge || (c.imageU
 
 function downloadSelected(results: AmazonMatchRow[], fileName: string, s: ProfitSettings, regal: RegalCosts): void {
   const headers = [
-    "Row", "EAN", "Brand", "Supplier title", "Size", "Supplier pack", "Supplier pack price", "Supplier unit cost", "Cost source", "Supplier image",
+    "Row", "EAN", "Brand", "Supplier title", "Size", "Supplier pack", "Supplier pack price", "Supplier unit cost", "Cost source", "Supplier image", "Supplier image from",
     "Amazon ASIN", "Amazon URL", "Amazon title", "Amazon price", "Amazon pack", "Costed as", "Selling price used", "Product cost used",
     "Fee category", "Category from", "Referral %", "Amazon fee", "VAT", "Shipping", "Packaging", "Parcel weight", "Net profit", "Margin %", "ROI %", "Break-even",
     "Amazon image", "Found by", "From more results",
@@ -465,7 +507,7 @@ function downloadSelected(results: AmazonMatchRow[], fileName: string, s: Profit
       const f = (x: number | undefined) => (c && typeof x === "number" && Number.isFinite(x) ? x.toFixed(2) : "");
       return [
         String(result.rowNumber), result.ean, result.brand, result.title, result.size, String(sup.pack), f(sup.packPrice) || (Number.isFinite(sup.packPrice) ? sup.packPrice.toFixed(2) : ""),
-        Number.isFinite(sup.unit) ? sup.unit.toFixed(2) : "", sup.source, result.regalImageUrl,
+        Number.isFinite(sup.unit) ? sup.unit.toFixed(2) : "", sup.source, result.regalImageUrl, result.supplierImageFrom || (result.regalImageUrl ? "your file" : ""),
         candidate.asin, candidate.asin ? `https://www.amazon.co.uk/dp/${candidate.asin}` : candidate.productUrl, candidate.amazonTitle || candidate.title,
         Number.isFinite(k.listingPrice) ? k.listingPrice.toFixed(2) : candidate.price, String(k.amazonPack), k.modeText, f(c?.price), f(c?.cog),
         PRESETS[k.preset].name, k.presetFrom, c ? String(c.refPct) : "", f(c?.fees), f(c?.vat), f(c?.ship), f(c?.misc), k.weight.kg != null ? `${k.weight.kg} kg (${k.weight.slot})` : "assumed small", f(c?.net), c ? c.margin.toFixed(1) : "", c ? c.roi.toFixed(1) : "", f(c?.breakEven),
@@ -483,6 +525,22 @@ function downloadSelected(results: AmazonMatchRow[], fileName: string, s: Profit
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+
+// The supplier rows with any photo found for a missing one, to update the supplier file (owner, 2 Dec 14:10: optional).
+function downloadSupplierPhotos(results: AmazonMatchRow[], fileName: string): void {
+  const headers = ["Row", "EAN", "Title", "Pack", "Size", "Image URL", "Image from"];
+  const seen = new Set<number>();
+  const rows = results.filter((r) => !seen.has(r.rowNumber) && seen.add(r.rowNumber)).map((r) =>
+    [String(r.rowNumber), r.ean, r.title, r.pack, r.size, r.regalImageUrl, r.supplierImageFrom || (r.regalImageUrl ? "your file" : "not found")].map((v) => formulaSafe(String(v ?? ""))));
+  const csv = Papa.unparse([headers, ...rows], { quotes: true });
+  const url = URL.createObjectURL(new Blob([`\uFEFF${csv}`], { type: "text/csv;charset=utf-8" }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `${fileName.replace(/\.[^.]+$/, "") || "supplier"}-with-photos.csv`;
+  a.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 function ProfitSettingsBar({ s, onChange }: { s: ProfitSettings; onChange: (patch: Partial<ProfitSettings>) => void }) {
   const field = (key: "ship" | "misc" | "vatPct" | "dsfPct" | "targetRoi", label: string, step: string) => (
     <label style={{ display: "grid", gap: "3px", fontSize: "12px", color: "#64748b" }}>
@@ -491,17 +549,22 @@ function ProfitSettingsBar({ s, onChange }: { s: ProfitSettings; onChange: (patc
         style={{ width: "110px", padding: "5px 7px", border: "1px solid #cbd5e1", borderRadius: "6px", fontSize: "14px" }} />
     </label>
   );
+  const extra = (key: "shipMed" | "shipHeavy" | "miscMed", label: string, dflt: number) => (
+    <label style={{ display: "grid", gap: "3px", fontSize: "12px", color: "#64748b" }}>
+      {label}
+      <input type="number" step="0.01" min="0" value={s[key] ?? dflt} onChange={(e) => onChange({ [key]: parseFloat(e.target.value) || 0 })}
+        style={{ width: "110px", padding: "5px 7px", border: "1px solid #cbd5e1", borderRadius: "6px", fontSize: "14px" }} />
+    </label>
+  );
   return (
     <details style={{ margin: "8px 0 16px", border: "1px solid #e2e8f0", borderRadius: "10px", padding: "10px 14px", background: "#fff" }}>
-      <summary style={{ cursor: "pointer", fontWeight: 600 }}>Profit settings (ProfitPeek method, FBM, Pro seller) · shipping {gbp(s.ship)} · packaging {gbp(s.misc)} / {gbp(s.miscMed ?? 0.35)} by weight · fee category automatic</summary>
+      <summary style={{ cursor: "pointer", fontWeight: 600 }}>Profit settings (ProfitPeek method, FBM, Pro seller) · shipping {gbp(s.ship)} / {gbp(s.shipMed ?? 2.7)} and packaging {gbp(s.misc)} / {gbp(s.miscMed ?? 0.35)} per parcel by weight (under 2 kg / 2–15 kg) · fee category automatic</summary>
       <div style={{ display: "flex", flexWrap: "wrap", gap: "12px", marginTop: "10px" }}>
-        {field("ship", "Shipping £ ex VAT", "0.01")}
+        {field("ship", "Shipping under 2 kg £", "0.01")}
+        {extra("shipMed", "Shipping 2–15 kg £", 2.7)}
+        {extra("shipHeavy", "Shipping over 15 kg £", 4.59)}
         {field("misc", "Packaging under 2 kg £", "0.01")}
-        <label style={{ display: "grid", gap: "3px", fontSize: "12px", color: "#64748b" }}>
-          Medium box 2–15 kg £
-          <input type="number" step="0.01" min="0" value={s.miscMed ?? 0.35} onChange={(e) => onChange({ miscMed: parseFloat(e.target.value) || 0 })}
-            style={{ width: "110px", padding: "5px 7px", border: "1px solid #cbd5e1", borderRadius: "6px", fontSize: "14px" }} />
-        </label>
+        {extra("miscMed", "Packaging 2 kg and over £", 0.35)}
         {field("vatPct", "VAT %", "0.1")}
         {field("dsfPct", "Digital services fee %", "0.1")}
         {field("targetRoi", "Target ROI % (max buy)", "1")}
@@ -520,7 +583,7 @@ function ProfitSettingsBar({ s, onChange }: { s: ProfitSettings; onChange: (patc
         </label>
       </div>
       <p style={{ margin: "8px 0 0", fontSize: "12px", color: "#64748b" }}>
-        Same pack on Amazon and supplier: listing price against the supplier pack price. Different pack: Amazon price ÷ Amazon pack against supplier pack price ÷ supplier pack.
+        Shipping and packaging are per parcel, by the weight of the whole Amazon pack. Same pack on Amazon and supplier: listing price against the supplier pack price. Different pack: Amazon price ÷ Amazon pack against supplier pack price ÷ supplier pack (the parcel&apos;s shipping and packaging shared by its units).
         Fee category comes from the Amazon product page. All amounts rounded up. Saved in this browser.
       </p>
     </details>
@@ -706,7 +769,7 @@ function MatchResultsTable({
                       <tr style={{ backgroundColor: "#f8fafc" }}>
                         <td colSpan={11} style={{ padding: "14px 16px", borderBottom: "1px solid #e2e8f0" }}>
                           <div style={{ display: "flex", flexWrap: "wrap", gap: "16px", justifyContent: "center", marginBottom: "14px" }}>
-                            <BigImage src={result.regalImageUrl} label="Supplier" />
+                            <BigImage src={result.regalImageUrl} label={result.supplierImageFrom ? `Supplier (found: ${result.supplierImageFrom})` : "Supplier"} />
                             <BigImage src={largeAmazonImage(candidate)} label={`Amazon ${candidate.asin}`} />
                           </div>
                           <div style={{ display: "flex", flexWrap: "wrap", gap: "24px" }}>
@@ -742,7 +805,7 @@ function MatchResultsTable({
                                     [`Digital services fee ${profit.dsfPct}%`, gbp(c.dsf)],
                                     ["VAT on the sale", gbp(c.vat)],
                                     [k.mode === "same" ? `Product cost (supplier pack of ${sup.pack})` : `Unit cost ${gbp(sup.packPrice)} ÷ ${sup.pack}`, gbp(c.cog)],
-                                    [k.mode === "same" ? "Shipping (ex VAT)" : `Shipping ${gbp(profit.ship)} ÷ ${k.amazonPack}`, gbp(c.ship)],
+                                    [k.mode === "same" ? `Shipping (parcel ${k.weight.slot === "small" ? "under 2 kg" : k.weight.slot === "medium" ? "2–15 kg" : "over 15 kg"})` : `Shipping per parcel ÷ ${k.amazonPack}`, gbp(c.ship)],
                                     [`Packaging (${k.weight.slot === "small" ? "under 2 kg" : k.weight.slot === "medium" ? "medium box" : "over 15 kg: check"}${k.weight.kg != null ? `, about ${k.weight.kg} kg` : ""})`, gbp(c.misc)],
                                     ["Weight from", k.weight.why],
                                     ["Total cost", gbp(c.totalCost)],
@@ -772,7 +835,8 @@ function MatchResultsTable({
 }
 
 
-function SourceProductReference({ result }: { result: AmazonMatchRow }) {
+function SourceProductReference({ result, onSetImage }: { result: AmazonMatchRow; onSetImage?: (url: string) => void }) {
+  const [pasted, setPasted] = useState("");
   const sourceDetails = [
     result.brand && `Brand: ${result.brand}`,
     result.variant && `Variant: ${result.variant}`,
@@ -787,7 +851,7 @@ function SourceProductReference({ result }: { result: AmazonMatchRow }) {
         <ImageFrame
           src={result.regalImageUrl}
           alt={`Supplier product image for ${result.title || result.ean}`}
-          label={result.regalImageUrl ? "Supplier image" : "Image unavailable"}
+          label={result.supplierImageFrom ? `Found: ${result.supplierImageFrom}` : result.regalImageUrl ? "Supplier image" : "Image unavailable"}
           width={140}
           height={140}
         />
@@ -801,10 +865,27 @@ function SourceProductReference({ result }: { result: AmazonMatchRow }) {
           <p className="amazon-label-text" style={{ color: "#059669", fontSize: "13px", margin: "0 0 8px 0" }}><strong>Brand found:</strong> {result.brand} (read automatically)</p>
         ) : null}
         {result.imageTerms ? <p className="amazon-label-text" style={{ color: "#0369a1", fontSize: "13px", margin: "0" }}><strong>Label read:</strong> {result.imageTerms}</p> : null}
+        {result.supplierImageFrom ? (
+          <p style={{ color: "#b45309", fontSize: "13px", margin: "8px 0 0 0" }}>Supplier photo was missing: found {result.supplierImageFrom}. Check it is the same product.</p>
+        ) : null}
         {!result.regalImageUrl ? (
-          <p className="amazon-source-image-warning" role="status" style={{ color: "#dc2626", fontSize: "13px", margin: "8px 0 0 0" }}>
-            Image matching is required, but no supplier image was available for this row.
-          </p>
+          <div style={{ margin: "8px 0 0 0", fontSize: "13px" }}>
+            <p className="amazon-source-image-warning" role="status" style={{ color: "#dc2626", margin: 0 }}>
+              No supplier photo: not in your file, not on the supplier&apos;s site, not in the open product databases by EAN.
+            </p>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "center", marginTop: "6px" }}>
+              {result.ean ? <a href={`https://www.google.com/search?tbm=isch&q=${encodeURIComponent(String(result.ean).replace(/\D/g, ""))}`} target="_blank" rel="noreferrer" style={{ color: "#2563eb" }}>Find photo by EAN <ExternalLink size={11} aria-hidden="true" /></a> : null}
+              <a href={`https://www.google.com/search?tbm=isch&q=${encodeURIComponent(titleWithSize(result.title, result.size).replace(/\(.*?\)|CO:\w+/g, " "))}`} target="_blank" rel="noreferrer" style={{ color: "#2563eb" }}>Find photo by title <ExternalLink size={11} aria-hidden="true" /></a>
+              {onSetImage ? (
+                <span style={{ display: "inline-flex", gap: "4px" }}>
+                  <input type="url" placeholder="Paste photo link (https://…)" value={pasted} onChange={(e) => setPasted(e.target.value)}
+                    style={{ width: "220px", padding: "3px 6px", fontSize: "12px", border: "1px solid #cbd5e1", borderRadius: "5px" }} />
+                  <button type="button" disabled={!/^https:\/\/\S+$/.test(pasted.trim())} onClick={() => onSetImage(pasted.trim())}
+                    style={{ fontSize: "12px", padding: "3px 8px", border: "1px solid #cbd5e1", borderRadius: "5px", background: "#fff", cursor: "pointer" }}>Use photo</button>
+                </span>
+              ) : null}
+            </div>
+          </div>
         ) : null}
         <a className="amazon-product-link" href={amazonSearchUrl(result)} target="_blank" rel="noreferrer" style={{ marginTop: "10px", fontSize: "12px", color: "#3b82f6", display: "inline-flex", alignItems: "center", gap: "4px" }}>
           Open this Amazon UK search <ExternalLink size={12} aria-hidden="true" />
@@ -1258,6 +1339,7 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
   const [errorMessage, setErrorMessage] = useState("");
   const [uploadedFile, setUploadedFile] = useState<File | null>(null);
   const [results, setResults] = useState<AmazonMatchRow[]>([]);
+  const imageTried = useRef(new Set<string>());
   const [progress, setProgress] = useState<AmazonProgress>(initialProgress);
   // Product Finder Chrome extension (owner, 2 Dec 2026): the search runs in the user's own Chrome (UK, £).
   const [extVersion, setExtVersion] = useState("");
@@ -1612,6 +1694,26 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
     }
   }
 
+  // Fill missing / broken supplier photos once per product, a few at a time.
+  useEffect(() => {
+    const todo = results.filter((r) => r.status !== "pending" && !imageTried.current.has(`${r.ean}|${r.regalImageUrl}`)).slice(0, 4);
+    if (!todo.length) return;
+    todo.forEach((r) => imageTried.current.add(`${r.ean}|${r.regalImageUrl}`));
+    let live = true;
+    Promise.all(todo.map(async (r) => [r.ean, r.regalImageUrl, await findSupplierImage(r, regalCosts)] as const)).then((found) => {
+      if (!live) return;
+      const hits = found.filter((f) => f[2]);
+      if (!hits.length) { setResults((cur) => [...cur]); return; } // re-run for the next batch
+      setResults((cur) => cur.map((row) => {
+        const hit = hits.find((f) => f[0] === row.ean && f[1] === row.regalImageUrl);
+        if (!hit || !hit[2]) return row;
+        imageTried.current.add(`${row.ean}|${hit[2].url}`);
+        return { ...row, regalImageUrl: hit[2].url, supplierImageFrom: hit[2].from };
+      }));
+    });
+    return () => { live = false; };
+  }, [results, regalCosts]);
+
   // Product page for a few ASINs, read by the extension in the Amazon tab: £ price, category (fee) and large photo.
   async function fetchListingDetails(asins: string[]) {
     const requestId = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -1913,6 +2015,9 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
                 <button type="button" className="primary-button export-button" onClick={() => downloadSelected(results, uploadedFile?.name ?? "amazon-matches", profitSettings, regalCosts)} disabled={!selectedTotal}>
                   <Download size={15} aria-hidden="true" /> Download selected ({selectedTotal})
                 </button>
+                <button type="button" className="text-button" onClick={() => downloadSupplierPhotos(results, uploadedFile?.name ?? "supplier")} title="Your supplier rows with the photo links filled in where one was found">
+                  Supplier file with photos ({results.filter((r) => r.supplierImageFrom).length} found)
+                </button>
                 <button type="button" className="secondary-button export-button" onClick={() => downloadResults(results, uploadedFile?.name ?? "amazon-matches")} disabled={!results.length}>
                   <Download size={15} aria-hidden="true" /> Export CSV
                 </button>
@@ -1928,7 +2033,7 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
             <div className="amazon-results-list" style={{ width: "100%", marginTop: "20px" }}>
               {results.map((result, resultIndex) => (
                 <div key={`${result.key}-${resultIndex}`} className="amazon-result-group" style={{ marginBottom: "24px", border: "1px solid #e2e8f0", borderRadius: "12px", overflow: "hidden", backgroundColor: "#fff" }}>
-                  <SourceProductReference result={result} />
+                  <SourceProductReference result={result} onSetImage={(url) => setResults((cur) => cur.map((row) => (row.ean === result.ean && !row.regalImageUrl ? { ...row, regalImageUrl: url, supplierImageFrom: "link you pasted" } : row)))} />
                   <MatchResultsTable
                     result={result}
                     profit={profitSettings}

@@ -69,6 +69,7 @@ export interface AmazonMatchResponse {
   status: AmazonMatchStatus;
   message: string;
   regalImageUrl: string;
+  supplierImageFrom?: string; // where a missing supplier photo was found (supplier site by code, or an open product database by EAN)
   discoveredBrand?: string;
   bestCandidate: AmazonSearchCandidate | null;
   candidates: AmazonSearchCandidate[];
@@ -80,6 +81,7 @@ export interface AmazonMatchResponse {
 }
 
 export interface AmazonMatchRow extends AmazonProductInput {
+  supplierImageFrom?: string; // where a missing supplier photo was found
   brandSource?: "supplier" | "amazon";
   rowNumber: number;
   key: string;
