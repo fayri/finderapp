@@ -10,6 +10,8 @@ export interface AmazonProductInput {
   pack: string;
   regalImageUrl: string;
   imageTerms?: string;
+  // Supplier unit cost from the file's Cost column (owner, 2 Dec 2026); empty = Regal price list by EAN
+  cost?: string;
 }
 
 export type AmazonVisualVerdict = "strong" | "possible" | "different" | "uncertain" | "unavailable";
@@ -48,6 +50,7 @@ export interface AmazonSearchCandidate {
   fromMoreResults?: boolean;
   titleHit?: number;
   priceSource?: string;
+  packCount?: number;
 }
 
 export interface AmazonOfferDetailsResponse {
@@ -87,6 +90,8 @@ export interface AmazonMatchRow extends AmazonProductInput {
   selectedCandidateKey?: string;
   // Listings the user ticked (any number) - owner, 1 Dec 2026
   selectedCandidateKeys?: string[];
+  // Per-listing calculator edits (selling price, pieces, fee category), keyed like the selection
+  overrides?: Record<string, { price?: number; units?: number; preset?: "flat" | "beauty" | "grocery" | "home" | "kitchen" | "tools" | "baby" | "clothing" }>;
   option?: string;
   searchedQueries?: AmazonMatchResponse["searchedQueries"];
   sizeChecked?: boolean;

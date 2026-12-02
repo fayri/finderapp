@@ -1,7 +1,7 @@
 "use client";
 
-import { useRef, useState } from "react";
-import type React from "react";
+import { useEffect, useRef, useState } from "react";
+import React from "react";
 import Link from "next/link";
 import { ToolNavigation } from "@/components/tool-navigation";
 import {
@@ -18,6 +18,7 @@ import {
   X,
 } from "lucide-react";
 import Papa from "papaparse";
+import { calculateProfit, DEFAULT_PROFIT_SETTINGS, parseCost, parsePounds, PRESETS, type FeePreset, type ProfitSettings } from "@/lib/profit";
 
 import { AmazonSingleItemTest } from "@/components/amazon-single-item-test";
 import type {
@@ -102,6 +103,7 @@ interface ColumnMapping {
   size: number | null;
   pack: number | null;
   image: number | null;
+  cost: number | null;
 }
 
 interface MappedProduct extends AmazonProductInput {
@@ -132,6 +134,7 @@ function initialMapping(source: ParsedSource): ColumnMapping {
     size: detectedColumn(source.headers, /^size$|volume|weight|net\s*content/i),
     pack: detectedColumn(source.headers, /^pack$|pack\s*size|case\s*qty/i),
     image: detectedColumn(source.headers, /image|picture|photo|img/i),
+    cost: detectedColumn(source.headers, /^cost|unit\s*cost|cost\s*price|sterling\s*unit|piece\s*price|^price$|unit\s*price/i),
   };
 }
 
@@ -154,6 +157,7 @@ function mappedProducts(source: ParsedSource, mapping: ColumnMapping): MappedPro
       size: cleanSupplierText(cell(row, mapping.size)).slice(0, 80),
       pack: cleanSupplierText(cell(row, mapping.pack)).slice(0, 40),
       regalImageUrl: cell(row, mapping.image).slice(0, 2048),
+      cost: cell(row, mapping.cost ?? null).slice(0, 20),
     };
     const key = JSON.stringify([
       input.ean,
@@ -345,12 +349,12 @@ function agentResultsToRows(data: unknown): AmazonMatchRow[] {
       asin: c.asin, title: c.title, amazonTitle: c.title, imageUrl: c.image, productUrl: c.url, price: c.price,
       tier: (c.titleHit ?? 0) >= 0.66 ? "high" : "low", reason: "", titleScore: c.titleHit ?? 0, eanMatch: false,
       brandMatch: true, sizeMatch: true, amazonPackCount: c.packCount, searchedBy: `agent:${c.searchedBy}`,
-      fromMoreResults: c.fromMoreResults, titleHit: c.titleHit, priceSource: c.priceSource,
+      fromMoreResults: c.fromMoreResults, titleHit: c.titleHit, priceSource: c.priceSource, packCount: c.packCount,
     }));
     const used = (r.searches ?? []).filter((s) => s.brandAndSizeMatches > 0).map((s) => `agent:${s.stage}`);
     return {
       ean: r.ean ?? "", title: r.title ?? "", brand: r.brand ?? "", variant: "", size: r.size ?? "", pack: String(r.pack ?? ""),
-      regalImageUrl: r.image ?? "", rowNumber: r.row ?? index + 2, key: `agent-${r.row ?? index}`,
+      regalImageUrl: r.image ?? "", rowNumber: r.row ?? index + 2, key: `agent-${r.row ?? index}`, cost: (r as { cost?: string }).cost ?? "",
       status: candidates.length ? (candidates.some((c) => c.tier === "high") ? "high" : "low") : r.status === "blocked" ? "blocked" : "not-found",
       message: r.message ?? "", bestCandidate: candidates[0] ?? null, candidates, decision: null,
       scannedCandidateCount: (r.searches ?? []).reduce((sum, s) => sum + (s.listings ?? 0), 0),
@@ -382,22 +386,49 @@ const optionLabels: Record<string, string> = {
   "agent:brand+size+pack+title": "Brand + Size + Pack + Title",
 };
 
-function downloadSelected(results: AmazonMatchRow[], fileName: string): void {
+function unitCostFor(result: AmazonMatchRow, regal: Record<string, [number, string]>): { cost: number; source: string } {
+  const own = parseCost(result.cost);
+  if (Number.isFinite(own) && own > 0) return { cost: own, source: "your file" };
+  const hit = regal[String(result.ean || "").replace(/\D/g, "").replace(/^0+/, "")];
+  if (hit) return { cost: hit[0], source: `Regal list (${hit[1]})` };
+  return { cost: NaN, source: "no cost found" };
+}
+
+type ListingProfit = ReturnType<typeof calculateProfit> & { ok: true; units: number; preset: FeePreset } | { ok: false; units: number; preset: FeePreset };
+
+function listingProfit(result: AmazonMatchRow, candidate: AmazonSearchCandidate, unit: number, s: ProfitSettings): ListingProfit {
+  const o = result.overrides?.[candidateKeyOf(candidate)] ?? {};
+  const units = o.units && o.units > 0 ? o.units : candidate.packCount && candidate.packCount > 0 ? candidate.packCount : 1;
+  const preset = (o.preset ?? s.preset) as FeePreset;
+  const price = o.price && o.price > 0 ? o.price : parsePounds(candidate.price);
+  if (!Number.isFinite(price) || !Number.isFinite(unit)) return { ok: false, units, preset };
+  return { ok: true, units, preset, ...calculateProfit(price, unit * units, s, preset) };
+}
+
+const gbp = (x: number) => (Number.isFinite(x) ? `${x < 0 ? "-" : ""}£${Math.abs(x).toFixed(2)}` : "—");
+const pc = (x: number) => (Number.isFinite(x) ? `${x.toFixed(1)}%` : "—");
+
+function downloadSelected(results: AmazonMatchRow[], fileName: string, s: ProfitSettings, regal: Record<string, [number, string]>): void {
   const headers = [
-    "Row", "EAN", "Brand", "Supplier title", "Size", "Pack", "Supplier image",
-    "Amazon ASIN", "Amazon title", "Amazon price", "Amazon pack", "Amazon URL", "Amazon image", "Found by", "From more results",
+    "Row", "EAN", "Brand", "Supplier title", "Size", "Pack", "Supplier image", "Unit cost", "Cost source",
+    "Amazon ASIN", "Amazon title", "Amazon price", "Pieces", "Product cost", "Referral %", "Amazon fee", "VAT", "Shipping", "Packaging",
+    "Net profit", "Margin %", "ROI %", "Break-even", "Amazon URL", "Amazon image", "Found by", "From more results",
   ];
-  const rows = results.flatMap((result) =>
-    selectedListings(result).map((candidate) =>
-      [
+  const rows = results.flatMap((result) => {
+    const uc = unitCostFor(result, regal);
+    return selectedListings(result).map((candidate) => {
+      const k = listingProfit(result, candidate, uc.cost, s);
+      const f = (x: number) => (k.ok && Number.isFinite(x) ? x.toFixed(2) : "");
+      return [
         String(result.rowNumber), result.ean, result.brand, result.title, result.size, result.pack, result.regalImageUrl,
-        candidate.asin, candidate.amazonTitle || candidate.title, candidate.price,
-        candidate.amazonPackCount && candidate.amazonPackCount > 1 ? `Pack of ${candidate.amazonPackCount}` : "Single",
-        candidate.productUrl, candidate.imageUrl, optionLabels[candidate.searchedBy] ?? candidate.searchedBy,
-        candidate.fromMoreResults ? "yes" : "",
-      ].map((value) => formulaSafe(String(value ?? ""))),
-    ),
-  );
+        Number.isFinite(uc.cost) ? String(uc.cost) : "", uc.source,
+        candidate.asin, candidate.amazonTitle || candidate.title, candidate.price, String(k.units),
+        k.ok ? f(k.cog) : "", k.ok ? String(k.refPct) : "", k.ok ? f(k.fees) : "", k.ok ? f(k.vat) : "", k.ok ? f(k.ship) : "", k.ok ? f(k.misc) : "",
+        k.ok ? f(k.net) : "", k.ok ? f(k.margin) : "", k.ok ? f(k.roi) : "", k.ok ? f(k.breakEven) : "",
+        candidate.productUrl, candidate.imageUrl, optionLabels[candidate.searchedBy] ?? candidate.searchedBy, candidate.fromMoreResults ? "yes" : "",
+      ].map((value) => formulaSafe(String(value ?? "")));
+    });
+  });
   const csv = Papa.unparse([headers, ...rows], { quotes: true });
   const blob = new Blob([`﻿${csv}`], { type: "text/csv;charset=utf-8" });
   const url = URL.createObjectURL(blob);
@@ -408,22 +439,62 @@ function downloadSelected(results: AmazonMatchRow[], fileName: string): void {
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+function ProfitSettingsBar({ s, onChange }: { s: ProfitSettings; onChange: (patch: Partial<ProfitSettings>) => void }) {
+  const field = (key: "ship" | "misc" | "vatPct" | "dsfPct" | "targetRoi", label: string, step: string) => (
+    <label style={{ display: "grid", gap: "3px", fontSize: "12px", color: "#64748b" }}>
+      {label}
+      <input type="number" step={step} min="0" value={s[key]} onChange={(e) => onChange({ [key]: parseFloat(e.target.value) || 0 })}
+        style={{ width: "110px", padding: "5px 7px", border: "1px solid #cbd5e1", borderRadius: "6px", fontSize: "14px" }} />
+    </label>
+  );
+  return (
+    <details style={{ margin: "8px 0 16px", border: "1px solid #e2e8f0", borderRadius: "10px", padding: "10px 14px", background: "#fff" }}>
+      <summary style={{ cursor: "pointer", fontWeight: 600 }}>Profit settings (ProfitPeek method, Pro seller) · shipping {gbp(s.ship)} · packaging {gbp(s.misc)} · fee {PRESETS[s.preset].name}</summary>
+      <div style={{ display: "flex", flexWrap: "wrap", gap: "12px", marginTop: "10px" }}>
+        {field("ship", "Shipping £ ex VAT", "0.01")}
+        {field("misc", "Packaging £ ex VAT", "0.01")}
+        {field("vatPct", "VAT %", "0.1")}
+        {field("dsfPct", "Digital services fee %", "0.1")}
+        {field("targetRoi", "Target ROI % (max buy)", "1")}
+        <label style={{ display: "grid", gap: "3px", fontSize: "12px", color: "#64748b" }}>
+          Default fee category
+          <select value={s.preset} onChange={(e) => onChange({ preset: e.target.value as FeePreset })} style={{ padding: "5px 7px", fontSize: "14px" }}>
+            {Object.entries(PRESETS).map(([key, p]) => <option key={key} value={key}>{p.name}</option>)}
+          </select>
+        </label>
+      </div>
+      <p style={{ margin: "8px 0 0", fontSize: "12px", color: "#64748b" }}>Unit cost comes from the file&apos;s cost column, else the Regal price list by EAN. Product cost = unit cost × pieces in the Amazon listing. Saved in this browser.</p>
+    </details>
+  );
+}
+
 function MatchResultsTable({
   result,
+  profit,
+  unitCost,
   onToggle,
   onToggleAll,
+  onOverride,
 }: {
   result: AmazonMatchRow;
+  profit: ProfitSettings;
+  unitCost: { cost: number; source: string };
   onToggle: (key: string) => void;
   onToggleAll: (keys: string[], select: boolean) => void;
+  onOverride: (key: string, patch: { price?: number; units?: number; preset?: FeePreset }) => void;
 }) {
+  const [open, setOpen] = useState<string | null>(null);
   const matches = brandAndSizeMatches(result);
   const selected = new Set(result.selectedCandidateKeys ?? []);
   const keys = matches.map(candidateKeyOf);
   const allSelected = keys.length > 0 && keys.every((key) => selected.has(key));
   const pending = result.status === "pending";
-  const cell: React.CSSProperties = { padding: "10px 8px", verticalAlign: "middle", borderBottom: "1px solid #eef2f6" };
-  const head: React.CSSProperties = { padding: "8px", textAlign: "left", fontSize: "11px", fontWeight: 600, color: "#64748b", textTransform: "uppercase", letterSpacing: "0.4px" };
+  const cell: React.CSSProperties = { padding: "8px 6px", verticalAlign: "middle", borderBottom: "1px solid #eef2f6" };
+  const num: React.CSSProperties = { ...cell, textAlign: "right", whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" };
+  const head: React.CSSProperties = { padding: "8px 6px", textAlign: "left", fontSize: "11px", fontWeight: 600, color: "#64748b", whiteSpace: "nowrap" };
+  const headN: React.CSSProperties = { ...head, textAlign: "right" };
+  const profits = matches.map((c) => listingProfit(result, c, unitCost.cost, profit));
+  const best = profits.filter((k) => k.ok).sort((a, b) => (b.ok && a.ok ? b.net - a.net : 0))[0];
 
   return (
     <div style={{ padding: "0 16px 16px" }}>
@@ -432,7 +503,8 @@ function MatchResultsTable({
           {pending ? "Searching…" : `${matches.length} Amazon listing${matches.length === 1 ? "" : "s"} with the same brand and size`}
         </strong>
         {result.option ? <span>Found by {result.option.split(" + ").map((o) => optionLabels[o] ?? o).join(", ")}</span> : null}
-        {typeof result.scannedCandidateCount === "number" ? <span>{result.scannedCandidateCount} listings read</span> : null}
+        <span>Unit cost {Number.isFinite(unitCost.cost) ? `${gbp(unitCost.cost)} (${unitCost.source})` : "not found: add a cost column"}</span>
+        {best && best.ok ? <span style={{ color: best.net > 0 ? "#0f7a3d" : "#b42318" }}>Best net {gbp(best.net)}</span> : null}
         {matches.length ? <span>{keys.filter((key) => selected.has(key)).length} selected</span> : null}
         {result.sizeChecked === false && result.size ? <span style={{ color: "#b45309" }}>Size “{result.size}” not checked automatically: check by eye</span> : null}
       </div>
@@ -444,54 +516,107 @@ function MatchResultsTable({
       ) : null}
       {matches.length ? (
         <div style={{ overflowX: "auto" }}>
-          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "13px", minWidth: "640px" }}>
+          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "13px", minWidth: "980px" }}>
             <thead>
               <tr style={{ backgroundColor: "#f8fafc" }}>
-                <th style={{ ...head, width: "40px" }}>
+                <th style={{ ...head, width: "36px" }}>
                   <input type="checkbox" aria-label="Select all listings for this product" checked={allSelected} onChange={() => onToggleAll(keys, !allSelected)} />
                 </th>
-                <th style={{ ...head, width: "96px" }}>Photo</th>
+                <th style={{ ...head, width: "76px" }}>Photo</th>
                 <th style={head}>Amazon listing</th>
-                <th style={{ ...head, width: "80px" }}>Price</th>
-                <th style={{ ...head, width: "110px" }}>Pack</th>
-                <th style={{ ...head, width: "150px" }}>Found by</th>
+                <th style={headN}>Price</th>
+                <th style={headN}>Pieces</th>
+                <th style={headN}>Product cost</th>
+                <th style={headN}>Amazon fee</th>
+                <th style={headN}>VAT</th>
+                <th style={headN}>Net profit</th>
+                <th style={headN}>Margin</th>
+                <th style={headN}>ROI</th>
               </tr>
             </thead>
             <tbody>
-              {matches.map((candidate) => {
+              {matches.map((candidate, i) => {
                 const key = candidateKeyOf(candidate);
                 const isSelected = selected.has(key);
                 const title = candidate.amazonTitle || candidate.title;
-                const pack = candidate.amazonPackCount && candidate.amazonPackCount > 1 ? `Pack of ${candidate.amazonPackCount}` : "Single";
+                const k = profits[i];
+                const color = k.ok ? (k.net > 0 ? "#0f7a3d" : "#b42318") : undefined;
+                const o = result.overrides?.[key] ?? {};
                 return (
-                  <tr key={key} style={{ backgroundColor: isSelected ? "#eff6ff" : "#fff", cursor: "pointer" }} onClick={() => onToggle(key)}>
-                    <td style={cell} onClick={(event) => event.stopPropagation()}>
-                      <input type="checkbox" aria-label={`Select ${title}`} checked={isSelected} onChange={() => onToggle(key)} />
-                    </td>
-                    <td style={cell}>
-                      <ImageFrame src={candidate.imageUrl} alt={`Amazon photo: ${title}`} label="Amazon photo" width={80} height={80} />
-                    </td>
-                    <td style={cell}>
-                      <a href={candidate.productUrl} target="_blank" rel="noreferrer" onClick={(event) => event.stopPropagation()} style={{ color: "#1e293b", fontWeight: 500, textDecoration: "none" }}>
-                        {title} <ExternalLink size={11} aria-hidden="true" />
-                      </a>
-                      <div style={{ fontSize: "11px", color: "#64748b", marginTop: "4px" }}>
-                        {candidate.asin ? `ASIN ${candidate.asin}` : ""}
-                        {candidate.seller ? ` · ${candidate.seller}` : ""}
-                        {candidate.visualVerdict && ["strong", "possible", "different"].includes(candidate.visualVerdict) ? ` · AI photo check: ${visualLabels[candidate.visualVerdict]}` : ""}
-                      </div>
-                    </td>
-                    <td style={cell}>
-                      {candidate.price || "—"}
-                      {candidate.priceSource ? <div style={{ fontSize: "10px", color: "#64748b" }}>{candidate.priceSource}</div> : null}
-                    </td>
-                    <td style={cell}>{pack}</td>
-                    <td style={{ ...cell, fontSize: "11px", color: "#475569" }}>
-                      {optionLabels[candidate.searchedBy] ?? candidate.searchedBy}
-                      {typeof candidate.titleHit === "number" ? <div>Title words {Math.round(candidate.titleHit * 100)}%</div> : null}
-                      {candidate.fromMoreResults ? <div style={{ color: "#b45309" }}>from Amazon&apos;s “more results”</div> : null}
-                    </td>
-                  </tr>
+                  <React.Fragment key={key}>
+                    <tr style={{ backgroundColor: isSelected ? "#eff6ff" : "#fff", cursor: "pointer" }} onClick={() => setOpen(open === key ? null : key)}>
+                      <td style={cell} onClick={(event) => event.stopPropagation()}>
+                        <input type="checkbox" aria-label={`Select ${title}`} checked={isSelected} onChange={() => onToggle(key)} />
+                      </td>
+                      <td style={cell}>
+                        <ImageFrame src={candidate.imageUrl} alt={`Amazon photo: ${title}`} label="Amazon photo" width={64} height={64} />
+                      </td>
+                      <td style={cell}>
+                        <a href={candidate.productUrl} target="_blank" rel="noreferrer" onClick={(event) => event.stopPropagation()} style={{ color: "#1e293b", fontWeight: 500, textDecoration: "none" }}>
+                          {title} <ExternalLink size={11} aria-hidden="true" />
+                        </a>
+                        <div style={{ fontSize: "11px", color: "#64748b", marginTop: "3px" }}>
+                          {candidate.asin ? `ASIN ${candidate.asin}` : ""}
+                          {typeof candidate.titleHit === "number" ? ` · title words ${Math.round(candidate.titleHit * 100)}%` : ""}
+                          {candidate.fromMoreResults ? " · from Amazon's more results" : ""}
+                          {candidate.priceSource ? ` · ${candidate.priceSource}` : ""}
+                          {" · click for the profit breakdown"}
+                        </div>
+                      </td>
+                      <td style={num}>{candidate.price || "—"}</td>
+                      <td style={num}>{k.units > 1 ? `${k.units} ×` : "1"}</td>
+                      <td style={num}>{k.ok ? gbp(k.cog) : "—"}</td>
+                      <td style={num}>{k.ok ? gbp(k.fees) : "—"}</td>
+                      <td style={num}>{k.ok ? gbp(k.vat) : "—"}</td>
+                      <td style={{ ...num, color, fontWeight: 600 }}>{k.ok ? gbp(k.net) : "—"}</td>
+                      <td style={{ ...num, color }}>{k.ok ? pc(k.margin) : "—"}</td>
+                      <td style={num}>{k.ok ? pc(k.roi) : "—"}</td>
+                    </tr>
+                    {open === key ? (
+                      <tr style={{ backgroundColor: "#f8fafc" }}>
+                        <td colSpan={11} style={{ padding: "12px 16px", borderBottom: "1px solid #e2e8f0" }}>
+                          <div style={{ display: "flex", flexWrap: "wrap", gap: "24px" }}>
+                            <div style={{ display: "grid", gap: "8px", alignContent: "start" }}>
+                              <label style={{ fontSize: "12px", color: "#64748b", display: "grid", gap: "3px" }}>Selling price £
+                                <input type="number" step="0.01" min="0" defaultValue={o.price ?? (Number.isFinite(parsePounds(candidate.price)) ? parsePounds(candidate.price) : "")}
+                                  onChange={(e) => onOverride(key, { price: parseFloat(e.target.value) || undefined })} style={{ width: "120px", padding: "5px 7px", fontSize: "14px" }} />
+                              </label>
+                              <label style={{ fontSize: "12px", color: "#64748b", display: "grid", gap: "3px" }}>Pieces in this listing
+                                <input type="number" step="1" min="1" defaultValue={k.units} onChange={(e) => onOverride(key, { units: parseInt(e.target.value, 10) || undefined })} style={{ width: "120px", padding: "5px 7px", fontSize: "14px" }} />
+                              </label>
+                              <label style={{ fontSize: "12px", color: "#64748b", display: "grid", gap: "3px" }}>Fee category
+                                <select value={k.preset} onChange={(e) => onOverride(key, { preset: e.target.value as FeePreset })} style={{ padding: "5px 7px", fontSize: "14px" }}>
+                                  {Object.entries(PRESETS).map(([pk, p]) => <option key={pk} value={pk}>{p.name}</option>)}
+                                </select>
+                              </label>
+                            </div>
+                            {k.ok ? (
+                              <table style={{ fontSize: "13px", borderCollapse: "collapse", minWidth: "300px" }}>
+                                <tbody>
+                                  {[
+                                    ["Selling price (inc VAT)", gbp(k.price)],
+                                    [`Referral fee ${k.refPct}%${k.referralMin ? " (minimum)" : ""}`, gbp(k.referral)],
+                                    [`Digital services fee ${profit.dsfPct}%`, gbp(k.dsf)],
+                                    ["VAT on the sale", gbp(k.vat)],
+                                    [`Product cost ${k.units} × ${gbp(unitCost.cost)}`, gbp(k.cog)],
+                                    ["Shipping (ex VAT)", gbp(k.ship)],
+                                    ["Packaging (ex VAT)", gbp(k.misc)],
+                                    ["Total cost per sale", gbp(k.totalCost)],
+                                    ["Net profit", gbp(k.net)],
+                                    ["Margin / ROI", `${pc(k.margin)} / ${pc(k.roi)}`],
+                                    ["Break-even price", gbp(k.breakEven)],
+                                    [`Max buy per listing for ${profit.targetRoi}% ROI`, gbp(k.maxBuy)],
+                                  ].map(([label, value]) => (
+                                    <tr key={label}><td style={{ padding: "3px 16px 3px 0", color: label === "Net profit" ? "#1e293b" : "#475569", fontWeight: label === "Net profit" ? 700 : 400 }}>{label}</td><td style={{ textAlign: "right", fontVariantNumeric: "tabular-nums", fontWeight: label === "Net profit" ? 700 : 400 }}>{value}</td></tr>
+                                  ))}
+                                </tbody>
+                              </table>
+                            ) : <p style={{ fontSize: "13px", color: "#64748b" }}>Needs a £ price and a unit cost.</p>}
+                          </div>
+                        </td>
+                      </tr>
+                    ) : null}
+                  </React.Fragment>
                 );
               })}
             </tbody>
@@ -988,6 +1113,69 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
   const [uploadedFile, setUploadedFile] = useState<File | null>(null);
   const [results, setResults] = useState<AmazonMatchRow[]>([]);
   const [progress, setProgress] = useState<AmazonProgress>(initialProgress);
+  // Product Finder Chrome extension (owner, 2 Dec 2026): the search runs in the user's own Chrome (UK, £).
+  const [extVersion, setExtVersion] = useState("");
+  const [extStatus, setExtStatus] = useState("");
+  const [profitSettings, setProfitSettings] = useState<ProfitSettings>(DEFAULT_PROFIT_SETTINGS);
+  const [regalCosts, setRegalCosts] = useState<Record<string, [number, string]>>({});
+  const extRun = useRef<{ byRow: Map<number, MappedProduct[]> } | null>(null);
+
+  useEffect(() => {
+    queueMicrotask(() => {
+      try {
+        const saved = JSON.parse(window.localStorage.getItem("finder.profit") || "{}");
+        setProfitSettings({ ...DEFAULT_PROFIT_SETTINGS, ...saved });
+      } catch {}
+      if (document.documentElement.dataset.finderExtension) setExtVersion(document.documentElement.dataset.finderExtension);
+    });
+    fetch("/regal_costs.json").then((r) => r.json()).then((d) => setRegalCosts(d.costs || {})).catch(() => {});
+    const onMessage = (event: MessageEvent) => {
+      if (event.source !== window || event.origin !== window.location.origin) return;
+      const m = event.data as { source?: string; type?: string; [k: string]: unknown };
+      if (!m || m.source !== "finder-ext") return;
+      if (m.type === "FINDER_READY") setExtVersion(String(m.version || "1"));
+      if (m.type === "FINDER_ERROR") {
+        setErrorMessage(`The Chrome extension could not search: ${String(m.error || "error")}. Check that amazon.co.uk opens in Chrome, then press Start again.`);
+        setIsRunning(false);
+        setResults((current) => current.map((row) => (row.status === "pending" ? { ...row, status: "error", message: "Not searched: the search stopped." } : row)));
+      }
+      if (m.type === "FINDER_RESULTS" && Array.isArray(m.results)) {
+        const rows = agentResultsToRows(m.results);
+        setResults((current) => {
+          // duplicate supplier rows share one search: copy the result to every row with the same product key
+          const byKey = new Map<string, AmazonMatchRow>();
+          for (const r of rows) { const src = current.find((row) => row.rowNumber === r.rowNumber); if (src) byKey.set(src.key, r); }
+          return current.map((row) => {
+            const r = byKey.get(row.key);
+            return r ? { ...r, rowNumber: row.rowNumber, key: row.key, cost: row.cost, regalImageUrl: row.regalImageUrl || r.regalImageUrl, selectedCandidateKeys: row.selectedCandidateKeys, overrides: row.overrides } : row;
+          });
+        });
+      }
+      if (m.type === "FINDER_PROGRESS") {
+        const state = String(m.state || "");
+        const done = Number(m.done || 0), total = Number(m.total || 0);
+        setProgress({ completed: done, total, activeProducts: m.current ? [{ key: "ext", title: String(m.current), stage: "search" }] : [] });
+        const where = m.deliver ? ` · deliver to ${String(m.deliver)}` : "";
+        if (state === "running" || state === "stopping") { setIsRunning(true); setExtStatus(`Searching in your Chrome${where}`); }
+        else if (state === "done") { setIsRunning(false); setExtStatus(`Finished: ${done} products searched${where}.`); }
+        else if (state === "stopped") { setIsRunning(false); setExtStatus(`Stopped after ${done} products.`); }
+        if (state !== "running" && state !== "stopping") setResults((current) => current.map((row) => (row.status === "pending" ? { ...row, status: state === "blocked" ? "blocked" : "error", message: "Not searched: the search stopped." } : row)));
+        if (state === "blocked") { setIsRunning(false); setExtStatus(""); setErrorMessage(`Amazon showed a check page, so the search stopped after ${done} products. ${String(m.error || "")} Open amazon.co.uk in Chrome, then press Start again.`); }
+        else if (state === "error") { setIsRunning(false); setErrorMessage(`The search stopped: ${String(m.error || "unknown error")}`); }
+      }
+    };
+    window.addEventListener("message", onMessage);
+    window.postMessage({ source: "finder-page", type: "FINDER_PING" }, window.location.origin);
+    return () => window.removeEventListener("message", onMessage);
+  }, []);
+
+  function updateProfitSettings(patch: Partial<ProfitSettings>) {
+    setProfitSettings((current) => {
+      const next = { ...current, ...patch };
+      try { window.localStorage.setItem("finder.profit", JSON.stringify(next)); } catch {}
+      return next;
+    });
+  }
   const [retryingVisualRow, setRetryingVisualRow] = useState<number | null>(null);
   const [expandedCandidates, setExpandedCandidates] = useState<Set<string>>(new Set());
   const [expandedCandidateRows, setExpandedCandidateRows] = useState<Set<string>>(new Set());
@@ -1042,10 +1230,25 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
 
   async function startMatching() {
     if (!serverSearch) {
-      setErrorMessage(
-        "Searching runs in your own browser through Claude (UK address, £ prices): ask Claude in the chat to search this file. " +
-          "When it sends you the results file, open it here with \"Open results file\".",
-      );
+      if (!source || !mapping || isRunning) return;
+      if (!extVersion) {
+        setErrorMessage("Install the Product Finder Chrome extension to search (it runs in your own Chrome with your UK address and £ prices), then reload this page.");
+        return;
+      }
+      const all = mappedProducts(source, mapping).filter((p) => p.title || p.ean);
+      const queue = uniqueProducts(all);
+      if (!queue.length) { setErrorMessage("No EANs or product names were found in the mapped columns."); return; }
+      if (queue.length > MAX_PRODUCTS_PER_RUN) { setErrorMessage(`This run has ${queue.length} unique products; please use files of ${MAX_PRODUCTS_PER_RUN} or fewer.`); return; }
+      setErrorMessage("");
+      setResults(all.map((product) => ({ ...emptyRow(product, "pending", "Waiting in the search queue."), regalImageUrl: product.regalImageUrl })));
+      setHasRun(true);
+      setIsRunning(true);
+      setExtStatus("Starting the search in your Chrome…");
+      setProgress({ completed: 0, total: queue.length, activeProducts: [] });
+      window.postMessage({
+        source: "finder-page", type: "FINDER_START",
+        products: queue.map((p) => ({ row: p.rowNumber, title: p.title, size: p.size, pack: p.pack, ean: p.ean, image: p.regalImageUrl, brand: p.brand, cost: p.cost ?? "" })),
+      }, window.location.origin);
       return;
     }
     if (!source || !mapping || isRunning) return;
@@ -1259,6 +1462,15 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
     }
   }
 
+  function setListingOverride(rowNumber: number, key: string, patch: { price?: number; units?: number; preset?: FeePreset }) {
+    setResults((current) => current.map((result) => {
+      if (result.rowNumber !== rowNumber) return result;
+      const overrides = { ...(result.overrides ?? {}) };
+      overrides[key] = { ...(overrides[key] ?? {}), ...patch };
+      return { ...result, overrides };
+    }));
+  }
+
   function toggleSelected(rowNumber: number, key: string) {
     setResults((current) =>
       current.map((result) => {
@@ -1461,6 +1673,7 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
               <ColumnSelect field="size" label="Size" source={source} value={mapping.size} onChange={updateMapping} />
               <ColumnSelect field="pack" label="Pack" source={source} value={mapping.pack} onChange={updateMapping} />
               <ColumnSelect field="image" label="Regal/source image" source={source} value={mapping.image} onChange={updateMapping} />
+              <ColumnSelect field="cost" label="Unit cost (optional)" source={source} value={mapping.cost ?? null} onChange={updateMapping} />
             </div>
           </div>
         ) : null}
@@ -1486,6 +1699,13 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
             <input type="file" accept=".json,application/json" style={{ display: "none" }} onChange={openResultsFile} disabled={isRunning} />
           </label>
         </div>
+        {!serverSearch ? (
+          <p className="run-estimate" style={{ color: extVersion ? "#0f7a3d" : "#b45309" }}>
+            {extVersion
+              ? `Product Finder Chrome extension connected (v${extVersion}): Start search runs in your own Chrome with your UK address and £ prices.`
+              : "Product Finder Chrome extension not found: install it in Chrome (Extensions → Developer mode → Load unpacked) and reload this page."}
+          </p>
+        ) : null}
         {source && queueSize > 0 ? (
           <p className="run-estimate">{queueSize} unique {queueSize === 1 ? "product" : "products"} · duplicate rows share a result · up to five Amazon searches per product</p>
         ) : null}
@@ -1497,15 +1717,15 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
                 <span className="progress-spinner"><Clock3 size={15} /></span>
                 <div>
                   <strong>Searching Amazon UK</strong>
-                  <span>{activeProgressLabel || "Preparing Amazon search queries"}</span>
+                  <span>{!serverSearch ? (progress.activeProducts[0]?.title ? `Now: ${progress.activeProducts[0].title}` : extStatus) : (activeProgressLabel || "Preparing Amazon search queries")}</span>
                 </div>
               </div>
-              <button type="button" className="text-button" onClick={() => controllerRef.current?.abort()}>Stop</button>
+              <button type="button" className="text-button" onClick={() => { controllerRef.current?.abort(); if (!serverSearch) window.postMessage({ source: "finder-page", type: "FINDER_STOP" }, window.location.origin); }}>Stop</button>
             </div>
             <div className="progress-track" aria-label={`${progress.completed} of ${progress.total} products checked`}>
               <span style={{ width: `${progress.total ? (progress.completed / progress.total) * 100 : 0}%` }} />
             </div>
-            <p className="progress-footnote">{progress.completed} of {progress.total} products checked. Amazon searches remain at least 3 seconds apart. A result is not saved until you download it.</p>
+            <p className="progress-footnote">{progress.completed} of {progress.total} products checked. Amazon searches remain at least 3 seconds apart, in a pinned Amazon tab in your Chrome (leave it open). A result is not saved until you download it.</p>
           </div>
         ) : null}
 
@@ -1518,7 +1738,7 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
                 <h2>Compare the images and listing details</h2>
               </div>
               <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
-                <button type="button" className="primary-button export-button" onClick={() => downloadSelected(results, uploadedFile?.name ?? "amazon-matches")} disabled={!selectedTotal}>
+                <button type="button" className="primary-button export-button" onClick={() => downloadSelected(results, uploadedFile?.name ?? "amazon-matches", profitSettings, regalCosts)} disabled={!selectedTotal}>
                   <Download size={15} aria-hidden="true" /> Download selected ({selectedTotal})
                 </button>
                 <button type="button" className="secondary-button export-button" onClick={() => downloadResults(results, uploadedFile?.name ?? "amazon-matches")} disabled={!results.length}>
@@ -1532,14 +1752,18 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
               <div className="amazon-summary-card summary-missing"><strong>{notFoundCount}</strong><span>Not found</span></div>
               <span className="result-count">{results.length} source {results.length === 1 ? "row" : "rows"}</span>
             </div>
+            <ProfitSettingsBar s={profitSettings} onChange={updateProfitSettings} />
             <div className="amazon-results-list" style={{ width: "100%", marginTop: "20px" }}>
               {results.map((result, resultIndex) => (
                 <div key={`${result.key}-${resultIndex}`} className="amazon-result-group" style={{ marginBottom: "24px", border: "1px solid #e2e8f0", borderRadius: "12px", overflow: "hidden", backgroundColor: "#fff" }}>
                   <SourceProductReference result={result} />
                   <MatchResultsTable
                     result={result}
+                    profit={profitSettings}
+                    unitCost={unitCostFor(result, regalCosts)}
                     onToggle={(key) => toggleSelected(result.rowNumber, key)}
                     onToggleAll={(keys, select) => setSelected(result.rowNumber, keys, select)}
+                    onOverride={(key, patch) => setListingOverride(result.rowNumber, key, patch)}
                   />
                 </div>
               ))}

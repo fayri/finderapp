@@ -1,0 +1,17 @@
+{
+  "manifest_version": 3,
+  "name": "Product Finder (Amazon UK search)",
+  "version": "1.0.0",
+  "description": "Runs the FinderApp Amazon UK search in your own Chrome: UK address, £ prices. Start it from the FinderApp page.",
+  "permissions": ["scripting", "tabs", "storage"],
+  "host_permissions": ["https://www.amazon.co.uk/*"],
+  "background": { "service_worker": "background.js" },
+  "content_scripts": [
+    {
+      "matches": ["https://finderapp-b34e.onrender.com/*", "http://localhost/*", "http://127.0.0.1/*"],
+      "js": ["bridge.js"],
+      "run_at": "document_start"
+    }
+  ],
+  "action": { "default_title": "Product Finder", "default_popup": "popup.html" }
+}
