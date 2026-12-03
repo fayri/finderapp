@@ -105,6 +105,7 @@ interface ColumnMapping {
   pack: number | null;
   image: number | null;
   cost: number | null;
+  weight?: number | null;
 }
 
 interface MappedProduct extends AmazonProductInput {
@@ -135,6 +136,7 @@ function initialMapping(source: ParsedSource): ColumnMapping {
     size: detectedColumn(source.headers, /^size$|volume|weight|net\s*content/i),
     pack: detectedColumn(source.headers, /^pack$|pack\s*size|case\s*qty/i),
     image: detectedColumn(source.headers, /image|picture|photo|img/i),
+    weight: detectedColumn(source.headers, /^weight/i),
     cost: detectedColumn(source.headers, /sterling\s*price|case\s*price|pack\s*price/i) ?? detectedColumn(source.headers, /^cost|unit\s*cost|cost\s*price|sterling\s*unit|piece\s*price|^price$|unit\s*price/i),
   };
 }
@@ -159,6 +161,7 @@ function mappedProducts(source: ParsedSource, mapping: ColumnMapping): MappedPro
       pack: cleanSupplierText(cell(row, mapping.pack)).slice(0, 40),
       regalImageUrl: cell(row, mapping.image).slice(0, 2048),
       cost: cell(row, mapping.cost ?? null).slice(0, 20),
+      weightKg: cell(row, mapping.weight ?? null).slice(0, 20),
       costIsUnit: mapping.cost !== null && /unit|piece/i.test(source.headers[mapping.cost] ?? ""),
     };
     const key = JSON.stringify([
@@ -466,7 +469,10 @@ interface SupplierCost { packPrice: number; pack: number; unit: number; source: 
 function supplierCostFor(result: AmazonMatchRow, regal: RegalCosts, s: ProfitSettings): SupplierCost {
   const filePack = parseInt(String(result.pack || "").replace(/\D/g, ""), 10) || 0;
   const own = parseCost(result.cost);
-  const regalKg = regal[String(result.ean || "").replace(/\D/g, "").replace(/^0+/, "")]?.[4] || undefined;
+  // Weight of ONE piece: the file's Weight column holds the weight of the supplier pack (Regal: 9 x 0.17 kg = 1.53 kg),
+  // so it is divided by the pack; else the Regal list's weight per piece.
+  const fileKg = parseCost(result.weightKg);
+  const regalKg = (Number.isFinite(fileKg) && fileKg > 0 ? fileKg / (filePack || 1) : 0) || regal[String(result.ean || "").replace(/\D/g, "").replace(/^0+/, "")]?.[4] || undefined;
   if (Number.isFinite(own) && own > 0) {
     const pack = filePack || 1;
     return (result.costIsUnit ?? s.costIs === "unit")
@@ -479,7 +485,7 @@ function supplierCostFor(result: AmazonMatchRow, regal: RegalCosts, s: ProfitSet
     const casePrice = hit[3] || hit[0] * regalPack;
     const pack = filePack || regalPack;
     const unit = ceil2(casePrice / regalPack);
-    return { packPrice: pack === regalPack ? casePrice : ceil2(unit * pack), pack, unit, source: `Regal ${hit[1]}`, unitKg: hit[4] || undefined };
+    return { packPrice: pack === regalPack ? casePrice : ceil2(unit * pack), pack, unit, source: `Regal ${hit[1]}`, unitKg: regalKg };
   }
   return { packPrice: NaN, pack: filePack || 1, unit: NaN, source: "no cost found" };
 }
@@ -499,15 +505,16 @@ function listingProfit(result: AmazonMatchRow, candidate: AmazonSearchCandidate,
   const same = amazonPack === sup.pack;
   const mode = same ? "same" : "unit";
   const modeText = same ? `Same pack (${amazonPack}): supplier pack price` : `Per unit: Amazon pack ${amazonPack}, supplier pack ${sup.pack}`;
-  // Packaging by parcel weight (brain section 61): the listing's pieces when costed as a pack, one piece per unit.
-  const weight = parcelWeight(candidate.amazonTitle || candidate.title, result.title + " " + (result.size || ""), amazonPack, sup.unitKg);
+  // Shipping and packaging at the FULL slab rate for the parcel's weight (owner, 3 Dec 2026 09:46): same pack = weight
+  // of the pieces in the listing (0.1 kg x 6 = 0.6 kg); per unit = everything for ONE unit, so one unit's weight and
+  // the slab rate for it (e.g. £2.07 + £0.12), never a parcel cost divided by the pack.
+  const weight = parcelWeight(candidate.amazonTitle || candidate.title, result.title + " " + (result.size || ""), same ? amazonPack : 1, sup.unitKg);
   const st: ProfitSettings = { ...s, ...parcelCosts(weight.slot, s) };
   const base = { amazonPack, mode, modeText, preset, presetFrom, listingPrice, weight } as const;
   if (!Number.isFinite(listingPrice) || !Number.isFinite(sup.packPrice)) return { ok: false, calc: null, ...base };
-  // Per unit: one parcel holds the whole Amazon pack, so its shipping and packaging are shared by the units in it.
   const calc = same
     ? calculateProfit(listingPrice, sup.packPrice, st, preset)
-    : calculateProfit(ceil2(listingPrice / amazonPack), sup.unit, { ...st, ship: ceil2(st.ship / amazonPack), misc: ceil2(st.misc / amazonPack) }, preset);
+    : calculateProfit(ceil2(listingPrice / amazonPack), sup.unit, st, preset);
   return { ok: true, calc, ...base };
 }
 
@@ -723,7 +730,7 @@ function ProfitSettingsBar({ s, onChange }: { s: ProfitSettings; onChange: (patc
         </label>
       </div>
       <p style={{ margin: "8px 0 0", fontSize: "12px", color: "#64748b" }}>
-        Shipping and packaging are per parcel, by the weight of the whole Amazon pack. Same pack on Amazon and supplier: listing price against the supplier pack price. Different pack: Amazon price ÷ Amazon pack against supplier pack price ÷ supplier pack (the parcel&apos;s shipping and packaging shared by its units).
+        Shipping and packaging are per parcel, by the weight of the whole Amazon pack. Same pack on Amazon and supplier: listing price against the supplier pack price. Different pack: Amazon price ÷ Amazon pack against supplier pack price ÷ supplier pack, with one unit&apos;s full slab shipping and packaging.
         Fee category comes from the Amazon product page. All amounts rounded up. Saved in this browser.
       </p>
     </details>
@@ -961,7 +968,7 @@ function MatchResultsTable({
                                     [profit.dsfOn === false ? "Digital services fee (off)" : `Digital services fee ${profit.dsfPct}% of the referral`, gbp(c.dsf)],
                                     ["VAT on the sale", gbp(c.vat)],
                                     [k.mode === "same" ? `Product cost (supplier pack of ${sup.pack})` : `Unit cost ${gbp(sup.packPrice)} ÷ ${sup.pack}`, gbp(c.cog)],
-                                    [k.mode === "same" ? `Shipping (parcel ${k.weight.slot === "small" ? "under 2 kg" : k.weight.slot === "medium" ? "2–15 kg" : "over 15 kg"})` : `Shipping per parcel ÷ ${k.amazonPack}`, gbp(c.ship)],
+                                    [`Shipping (${k.mode === "same" ? "parcel" : "one unit"} ${k.weight.slot === "small" ? "under 2 kg" : k.weight.slot === "medium" ? "2–15 kg" : "over 15 kg"}, slab rate)`, gbp(c.ship)],
                                     [`Packaging (${k.weight.slot === "small" ? "under 2 kg" : k.weight.slot === "medium" ? "medium box" : "over 15 kg: check"}${k.weight.kg != null ? `, about ${k.weight.kg} kg` : ""})`, gbp(c.misc)],
                                     ["Weight from", k.weight.why],
                                     ["Total cost", gbp(c.totalCost)],
@@ -1544,7 +1551,7 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
           for (const r of rows) { const src = current.find((row) => row.rowNumber === r.rowNumber); if (src) byKey.set(src.key, r); }
           return current.map((row) => {
             const r = byKey.get(row.key);
-            return r ? { ...r, rowNumber: row.rowNumber, key: row.key, cost: row.cost, costIsUnit: row.costIsUnit, supplierSite: row.supplierSite, supplierImageFrom: row.supplierImageFrom, regalImageUrl: row.regalImageUrl || r.regalImageUrl, selectedCandidateKeys: row.selectedCandidateKeys, overrides: row.overrides } : row;
+            return r ? { ...r, rowNumber: row.rowNumber, key: row.key, cost: row.cost, costIsUnit: row.costIsUnit, weightKg: row.weightKg, supplierSite: row.supplierSite, supplierImageFrom: row.supplierImageFrom, regalImageUrl: row.regalImageUrl || r.regalImageUrl, selectedCandidateKeys: row.selectedCandidateKeys, overrides: row.overrides } : row;
           });
         });
       }

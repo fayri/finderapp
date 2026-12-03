@@ -12,7 +12,8 @@ export interface AmazonProductInput {
   imageTerms?: string;
   // Supplier unit cost from the file's Cost column (owner, 2 Dec 2026); empty = Regal price list by EAN
   cost?: string;
-  costIsUnit?: boolean; // the cost column is a unit price (header says unit / piece)
+  costIsUnit?: boolean;
+  weightKg?: string; // the file's Weight column: weight of the supplier pack (case), kg // the cost column is a unit price (header says unit / piece)
 }
 
 export type AmazonVisualVerdict = "strong" | "possible" | "different" | "uncertain" | "unavailable";
