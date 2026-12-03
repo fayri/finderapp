@@ -5,6 +5,8 @@ import React from "react";
 import Link from "next/link";
 import { ToolNavigation } from "@/components/tool-navigation";
 import {
+  PanelLeftClose,
+  PanelLeftOpen,
   ArrowRight,
   Check,
   Clock3,
@@ -673,7 +675,7 @@ function SheetSaver({ rows, savedKeys, onSaved, filter, onFilter, productsWithPr
   const input: React.CSSProperties = { padding: "5px 7px", border: "1px solid #cbd5e1", borderRadius: "6px", fontSize: "12px", width: "100%", boxSizing: "border-box" };
   const busy = state.step === "checking" || state.step === "saving";
   return (
-    <aside className="sheet-dock" aria-label="Results settings and Google Sheet">
+    <div className="side-sheet" aria-label="Results settings and Google Sheet">
       <strong style={{ fontSize: "13px" }}>Matches in every product</strong>
       <div className="pc-seg pc-seg-full" role="group" aria-label="Matches shown in every product">
         <button type="button" aria-pressed={filter === "profitable"} onClick={() => onFilter("profitable")}>Profitable</button>
@@ -704,7 +706,7 @@ function SheetSaver({ rows, savedKeys, onSaved, filter, onFilter, productsWithPr
           {!ready ? <span style={{ fontSize: "11px", color: "#64748b" }}>Paste once; kept in this browser.</span> : null}
         </>
       ) : null}
-    </aside>
+    </div>
   );
 }
 
@@ -725,7 +727,7 @@ function ProfitSettingsBar({ s, onChange }: { s: ProfitSettings; onChange: (patc
   );
   return (
     <details style={{ margin: "8px 0 16px", border: "1px solid #e2e8f0", borderRadius: "10px", padding: "10px 14px", background: "#fff" }}>
-      <summary style={{ cursor: "pointer", fontWeight: 600 }}>Profit settings (ProfitPeek method, FBM, Pro seller) · shipping {gbp(s.ship)} / {gbp(s.shipMed ?? 2.7)} and packaging {gbp(s.misc)} / {gbp(s.miscMed ?? 0.35)} per parcel by weight (under 2 kg / 2–15 kg) · fee category automatic</summary>
+      <summary style={{ cursor: "pointer", fontWeight: 600, fontSize: "12px" }}>Shipping {gbp(s.ship)} / {gbp(s.shipMed ?? 2.7)} · packaging {gbp(s.misc)} / {gbp(s.miscMed ?? 0.35)} by weight · fee category automatic</summary>
       <div style={{ display: "flex", flexWrap: "wrap", gap: "12px", marginTop: "10px" }}>
         {field("ship", "Shipping under 2 kg £", "0.01")}
         {extra("shipMed", "Shipping 2–15 kg £", 2.7)}
@@ -1560,6 +1562,15 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
   const [regalSheet, setRegalSheet] = useState<RegalSheet | null>(null);
   // Default: only products (and listings) that make a profit (owner, 3 Dec 2026); "All" shows everything.
   const [listingFilter, setListingFilter] = useState<ListingFilter>("profitable");
+  const [sideOpen, setSideOpen] = useState<boolean>(() => {
+    try { return window.localStorage.getItem("finder.side") !== "closed"; } catch { return true; }
+  });
+  function toggleSide() {
+    setSideOpen((open) => {
+      try { window.localStorage.setItem("finder.side", open ? "closed" : "open"); } catch { /* per browser only */ }
+      return !open;
+    });
+  }
   const [savedKeys, setSavedKeys] = useState<Set<string>>(() => {
     try { return new Set(JSON.parse(window.localStorage.getItem("finder.saved") || "[]") as string[]); } catch { return new Set(); }
   });
@@ -2109,8 +2120,12 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
   ].filter(Boolean).join(" · ");
 
   return (
-    <main className="page-shell amazon-page">
-      <header className="topbar">
+    <main className={`finder-app${sideOpen ? "" : " side-closed"}`}>
+      <header className="topbar finder-topbar">
+        <button type="button" className="finder-toggle" onClick={() => toggleSide()} aria-expanded={sideOpen} aria-controls="finder-side" title={sideOpen ? "Hide the panel" : "Show the panel"}>
+          {sideOpen ? <PanelLeftClose size={18} aria-hidden="true" /> : <PanelLeftOpen size={18} aria-hidden="true" />}
+          <span>{sideOpen ? "Hide panel" : "Panel"}</span>
+        </button>
         <Link className="brand" href="/" aria-label="FinderApp home">
           <span className="brand-mark" aria-hidden="true"><Sparkles size={18} strokeWidth={2.3} /></span>
           <span className="brand-name">finder<span>app</span></span>
@@ -2118,111 +2133,71 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
         <ToolNavigation active="amazon" buildVersion={buildVersion} />
       </header>
 
-      <section className="hero" aria-labelledby="amazon-page-title">
-        <div className="hero-copy">
-          <p className="eyebrow"><span className="eyebrow-line" /> PRODUCT MATCH REVIEW</p>
-          <h1 id="amazon-page-title">Find the right listing,<br /><span>then check the image.</span></h1>
-          <p className="hero-description">
-            Search Amazon UK from your EAN, product title, brand, variant and size. A confident match needs both a strong title match and strong visual evidence; an EAN alone cannot override a visual conflict.
-          </p>
-        </div>
-        <div className="hero-note" aria-label="Search pacing note">
-          <span className="hero-note-icon"><ShieldCheck size={18} /></span>
-          <span><strong>Two products at a time</strong><small>Amazon page requests stay 3 seconds apart and stop on CAPTCHA blocks.</small></span>
-        </div>
-      </section>
-
-      <section className="workbench-card amazon-workbench" aria-label="Amazon product matching workspace">
-        <div className="workbench-topline">
-          <div>
-            <p className="section-kicker">Amazon UK · image comparison</p>
-            <h2>Upload a product spreadsheet</h2>
-          </div>
-          <div className="step-list" aria-label="Three-step process">
-            <span className="step-item step-active"><b>1</b> Upload</span>
-            <span className="step-connector" />
-            <span className={`step-item${hasRun ? " step-active" : ""}`}><b>2</b> Match</span>
-            <span className="step-connector" />
-            <span className={`step-item${results.length && !isRunning ? " step-active" : ""}`}><b>3</b> Review</span>
-          </div>
-        </div>
-
-        <AmazonSingleItemTest onRun={runSingleItem} disabled={isRunning} extensionReady={!!extVersion || serverSearch} />
-
-        <section className="upload-section" aria-labelledby="amazon-upload-title">
-          <div className="upload-heading-row">
-            <div>
-              <p className="section-kicker">01 / Your source file</p>
-              <h2 id="amazon-upload-title">Product list</h2>
-            </div>
-            <span className="quiet-tag">CSV or XLSX</span>
-          </div>
+      <div className="finder-shell">
+        {/* Everything except the results lives in this panel (owner, 3 Dec 2026): it can be hidden for more room. */}
+        <aside id="finder-side" className="finder-side" aria-label="Search, settings and saving" hidden={!sideOpen}>
+          <details className="side-section" open>
+            <summary>Search a file</summary>
+            <p className={`side-status ${extVersion ? "ok" : "warn"}`}>
+              {serverSearch ? "Server search" : extVersion ? `Chrome extension connected (v${extVersion})` : "Chrome extension not found: install it, then reload this page."}
+            </p>
           {source ? (
-            <div className="source-card amazon-source-card">
-              <div className="source-file-icon" aria-hidden="true">
-                {source.fileKind === "xlsx" ? <FileSpreadsheet size={19} /> : <FileText size={19} />}
-              </div>
-              <div className="source-file-copy">
-                <strong title={source.fileName}>{source.fileName}</strong>
-                <span>{source.rows.length} data {source.rows.length === 1 ? "row" : "rows"} · header on row {source.headerRowNumber ?? "not detected"}</span>
-              </div>
-              <span className="ready-check" aria-label="File ready"><Check size={15} /></span>
-              <button type="button" className="icon-button remove-file" onClick={clearFile} disabled={isRunning} aria-label="Remove uploaded file" title="Remove file">
-                <X size={17} />
-              </button>
-            </div>
-          ) : (
-            <div
-              className={`upload-dropzone${isDragging ? " is-dragging" : ""}${isParsing || isRunning ? " is-disabled" : ""}`}
-              onDragEnter={(event) => {
-                event.preventDefault();
-                if (!isParsing && !isRunning) setIsDragging(true);
-              }}
-              onDragOver={(event) => event.preventDefault()}
-              onDragLeave={(event) => {
-                if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setIsDragging(false);
-              }}
-              onDrop={(event) => {
-                event.preventDefault();
-                setIsDragging(false);
-                if (!isParsing && !isRunning) {
-                  const file = event.dataTransfer.files.item(0);
-                  if (file) void handleFile(file);
-                }
-              }}
-            >
-              <input
-                ref={inputRef}
-                id="amazon-spreadsheet-file"
-                className="visually-hidden"
-                type="file"
-                accept=".xlsx,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv"
-                onChange={(event) => {
-                  const file = event.currentTarget.files?.item(0);
-                  if (file) void handleFile(file);
-                }}
-                disabled={isParsing || isRunning}
-              />
-              <span className="upload-icon" aria-hidden="true">{isParsing ? <span className="spinner" /> : <Upload size={20} />}</span>
-              <div className="upload-copy">
-                <p className="upload-title">{isParsing ? "Reading your file…" : "Drop your file here"}</p>
-                <p className="upload-description">or <label htmlFor="amazon-spreadsheet-file">browse to upload</label></p>
-              </div>
-              <span className="upload-format-note">.xlsx or .csv · up to 5 MB</span>
-            </div>
-          )}
-          <p className="privacy-note">Files stay in this browser. Mapped product fields and source image URLs are sent to the matcher; linked images may be analyzed by AI to read label text.</p>
-        </section>
-
-        {source && mapping ? (
-          <div className="amazon-mapping-section">
-            <div className="amazon-mapping-heading">
-              <div>
-                <p className="section-kicker">02 / Match fields</p>
-                <h3>Confirm the columns</h3>
-              </div>
-              <span className="quiet-tag">{source.rows.length} source rows</span>
-            </div>
+                <div className="source-card amazon-source-card">
+                  <div className="source-file-icon" aria-hidden="true">
+                    {source.fileKind === "xlsx" ? <FileSpreadsheet size={19} /> : <FileText size={19} />}
+                  </div>
+                  <div className="source-file-copy">
+                    <strong title={source.fileName}>{source.fileName}</strong>
+                    <span>{source.rows.length} data {source.rows.length === 1 ? "row" : "rows"} · header on row {source.headerRowNumber ?? "not detected"}</span>
+                  </div>
+                  <span className="ready-check" aria-label="File ready"><Check size={15} /></span>
+                  <button type="button" className="icon-button remove-file" onClick={clearFile} disabled={isRunning} aria-label="Remove uploaded file" title="Remove file">
+                    <X size={17} />
+                  </button>
+                </div>
+              ) : (
+                <div
+                  className={`upload-dropzone${isDragging ? " is-dragging" : ""}${isParsing || isRunning ? " is-disabled" : ""}`}
+                  onDragEnter={(event) => {
+                    event.preventDefault();
+                    if (!isParsing && !isRunning) setIsDragging(true);
+                  }}
+                  onDragOver={(event) => event.preventDefault()}
+                  onDragLeave={(event) => {
+                    if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setIsDragging(false);
+                  }}
+                  onDrop={(event) => {
+                    event.preventDefault();
+                    setIsDragging(false);
+                    if (!isParsing && !isRunning) {
+                      const file = event.dataTransfer.files.item(0);
+                      if (file) void handleFile(file);
+                    }
+                  }}
+                >
+                  <input
+                    ref={inputRef}
+                    id="amazon-spreadsheet-file"
+                    className="visually-hidden"
+                    type="file"
+                    accept=".xlsx,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv"
+                    onChange={(event) => {
+                      const file = event.currentTarget.files?.item(0);
+                      if (file) void handleFile(file);
+                    }}
+                    disabled={isParsing || isRunning}
+                  />
+                  <span className="upload-icon" aria-hidden="true">{isParsing ? <span className="spinner" /> : <Upload size={20} />}</span>
+                  <div className="upload-copy">
+                    <p className="upload-title">{isParsing ? "Reading your file…" : "Drop your file here"}</p>
+                    <p className="upload-description">or <label htmlFor="amazon-spreadsheet-file">browse to upload</label></p>
+                  </div>
+                  <span className="upload-format-note">.xlsx or .csv · up to 5 MB</span>
+                </div>
+              )}
+            {source && mapping ? (
+              <details className="side-sub">
+                <summary>Columns ({source.rows.length} rows)</summary>
             <div className="amazon-column-grid">
               <ColumnSelect field="ean" label="EAN / barcode" required source={source} value={mapping.ean} onChange={updateMapping} />
               <ColumnSelect field="title" label="Product title" source={source} value={mapping.title} onChange={updateMapping} />
@@ -2233,97 +2208,96 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
               <ColumnSelect field="image" label="Regal/source image" source={source} value={mapping.image} onChange={updateMapping} />
               <ColumnSelect field="cost" label="Unit cost (optional)" source={source} value={mapping.cost ?? null} onChange={updateMapping} />
             </div>
-          </div>
-        ) : null}
+              </details>
+            ) : null}
+            {!serverSearch ? (
+              <label className="side-check">
+                <input type="checkbox" checked={supplierGate} onChange={(e) => setSupplierGate(e.target.checked)} disabled={isRunning} />
+                No photo in the file: check regalsales.co.uk first, skip what Regal does not list
+              </label>
+            ) : null}
+            {source && queueSize > 0 ? <p className="side-muted">{queueSize} unique {queueSize === 1 ? "product" : "products"} to search</p> : null}
+            {isRunning ? (
+              <button type="button" className="secondary-button side-wide" onClick={() => { controllerRef.current?.abort(); gateStop.current = true; if (!serverSearch) window.postMessage({ source: "finder-page", type: "FINDER_STOP" }, window.location.origin); }}>Stop</button>
+            ) : (
+              <button type="button" className="primary-button start-button side-wide" onClick={() => startMatching()} disabled={!source || isParsing || queueSize === 0}>
+                Start search <ArrowRight size={17} />
+              </button>
+            )}
+            {errorMessage ? <p className="inline-error" role="alert">{errorMessage}</p> : null}
+            {!serverSearch && !isRunning && extStatus ? <p className="side-muted" role="status"><b>{extStatus}</b></p> : null}
+            <label className="side-link">
+              <Upload size={13} aria-hidden="true" /> Open a results file (.json)
+              <input type="file" accept=".json,application/json" style={{ display: "none" }} onChange={openResultsFile} disabled={isRunning} />
+            </label>
+          </details>
 
-        {errorMessage ? <p className="inline-error" role="alert">{errorMessage}</p> : null}
+          <details className="side-section">
+            <summary>Search one product</summary>
+            <AmazonSingleItemTest onRun={runSingleItem} disabled={isRunning} extensionReady={!!extVersion || serverSearch} />
+          </details>
 
-        <div className="match-options amazon-match-options">
-          <div className="crawl-note">
-            <Clock3 size={17} aria-hidden="true" />
-            <span>
-              Search for each product: (1) brand + title + size, (2) brand + size, (3) brand + size + pack + title. Brand and size are required, title and pack are optional. Every Amazon results page is read, including Amazon&apos;s &ldquo;more results&rdquo;; the next search runs until a listing also has most of the title words. Listings closest to the title come first. Only listings with the same brand AND size are shown; a different pack size (6 x 250ml, pack of 12) is the same product. Compare the supplier photo with each Amazon photo, tick the listings that are the same product (any number) and download them. When the file has no brand, it is read from the title. Amazon requests stay at least 3 seconds apart; a CAPTCHA stops the batch. Up to {MAX_PRODUCTS_PER_RUN} unique products per run.
-            </span>
-          </div>
-          <button type="button" className="primary-button start-button" onClick={() => startMatching()} disabled={!source || isParsing || isRunning || queueSize === 0}>
-            {isRunning ? "Searching…" : "Start matching"}
-            {!isRunning ? <ArrowRight size={17} /> : null}
-          </button>
-        </div>
-        <div className="run-estimate" style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "8px" }}>
-          <span>Results from Claude&apos;s search in your browser (a .json file)?</span>
-          <label className="secondary-button" style={{ cursor: "pointer", padding: "6px 12px" }}>
-            <Upload size={14} aria-hidden="true" /> Open results file
-            <input type="file" accept=".json,application/json" style={{ display: "none" }} onChange={openResultsFile} disabled={isRunning} />
-          </label>
-        </div>
-        {!serverSearch ? (
-          <p className="run-estimate" style={{ color: extVersion ? "#0f7a3d" : "#b45309" }}>
-            {extVersion
-              ? `Product Finder Chrome extension connected (v${extVersion}): Start search runs in your own Chrome with your UK address and £ prices.`
-              : "Product Finder Chrome extension not found: install it in Chrome (Extensions → Developer mode → Load unpacked) and reload this page."}
-          </p>
-        ) : null}
-        {!serverSearch && !isRunning && extStatus ? <p className="run-estimate" role="status" style={{ color: "#0f172a", fontWeight: 600 }}>{extStatus}</p> : null}
-        {!serverSearch ? (
-          <label className="run-estimate" style={{ display: "flex", gap: "6px", alignItems: "center" }}>
-            <input type="checkbox" checked={supplierGate} onChange={(e) => setSupplierGate(e.target.checked)} disabled={isRunning} />
-            Rows with no photo in the file: check regalsales.co.uk by EAN first, and skip the ones the supplier does not list
-          </label>
-        ) : null}
-        {source && queueSize > 0 ? (
-          <p className="run-estimate">{queueSize} unique {queueSize === 1 ? "product" : "products"} · duplicate rows share a result · up to five Amazon searches per product</p>
-        ) : null}
-
-        {isRunning ? (
-          <div className="progress-card amazon-progress-card" role="status" aria-live="polite">
-            <div className="progress-topline">
-              <div className="progress-title-wrap">
-                <span className="progress-spinner"><Clock3 size={15} /></span>
-                <div>
-                  <strong>Searching Amazon UK</strong>
-                  <span>{!serverSearch ? (progress.activeProducts[0]?.title ? `Now: ${progress.activeProducts[0].title}` : extStatus) : (activeProgressLabel || "Preparing Amazon search queries")}</span>
-                </div>
-              </div>
-              <button type="button" className="text-button" onClick={() => { controllerRef.current?.abort(); gateStop.current = true; if (!serverSearch) window.postMessage({ source: "finder-page", type: "FINDER_STOP" }, window.location.origin); }}>Stop</button>
-            </div>
-            <div className="progress-track" aria-label={`${progress.completed} of ${progress.total} products checked`}>
-              <span style={{ width: `${progress.total ? (progress.completed / progress.total) * 100 : 0}%` }} />
-            </div>
-            <p className="progress-footnote">{progress.completed} of {progress.total} products checked. Amazon searches remain at least 3 seconds apart, in a pinned Amazon tab in your Chrome (leave it open). A result is not saved until you download it.</p>
-          </div>
-        ) : null}
-
-        {hasRun ? (
-          <>
-            <div className="section-divider" />
-            <div className="results-heading-row amazon-results-heading">
-              <div>
-                <p className="section-kicker">03 / Match review</p>
-                <h2>Compare the images and listing details</h2>
-              </div>
-              <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
-                <button type="button" className="primary-button export-button" onClick={() => downloadSelected(results, uploadedFile?.name ?? "amazon-matches", profitSettings, regalCosts)} disabled={!selectedTotal}>
-                  <Download size={15} aria-hidden="true" /> Download selected ({selectedTotal})
+          {hasRun ? (
+            <>
+              <section className="side-section side-static">
+                <SheetSaver rows={() => sheetRowsFor(results, source, profitSettings, regalCosts, regalSheet)} savedKeys={savedKeys} onSaved={markSaved}
+                  filter={listingFilter} onFilter={setListingFilter} productsWithProfit={results.filter((r, i) => r.status !== "pending" && profitableFlags[i]).length} productCount={results.length} />
+              </section>
+              <details className="side-section">
+                <summary>Downloads</summary>
+                <button type="button" className="primary-button export-button side-wide" onClick={() => downloadSelected(results, uploadedFile?.name ?? "amazon-matches", profitSettings, regalCosts)} disabled={!selectedTotal}>
+                  <Download size={15} aria-hidden="true" /> Selected listings ({selectedTotal})
                 </button>
-                <button type="button" className="text-button" onClick={() => downloadSupplierPhotos(results, uploadedFile?.name ?? "supplier")} title="Your supplier rows with the photo links filled in where one was found">
+                <button type="button" className="secondary-button export-button side-wide" onClick={() => downloadResults(results, uploadedFile?.name ?? "amazon-matches")} disabled={!results.length}>
+                  <Download size={15} aria-hidden="true" /> All results (CSV)
+                </button>
+                <button type="button" className="text-button" onClick={() => downloadSupplierPhotos(results, uploadedFile?.name ?? "supplier")}>
                   Supplier file with photos ({results.filter((r) => r.supplierImageFrom).length} found)
                 </button>
-                <button type="button" className="secondary-button export-button" onClick={() => downloadResults(results, uploadedFile?.name ?? "amazon-matches")} disabled={!results.length}>
-                  <Download size={15} aria-hidden="true" /> Export CSV
-                </button>
-              </div>
-            </div>
-            <div className="amazon-summary-grid" aria-label="Match summary">
-              <div className="amazon-summary-card summary-high"><strong>{highCount}</strong><span>High · EAN evidence</span></div>
-              <div className="amazon-summary-card summary-review"><strong>{reviewCount}</strong><span>Medium / low · review</span></div>
-              <div className="amazon-summary-card summary-missing"><strong>{notFoundCount}</strong><span>Not found</span></div>
-              <span className="result-count">{results.length} source {results.length === 1 ? "row" : "rows"}</span>
-            </div>
+              </details>
+            </>
+          ) : null}
+
+          <details className="side-section">
+            <summary>Profit settings</summary>
             <ProfitSettingsBar s={profitSettings} onChange={updateProfitSettings} />
-            <SheetSaver rows={() => sheetRowsFor(results, source, profitSettings, regalCosts, regalSheet)} savedKeys={savedKeys} onSaved={markSaved}
-              filter={listingFilter} onFilter={setListingFilter} productsWithProfit={results.filter((r, i) => r.status !== "pending" && profitableFlags[i]).length} productCount={results.length} />
-            <div className="amazon-results-list" style={{ width: "100%", marginTop: "12px" }}>
+          </details>
+
+          <details className="side-section">
+            <summary>How the search works</summary>
+            <p className="side-muted">
+              For each product: brand + title + size, then brand + size, then brand + size + pack + title (and the brand as Amazon spells it). Brand and size must match and the listing must share at least one product word; a different pack size is the same product. Every results page is read. Selling price = lowest new offer. Amazon requests stay 3 seconds apart in a pinned Amazon tab in your Chrome; a CAPTCHA stops the run. Up to {MAX_PRODUCTS_PER_RUN} products per run.
+            </p>
+          </details>
+        </aside>
+
+        <section className="finder-main" aria-label="Search results">
+        {isRunning ? (
+            <div className="progress-card amazon-progress-card" role="status" aria-live="polite">
+              <div className="progress-topline">
+                <div className="progress-title-wrap">
+                  <span className="progress-spinner"><Clock3 size={15} /></span>
+                  <div>
+                    <strong>Searching Amazon UK</strong>
+                    <span>{!serverSearch ? (progress.activeProducts[0]?.title ? `Now: ${progress.activeProducts[0].title}` : extStatus) : (activeProgressLabel || "Preparing Amazon search queries")}</span>
+                  </div>
+                </div>
+                <button type="button" className="text-button" onClick={() => { controllerRef.current?.abort(); gateStop.current = true; if (!serverSearch) window.postMessage({ source: "finder-page", type: "FINDER_STOP" }, window.location.origin); }}>Stop</button>
+              </div>
+              <div className="progress-track" aria-label={`${progress.completed} of ${progress.total} products checked`}>
+                <span style={{ width: `${progress.total ? (progress.completed / progress.total) * 100 : 0}%` }} />
+              </div>
+              <p className="progress-footnote">{progress.completed} of {progress.total} products checked. Amazon searches remain at least 3 seconds apart, in a pinned Amazon tab in your Chrome (leave it open). A result is not saved until you download it.</p>
+            </div>
+          ) : null}
+          {hasRun ? (
+            <>
+              <div className="finder-main-head">
+                <h1>Results</h1>
+                <span>{results.length} {results.length === 1 ? "product" : "products"}{uploadedFile ? ` · ${uploadedFile.name}` : source ? ` · ${source.fileName}` : ""}</span>
+                <span>{results.filter((r) => r.status !== "pending").length} searched · {notFoundCount} without a match · {selectedTotal} ticked</span>
+              </div>
+              <div className="amazon-results-list">
               {visibleResults.map((result, resultIndex) => (
                 <ProductCard
                   key={`${result.key}-${resultIndex}-${listingFilter}`}
@@ -2340,26 +2314,19 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
                   onSetImage={(url) => setResults((cur) => cur.map((row) => (row.ean === result.ean && !row.regalImageUrl ? { ...row, regalImageUrl: url, supplierImageFrom: "link you pasted" } : row)))}
                 />
               ))}
-            </div>
-            <p className="results-disclaimer amazon-disclaimer">
-              Title match measures source-title word coverage; image match is an independent AI visual estimate, not a probability. Load each Amazon listing&apos;s full title, seller, and current page price for manual review before confirming. Amazon prices can change. High matches require an exact EAN in the Amazon result text.
-            </p>
-          </>
-        ) : (
-          <>
-            <div className="section-divider" />
-            <div className="results-empty">
+              </div>
+            </>
+          ) : (
+            <div className="finder-empty">
               <span className="empty-icon"><ExternalLink size={18} /></span>
-              <div><strong>Your Amazon comparison will appear here</strong><p>Upload a product list, confirm its columns, then start matching.</p></div>
+              <div>
+                <strong>Your Amazon comparison will appear here</strong>
+                <p>Upload a supplier file in the panel and press Start search, or search one product.</p>
+              </div>
             </div>
-          </>
-        )}
-      </section>
-
-      <footer className="page-footer">
-        <span>finderapp <span className="footer-separator">/</span> Regal lookup + Amazon listing review</span>
-        <span>Marketplace results can be unavailable or rate-limited. <a href="https://www.amazon.co.uk" target="_blank" rel="noreferrer">Open Amazon UK <ExternalLink size={11} /></a></span>
-      </footer>
+          )}
+        </section>
+      </div>
     </main>
   );
 }

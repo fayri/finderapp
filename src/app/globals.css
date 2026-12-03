@@ -2560,3 +2560,51 @@ label:focus-visible {
 
 .pc-seg-full { display: flex; }
 .pc-seg-full button { flex: 1; }
+
+/* ---------- Finder layout: collapsible left panel, results fill the page (owner, 3 Dec 2026 14:30) ---------- */
+.finder-app { min-height: 100vh; background: #f1f5f9; }
+.finder-topbar { position: sticky; top: 0; z-index: 30; background: #fff; border-bottom: 1px solid #e2e8f0; padding: 8px 16px; margin: 0; max-width: none; display: flex; align-items: center; gap: 14px; }
+.finder-toggle { display: inline-flex; align-items: center; gap: 6px; border: 1px solid #cbd5e1; background: #fff; border-radius: 8px; padding: 6px 10px; font-size: 13px; font-weight: 600; color: #0f172a; cursor: pointer; }
+.finder-toggle:hover { background: #f8fafc; }
+.finder-shell { display: grid; grid-template-columns: 330px minmax(0, 1fr); align-items: start; }
+.finder-app.side-closed .finder-shell { grid-template-columns: minmax(0, 1fr); }
+.finder-side { position: sticky; top: 53px; height: calc(100vh - 53px); overflow-y: auto; background: #fff; border-right: 1px solid #e2e8f0; padding: 10px 12px 40px; display: grid; gap: 8px; align-content: start; }
+.finder-side[hidden] { display: none; }
+.side-section { border: 1px solid #e2e8f0; border-radius: 10px; padding: 10px 12px; background: #fff; display: grid; gap: 8px; }
+.side-section > summary { cursor: pointer; font-size: 14px; font-weight: 800; color: #0f172a; list-style: none; display: flex; justify-content: space-between; }
+.side-section > summary::after { content: "+"; color: #64748b; font-weight: 600; }
+.side-section[open] > summary::after { content: "–"; }
+.side-section > summary::-webkit-details-marker { display: none; }
+.side-section[open] > summary { margin-bottom: 4px; }
+.side-static { gap: 6px; }
+.side-sub > summary { cursor: pointer; font-size: 12px; font-weight: 700; color: #334155; }
+.side-sub .amazon-column-grid { grid-template-columns: 1fr; gap: 6px; margin-top: 6px; }
+.side-status { margin: 0; font-size: 12px; font-weight: 600; padding: 5px 8px; border-radius: 6px; }
+.side-status.ok { background: #dcfce7; color: #166534; }
+.side-status.warn { background: #fef3c7; color: #92400e; }
+.side-check { display: flex; gap: 6px; align-items: flex-start; font-size: 12px; color: #334155; line-height: 1.35; }
+.side-muted { margin: 0; font-size: 12px; color: #64748b; line-height: 1.45; }
+.side-wide { width: 100%; justify-content: center; }
+.side-link { display: inline-flex; gap: 5px; align-items: center; font-size: 12px; color: #2563eb; cursor: pointer; }
+.finder-side .upload-dropzone { padding: 14px; gap: 10px; min-height: 0; }
+.finder-side .upload-format-note { display: none; }
+.finder-side .source-card { padding: 8px 10px; }
+.finder-side .upload-section, .finder-side section.upload-section { margin: 0; padding: 0; border: 0; }
+.finder-side #single-item-title, .finder-side .upload-section .section-kicker { display: none; }
+.finder-side form { flex-direction: column; align-items: stretch !important; }
+.finder-side form label, .finder-side form input { width: 100% !important; box-sizing: border-box; }
+.finder-side details > div[style] { margin: 0 !important; padding: 0 !important; border: 0 !important; }
+.side-sheet { display: grid; gap: 8px; }
+.side-sheet .pc-seg-full { width: 100%; }
+.finder-main { padding: 14px 18px 40px; min-width: 0; }
+.finder-main-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 16px; margin: 2px 0 12px; }
+.finder-main-head h1 { margin: 0; font-size: 22px; font-weight: 800; color: #0f172a; }
+.finder-main-head span { font-size: 13px; color: #475569; }
+.finder-main .amazon-progress-card { margin: 0 0 14px; }
+.finder-empty { display: flex; gap: 12px; align-items: center; background: #fff; border: 1px dashed #cbd5e1; border-radius: 14px; padding: 28px; margin-top: 10px; }
+.finder-empty p { margin: 4px 0 0; color: #64748b; font-size: 14px; }
+@media (max-width: 900px) {
+  .finder-shell { grid-template-columns: minmax(0, 1fr); }
+  .finder-side { position: static; height: auto; border-right: 0; border-bottom: 1px solid #e2e8f0; }
+  .finder-main { padding: 12px; }
+}
