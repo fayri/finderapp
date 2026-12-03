@@ -21,7 +21,7 @@ import {
 import Papa from "papaparse";
 import { calculateProfit, DEFAULT_PROFIT_SETTINGS, parcelCosts, parcelWeight, parseCost, parsePounds, presetFor, PRESETS, type FeePreset, type ParcelWeight, type ProfitSettings } from "@/lib/profit";
 
-import { AmazonSingleItemTest } from "@/components/amazon-single-item-test";
+import { AmazonSingleItemTest, type SingleItem } from "@/components/amazon-single-item-test";
 import type {
   AmazonMatchResponse,
   AmazonMatchRow,
@@ -1522,6 +1522,7 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
   const detailWaiters = useRef(new Map<string, (details: Record<string, ListingDetails>) => void>());
   const [source, setSource] = useState<ParsedSource | null>(null);
   const [mapping, setMapping] = useState<ColumnMapping | null>(null);
+  const sourceState = source, mappingState = mapping;
   const [isDragging, setIsDragging] = useState(false);
   const [isParsing, setIsParsing] = useState(false);
   const [isRunning, setIsRunning] = useState(false);
@@ -1665,8 +1666,20 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
   // bring the server search back.
   const serverSearch = process.env.NEXT_PUBLIC_SERVER_SEARCH === "1";
 
-  async function startMatching() {
+  // One typed product: made into a one-row file, so it gets the same search, table, profit and sheet saving.
+  function runSingleItem(item: SingleItem) {
+    const headers = ["Image URL", "Title", "EAN", "Pack", "Size", "Brand", "Sterling Price"];
+    const one: ParsedSource = { fileName: "single product", fileKind: "csv", headers, rows: [[item.imageUrl, item.title, item.ean, item.pack, item.size, item.brand, item.cost]], eanColumnIndex: 2, headerRowNumber: 1 };
+    const map = initialMapping(one);
+    setUploadedFile(null);
+    setSource(one);
+    setMapping(map);
+    void startMatching(one, map);
+  }
+
+  async function startMatching(srcArg?: ParsedSource, mapArg?: ColumnMapping) {
     if (!serverSearch) {
+      const source = srcArg ?? sourceState, mapping = mapArg ?? mappingState;
       if (!source || !mapping || isRunning) return;
       if (!extVersion) {
         setErrorMessage("Install the Product Finder Chrome extension to search (it runs in your own Chrome with your UK address and £ prices), then reload this page.");
@@ -2090,7 +2103,7 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
           </div>
         </div>
 
-        <AmazonSingleItemTest />
+        <AmazonSingleItemTest onRun={runSingleItem} disabled={isRunning} extensionReady={!!extVersion || serverSearch} />
 
         <section className="upload-section" aria-labelledby="amazon-upload-title">
           <div className="upload-heading-row">
@@ -2188,7 +2201,7 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
               Search for each product: (1) brand + title + size, (2) brand + size, (3) brand + size + pack + title. Brand and size are required, title and pack are optional. Every Amazon results page is read, including Amazon&apos;s &ldquo;more results&rdquo;; the next search runs until a listing also has most of the title words. Listings closest to the title come first. Only listings with the same brand AND size are shown; a different pack size (6 x 250ml, pack of 12) is the same product. Compare the supplier photo with each Amazon photo, tick the listings that are the same product (any number) and download them. When the file has no brand, it is read from the title. Amazon requests stay at least 3 seconds apart; a CAPTCHA stops the batch. Up to {MAX_PRODUCTS_PER_RUN} unique products per run.
             </span>
           </div>
-          <button type="button" className="primary-button start-button" onClick={startMatching} disabled={!source || isParsing || isRunning || queueSize === 0}>
+          <button type="button" className="primary-button start-button" onClick={() => startMatching()} disabled={!source || isParsing || isRunning || queueSize === 0}>
             {isRunning ? "Searching…" : "Start matching"}
             {!isRunning ? <ArrowRight size={17} /> : null}
           </button>
