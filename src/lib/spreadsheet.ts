@@ -149,8 +149,14 @@ function statusLabel(status: ProductResult["status"]): string {
 // Rows whose EAN Regal does not have are left out of the downloads (owner, 3 Dec 2026): those products are not on the
 // supplier's site, so they are not searched on Amazon either. Rows that failed for another reason (page not loading,
 // time-out) stay in, marked, so they can be checked again.
+// Only rows already checked: a run can be downloaded part-way (owner, 3 Dec 2026: from a 5,000-row list, download the
+// 100 searched so far, while it runs or after Stop). Rows not checked yet ("pending") are left out.
 function exportable(results: ProductResult[]): ProductResult[] {
-  return results.filter((result) => result.status !== "not-found");
+  return results.filter((result) => result.status !== "not-found" && result.status !== "pending");
+}
+
+export function exportableCount(results: ProductResult[]): number {
+  return exportable(results).length;
 }
 
 function exportRows(results: ProductResult[]): string[][] {

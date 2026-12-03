@@ -1,6 +1,7 @@
 "use client";
 
 import { LOOKUP_BATCH_SIZE } from "@/lib/types";
+import { exportableCount } from "@/lib/spreadsheet";
 import {
   AlertCircle,
   ArrowUpRight,
@@ -58,6 +59,9 @@ export function ResultsPanel({
   const needsReview = results.filter((item) => ["invalid", "error", "pending"].includes(item.status)).length;
   const visibleResults = results.slice(0, 60);
 
+  const checkedCount = results.filter((r) => r.status !== "pending").length;
+  const exportCount = exportableCount(results);
+  const partial = checkedCount < results.length;
   return (
     <section className="results-section" aria-labelledby="results-heading" aria-live="polite">
       <div className="results-heading-row">
@@ -65,9 +69,10 @@ export function ResultsPanel({
           <p className="section-kicker">02 / Product matches</p>
           <h2 id="results-heading">Your results</h2>
         </div>
-        {hasRun && results.length > 0 && !isRunning ? (
+        {hasRun && exportCount > 0 ? (
           <div className={`export-actions${retryableErrorCount > 0 ? " export-actions-with-retry" : ""}`}>
-            {retryableErrorCount > 0 ? (
+            {partial ? <span className="export-partial">{checkedCount.toLocaleString()} of {results.length.toLocaleString()} checked so far</span> : null}
+            {retryableErrorCount > 0 && !isRunning ? (
               <button
                 type="button"
                 className="secondary-button"
@@ -80,10 +85,10 @@ export function ResultsPanel({
               </button>
             ) : null}
             <button type="button" className="secondary-button" onClick={onDownloadCsv}>
-              <Download size={16} /> CSV
+              <Download size={16} /> CSV ({exportCount.toLocaleString()})
             </button>
             <button type="button" className="primary-button export-button" onClick={onDownloadXlsx}>
-              <Download size={16} /> Excel workbook
+              <Download size={16} /> Excel workbook ({exportCount.toLocaleString()})
             </button>
           </div>
         ) : null}

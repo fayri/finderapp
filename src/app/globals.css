@@ -2555,3 +2555,5 @@ label:focus-visible {
 .pc-lb-pane.is-zoomed .pc-lb-img { cursor: zoom-out; display: block; }
 .pc-lb-pane.is-zoomed .pc-lb-img img { max-width: none; max-height: none; width: 200%; }
 @media (max-width: 760px) { .pc-lb-grid { grid-template-columns: 1fr; } .pc-lb-img { height: 40vh; } }
+
+.export-partial { font-size: 13px; color: #475569; align-self: center; }
