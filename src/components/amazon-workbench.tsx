@@ -1600,7 +1600,8 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
         if (done) { detailWaiters.current.delete(String(m.requestId)); done((m.details as Record<string, ListingDetails>) || {}); }
       }
       if (m.type === "FINDER_ERROR") {
-        setErrorMessage(`The Chrome extension could not search: ${String(m.error || "error")}. Check that amazon.co.uk opens in Chrome, then press Start again.`);
+        const why = String(m.error || "error");
+        setErrorMessage(/press Start again/.test(why) ? `The Chrome extension could not search: ${why}` : `The Chrome extension could not search: ${why}. Check that amazon.co.uk opens in Chrome, then press Start again.`);
         setIsRunning(false);
         setResults((current) => current.map((row) => (row.status === "pending" ? { ...row, status: "error", message: "Not searched: the search stopped." } : row)));
       }

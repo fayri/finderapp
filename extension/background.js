@@ -8,22 +8,41 @@ let run = null; // {pageTab, amazonTab, sent, total, startedAt, state}
 async function save() { await chrome.storage.session.set({ run }); }
 async function load() { if (!run) run = (await chrome.storage.session.get("run")).run || null; return run; }
 
-function waitComplete(tabId) {
+// Resolves true when the tab has finished loading, false after `ms` (never waits forever: a service worker that waits
+// too long is shut down by Chrome and the page gets "message channel closed" - the 3 Dec 2026 bug).
+function waitComplete(tabId, ms = 20000) {
   return new Promise((resolve) => {
-    const check = (id, info) => { if (id === tabId && info.status === "complete") { chrome.tabs.onUpdated.removeListener(check); resolve(); } };
+    let done = false;
+    const finish = (ok) => { if (done) return; done = true; chrome.tabs.onUpdated.removeListener(check); clearTimeout(timer); resolve(ok); };
+    const check = (id, info) => { if (id === tabId && info.status === "complete") finish(true); };
+    const timer = setTimeout(() => finish(false), ms);
     chrome.tabs.onUpdated.addListener(check);
-    chrome.tabs.get(tabId).then((t) => { if (t.status === "complete") { chrome.tabs.onUpdated.removeListener(check); resolve(); } }).catch(() => {});
+    chrome.tabs.get(tabId).then((t) => { if (t.status === "complete" && !t.discarded) finish(true); }).catch(() => finish(false));
   });
 }
 
 async function amazonTab() {
+  const START = "https://www.amazon.co.uk/s?k=finder";
   const tabs = await chrome.tabs.query({ url: "https://www.amazon.co.uk/*" });
   // Reuse the extension's own pinned search tab (or one opened at its start URL), never the user's shopping tabs.
   let tab = tabs.find((t) => t.pinned || /[?&]k=finder(&|$)/.test(t.url || "")) || null;
-  if (!tab) tab = await chrome.tabs.create({ url: "https://www.amazon.co.uk/s?k=finder", active: false, pinned: true });
+  if (!tab) tab = await chrome.tabs.create({ url: START, active: false, pinned: true });
   await chrome.tabs.update(tab.id, { autoDiscardable: false });
-  await waitComplete(tab.id);
-  return tab.id;
+  // A tab Chrome put to sleep (Memory Saver, after a restart) never finishes loading by itself: wake it up.
+  if (tab.discarded || tab.status === "unloaded") await chrome.tabs.reload(tab.id).catch(() => {});
+  if (await waitComplete(tab.id, 20000)) return tab.id;
+  await chrome.tabs.update(tab.id, { url: START }).catch(() => {});
+  if (await waitComplete(tab.id, 25000)) return tab.id;
+  throw new Error("amazon.co.uk did not load in the pinned Amazon tab within 45 seconds. Check that Amazon opens in Chrome (internet, no sign-in or check page), then press Start again");
+}
+
+// A run saved as "running" whose Amazon tab no longer has a live search (tab closed, Chrome restarted) is over.
+async function runIsLive() {
+  if (!run || run.state !== "running") return false;
+  try {
+    const [res] = await chrome.scripting.executeScript({ target: { tabId: run.amazonTab }, world: "MAIN", func: () => (window.__finder && window.__finder.state) || "" });
+    return !!res && res.result === "running";
+  } catch { return false; }
 }
 
 const send = (tabId, msg) => chrome.tabs.sendMessage(tabId, msg).catch(() => {});
@@ -61,7 +80,7 @@ async function poll() {
 
 async function start(msg, sender) {
   await load();
-  if (run && run.state === "running") return { type: "FINDER_PROGRESS", state: "running", done: run.sent, total: run.total, error: "A search is already running in this Chrome." };
+  if (await runIsLive()) return { type: "FINDER_PROGRESS", state: "running", done: run.sent, total: run.total, error: "A search is already running in this Chrome." };
   const products = Array.isArray(msg.products) ? msg.products.slice(0, 2000) : [];
   if (!products.length) return { type: "FINDER_ERROR", error: "No products to search." };
   const amazon = await amazonTab();
