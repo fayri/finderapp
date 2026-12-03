@@ -625,7 +625,11 @@ function sheetRowsFor(results: AmazonMatchRow[], source: ParsedSource | null, s:
   });
 }
 
-function SheetSaver({ rows }: { rows: () => SheetRow[] }) {
+// Fixed panel (owner, 3 Dec 2026): always visible at the left (bottom bar on narrower screens). Tick listings, press the
+// button: they are added to Sheet3. A listing saved once (same EAN + ASIN) is never sent again from this browser.
+const sheetKey = (row: SheetRow) => `${String(row["EAN"] ?? "").replace(/\D/g, "").replace(/^0+/, "")}|${String(row["Ref. ASIN"] ?? "")}`;
+
+function SheetSaver({ rows, savedKeys, onSaved }: { rows: () => SheetRow[]; savedKeys: Set<string>; onSaved: (keys: string[]) => void }) {
   const envUrl = process.env.NEXT_PUBLIC_SHEET_URL || "";
   const [cfg, setCfg] = useState<{ url: string; pin: string }>(() => {
     try { return { url: envUrl, pin: "", ...JSON.parse(window.localStorage.getItem("finder.sheet") || "{}") }; } catch { return { url: envUrl, pin: "" }; }
@@ -633,54 +637,63 @@ function SheetSaver({ rows }: { rows: () => SheetRow[] }) {
   const [state, setState] = useState<{ step: "idle" | "checking" | "confirm" | "saving" | "done" | "error"; text: string; rows?: SheetRow[]; dups?: number[][] }>({ step: "idle", text: "" });
   const save = (next: { url: string; pin: string }) => { setCfg(next); try { window.localStorage.setItem("finder.sheet", JSON.stringify(next)); } catch { /* per browser only */ } };
   const ready = /^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(cfg.url.trim()) && cfg.pin.trim().length > 0;
+  const [showSetup, setShowSetup] = useState(!ready);
+  const all = rows();
+  const pending = all.filter((r) => !savedKeys.has(sheetKey(r)));
+  const alreadySaved = all.length - pending.length;
   async function call(action: "check" | "append", list: SheetRow[]) {
     const r = await fetch(cfg.url.trim(), { method: "POST", headers: { "content-type": "text/plain;charset=utf-8" }, body: JSON.stringify({ pin: cfg.pin.trim(), action, rows: list }) });
     const d = await r.json();
     if (!d.ok) throw new Error(d.error || "The sheet did not accept the rows.");
     return d as { duplicates?: number[][]; added?: number; firstRow?: number; lastRow?: number; highlighted?: number[]; sheet?: string };
   }
-  async function start() {
-    const list = rows();
-    if (!list.length) { setState({ step: "error", text: "Tick at least one Amazon listing first." }); return; }
-    setState({ step: "checking", text: `Checking the sheet for ${list.length} row(s)…` });
+  async function append(list: SheetRow[]) {
+    setState({ step: "saving", text: `Adding ${list.length} row(s)…` });
     try {
-      const d = await call("check", list);
-      setState({ step: "confirm", text: "", rows: list, dups: d.duplicates ?? [] });
+      const d = await call("append", list);
+      onSaved(list.map(sheetKey));
+      setState({ step: "done", text: `Added ${d.added} row(s) to ${d.sheet ?? "Sheet3"} (rows ${d.firstRow}–${d.lastRow}).${d.highlighted?.length ? ` ${d.highlighted.length} were already on the sheet: highlighted yellow.` : ""}` });
     } catch (e) { setState({ step: "error", text: e instanceof Error ? e.message : String(e) }); }
   }
-  async function append() {
-    if (!state.rows) return;
-    setState({ ...state, step: "saving", text: "Adding rows…" });
+  async function start() {
+    if (!pending.length) { setState({ step: "error", text: all.length ? "The ticked listings are already saved." : "Tick at least one Amazon listing first." }); return; }
+    setState({ step: "checking", text: `Checking the sheet for ${pending.length} row(s)…` });
     try {
-      const d = await call("append", state.rows);
-      setState({ step: "done", text: `Added ${d.added} row(s) to ${d.sheet ?? "Sheet3"} (rows ${d.firstRow}–${d.lastRow}).${d.highlighted?.length ? ` ${d.highlighted.length} already on the sheet: highlighted yellow.` : ""}` });
+      const d = await call("check", pending);
+      const dups = d.duplicates ?? [];
+      if (dups.some((x) => x.length)) setState({ step: "confirm", text: "", rows: pending, dups });
+      else await append(pending);
     } catch (e) { setState({ step: "error", text: e instanceof Error ? e.message : String(e) }); }
   }
   const dupList = (state.dups ?? []).map((d, i) => (d.length ? `${state.rows?.[i]["Description"]} (${state.rows?.[i]["Ref. ASIN"]}): row ${d.join(", ")}` : "")).filter(Boolean);
-  const input: React.CSSProperties = { padding: "5px 7px", border: "1px solid #cbd5e1", borderRadius: "6px", fontSize: "13px" };
+  const input: React.CSSProperties = { padding: "5px 7px", border: "1px solid #cbd5e1", borderRadius: "6px", fontSize: "12px", width: "100%", boxSizing: "border-box" };
+  const busy = state.step === "checking" || state.step === "saving";
   return (
-    <div style={{ margin: "8px 0 16px", border: "1px solid #e2e8f0", borderRadius: "10px", padding: "10px 14px", background: "#fff", fontSize: "13px" }}>
-      <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "center" }}>
-        <strong>Google Sheet (Sheet3)</strong>
-        <input aria-label="Sheet web app link" placeholder="Apps Script web app link (…/exec)" value={cfg.url} onChange={(e) => save({ ...cfg, url: e.target.value })} style={{ ...input, width: "320px" }} />
-        <input aria-label="Sheet PIN" placeholder="PIN" type="password" value={cfg.pin} onChange={(e) => save({ ...cfg, pin: e.target.value })} style={{ ...input, width: "80px" }} />
-        <button type="button" className="primary-button" disabled={!ready || state.step === "checking" || state.step === "saving"} onClick={start}>Save selected to Google Sheet</button>
-        {!ready ? <span style={{ color: "#64748b" }}>Paste the sheet&apos;s web app link and PIN once (kept in this browser).</span> : null}
-      </div>
+    <aside className="sheet-dock" aria-label="Save to Google Sheet">
+      <strong style={{ fontSize: "13px" }}>Google Sheet (Sheet3)</strong>
+      <span style={{ fontSize: "12px", color: "#475569" }}>
+        {pending.length} ticked to add{alreadySaved ? ` · ${alreadySaved} already saved` : ""}
+      </span>
+      <button type="button" className="primary-button" disabled={!ready || busy || !pending.length} onClick={start} style={{ width: "100%", justifyContent: "center" }}>
+        {busy ? "Saving…" : `Add ${pending.length || ""} to Google Sheet`}
+      </button>
       {state.step === "confirm" ? (
-        <div role="alertdialog" style={{ marginTop: "8px", padding: "8px 10px", background: dupList.length ? "#fffbeb" : "#f0fdf4", border: `1px solid ${dupList.length ? "#f59e0b" : "#86efac"}`, borderRadius: "8px" }}>
-          <p style={{ margin: "0 0 6px" }}>{state.rows?.length} row(s) will be added at the bottom of Sheet3.</p>
-          {dupList.length ? (
-            <>
-              <p style={{ margin: "0 0 4px", color: "#b45309", fontWeight: 600 }}>Warning: {dupList.length} already on the sheet (same EAN and ASIN). They will be added and highlighted yellow with the old row(s):</p>
-              <ul style={{ margin: "0 0 6px 18px" }}>{dupList.slice(0, 12).map((t) => <li key={t}>{t}</li>)}{dupList.length > 12 ? <li>…and {dupList.length - 12} more</li> : null}</ul>
-            </>
-          ) : null}
-          <button type="button" className="primary-button" onClick={append}>Add {state.rows?.length} row(s)</button>{" "}
+        <div role="alertdialog" style={{ padding: "8px", background: "#fffbeb", border: "1px solid #f59e0b", borderRadius: "8px", fontSize: "12px" }}>
+          <p style={{ margin: "0 0 4px", color: "#b45309", fontWeight: 600 }}>{dupList.length} already on the sheet (same EAN and ASIN). Add anyway? They will be highlighted yellow with the old row(s):</p>
+          <ul style={{ margin: "0 0 6px 16px", padding: 0, maxHeight: "120px", overflowY: "auto" }}>{dupList.map((t) => <li key={t}>{t}</li>)}</ul>
+          <button type="button" className="primary-button" onClick={() => state.rows && append(state.rows)}>Add {state.rows?.length}</button>{" "}
           <button type="button" className="text-button" onClick={() => setState({ step: "idle", text: "" })}>Cancel</button>
         </div>
-      ) : state.text ? <p role="status" style={{ margin: "6px 0 0", color: state.step === "error" ? "#b42318" : state.step === "done" ? "#0f7a3d" : "#475569" }}>{state.text}</p> : null}
-    </div>
+      ) : state.text ? <p role="status" style={{ margin: 0, fontSize: "12px", color: state.step === "error" ? "#b42318" : state.step === "done" ? "#0f7a3d" : "#475569" }}>{state.text}</p> : null}
+      <button type="button" className="text-button" style={{ fontSize: "12px", padding: 0 }} onClick={() => setShowSetup((v) => !v)}>{showSetup ? "Hide sheet link" : ready ? "Sheet link and PIN" : "Set sheet link and PIN"}</button>
+      {showSetup ? (
+        <>
+          <input aria-label="Sheet web app link" placeholder="Apps Script web app link (…/exec)" value={cfg.url} onChange={(e) => save({ ...cfg, url: e.target.value })} style={input} />
+          <input aria-label="Sheet PIN" placeholder="PIN" type="password" value={cfg.pin} onChange={(e) => save({ ...cfg, pin: e.target.value })} style={input} />
+          {!ready ? <span style={{ fontSize: "11px", color: "#64748b" }}>Paste once; kept in this browser.</span> : null}
+        </>
+      ) : null}
+    </aside>
   );
 }
 
@@ -779,8 +792,9 @@ const SCROLL_HEIGHT = 640;
 type ListingDetails = { price?: string; category?: string; image?: string; error?: string };
 
 function MatchResultsTable({
-  result, profit, sup, onToggle, onToggleAll, onOverride, onFetchDetails, extensionReady,
+  result, profit, sup, onToggle, onToggleAll, onOverride, onFetchDetails, extensionReady, savedKeys,
 }: {
+  savedKeys?: Set<string>;
   result: AmazonMatchRow;
   profit: ProfitSettings;
   sup: SupplierCost;
@@ -885,6 +899,9 @@ function MatchResultsTable({
                     <tr style={{ backgroundColor: isSelected ? "#eff6ff" : "#fff", cursor: "pointer" }} onClick={() => setOpen(open === key ? null : key)}>
                       <td style={cell} onClick={(event) => event.stopPropagation()}>
                         <input type="checkbox" aria-label={`Select ${title}`} checked={isSelected} onChange={() => onToggle(key)} />
+                        {savedKeys?.has(`${String(result.ean || "").replace(/\D/g, "").replace(/^0+/, "")}|${candidate.asin}`) ? (
+                          <div title="Already added to the Google Sheet from this browser" style={{ fontSize: "10px", color: "#0f7a3d", fontWeight: 600, marginTop: "2px" }}>Saved</div>
+                        ) : null}
                       </td>
                       <td style={cell}>
                         <ImageFrame src={candidate.imageUrl} alt={`Amazon photo: ${title}`} label="click to enlarge" width={64} height={64} />
@@ -1514,6 +1531,16 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
   const [results, setResults] = useState<AmazonMatchRow[]>([]);
   const imageTried = useRef(new Set<string>());
   const [regalSheet, setRegalSheet] = useState<RegalSheet | null>(null);
+  const [savedKeys, setSavedKeys] = useState<Set<string>>(() => {
+    try { return new Set(JSON.parse(window.localStorage.getItem("finder.saved") || "[]") as string[]); } catch { return new Set(); }
+  });
+  function markSaved(keys: string[]) {
+    setSavedKeys((cur) => {
+      const next = new Set([...cur, ...keys]);
+      try { window.localStorage.setItem("finder.saved", JSON.stringify([...next].slice(-20000))); } catch { /* per browser only */ }
+      return next;
+    });
+  }
   const gateStop = useRef(false);
   const [supplierGate, setSupplierGate] = useState(true);
   const [progress, setProgress] = useState<AmazonProgress>(initialProgress);
@@ -1565,9 +1592,10 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
         const done = Number(m.done || 0), total = Number(m.total || 0);
         setProgress({ completed: done, total, activeProducts: m.current ? [{ key: "ext", title: String(m.current), stage: "search" }] : [] });
         const where = m.deliver ? ` · deliver to ${String(m.deliver)}` : "";
-        if (state === "running" || state === "stopping") { setIsRunning(true); setExtStatus(`Searching in your Chrome${where}`); }
+        if (state === "running") { setIsRunning(true); setExtStatus(`Searching in your Chrome${where}`); }
+        else if (state === "stopping") { setIsRunning(true); setExtStatus("Stopping: finishing the Amazon page that is loading…"); }
         else if (state === "done") { setIsRunning(false); setExtStatus(`Finished: ${done} products searched${where}.`); }
-        else if (state === "stopped") { setIsRunning(false); setExtStatus(`Stopped after ${done} products.`); }
+        else if (state === "stopped") { setIsRunning(false); setExtStatus(`Stopped: ${done} product(s) searched; the rest were not searched. Press Start search to run again.`); }
         if (state !== "running" && state !== "stopping") setResults((current) => current.map((row) => (row.status === "pending" ? { ...row, status: state === "blocked" ? "blocked" : "error", message: "Not searched: the search stopped." } : row)));
         if (state === "blocked") { setIsRunning(false); setExtStatus(""); setErrorMessage(`Amazon showed a check page, so the search stopped after ${done} products. ${String(m.error || "")} Open amazon.co.uk in Chrome, then press Start again.`); }
         else if (state === "error") { setIsRunning(false); setErrorMessage(`The search stopped: ${String(m.error || "unknown error")}`); }
@@ -2179,6 +2207,7 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
               : "Product Finder Chrome extension not found: install it in Chrome (Extensions → Developer mode → Load unpacked) and reload this page."}
           </p>
         ) : null}
+        {!serverSearch && !isRunning && extStatus ? <p className="run-estimate" role="status" style={{ color: "#0f172a", fontWeight: 600 }}>{extStatus}</p> : null}
         {!serverSearch ? (
           <label className="run-estimate" style={{ display: "flex", gap: "6px", alignItems: "center" }}>
             <input type="checkbox" checked={supplierGate} onChange={(e) => setSupplierGate(e.target.checked)} disabled={isRunning} />
@@ -2235,7 +2264,7 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
               <span className="result-count">{results.length} source {results.length === 1 ? "row" : "rows"}</span>
             </div>
             <ProfitSettingsBar s={profitSettings} onChange={updateProfitSettings} />
-            <SheetSaver rows={() => sheetRowsFor(results, source, profitSettings, regalCosts, regalSheet)} />
+            <SheetSaver rows={() => sheetRowsFor(results, source, profitSettings, regalCosts, regalSheet)} savedKeys={savedKeys} onSaved={markSaved} />
             <div className="amazon-results-list" style={{ width: "100%", marginTop: "20px" }}>
               {results.map((result, resultIndex) => (
                 <div key={`${result.key}-${resultIndex}`} className="amazon-result-group" style={{ marginBottom: "24px", border: "1px solid #e2e8f0", borderRadius: "12px", overflow: "hidden", backgroundColor: "#fff" }}>
@@ -2249,6 +2278,7 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
                     onToggle={(key) => toggleSelected(result.rowNumber, key)}
                     onToggleAll={(keys, select) => setSelected(result.rowNumber, keys, select)}
                     onOverride={(key, patch) => setListingOverride(result.rowNumber, key, patch)}
+                    savedKeys={savedKeys}
                   />
                 </div>
               ))}

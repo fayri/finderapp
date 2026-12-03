@@ -45,8 +45,12 @@ function finderRun(PRODUCTS, BRANDS, OPTS) {
   let last = 0;
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   class Blocked extends Error {}
+  // Stop takes effect before the next Amazon request, not only between products (owner, 3 Dec 2026: Stop "was still
+  // working" because one product can take several minutes of result pages).
+  class Stopped extends Error {}
 
   async function get(path) {
+    if (F.stop) throw new Stopped("stopped");
     const wait = GAP_MS - (Date.now() - last);
     if (wait > 0) await sleep(wait);
     last = Date.now();
@@ -137,9 +141,10 @@ function finderRun(PRODUCTS, BRANDS, OPTS) {
   }
   // Brand + size alone is not enough (owner, 3 Dec 2026: SUPERBRIGHT SPONGE SCOURERS 6pk matched a "Super-Bright"
   // 6-pack LED torch, INSETTE WINDOW & GLASS CLEANER 500ml matched an Insette shower mousse, both at 0% title words).
-  // A listing must also have at least half of the supplier's product words, and for "PRODUCT - VARIANT" titles at
-  // least one variant word (ZOFLORA ... - LEMON ZING must not match the Country Garden scent).
-  const MIN_TITLE_HIT = 0.5;
+  // A listing must also contain at least ONE of the supplier's product keywords (owner, 3 Dec 10:58: similar listings
+  // are wanted, the person checks them by eye; requiring half the words + a variant word (09:06 build) was too strict).
+  // Listings with more keywords are listed first.
+  const MIN_TITLE_HIT = 0.0001;
   // Amazon often writes the brand differently ("Super Bright" for SUPERBRIGHT). The spelling seen on Amazon is
   // learned from the results and searched as well, because Amazon's search does not treat the two as the same.
   function brandSpellings(brand, title) {
@@ -264,7 +269,6 @@ function finderRun(PRODUCTS, BRANDS, OPTS) {
         }
         c.titleHit = titleHit(words, c.title);
         if (c.titleHit < MIN_TITLE_HIT) continue;
-        if (variant && titleHit(variant, c.title) === 0) continue;
         if (!sizeMatches(sz, c.title) && !countSizeLoose(sz, c.title, c.titleHit)) continue;
         kept++;
         if (c.titleHit >= CLOSE) close++;
@@ -323,7 +327,7 @@ function finderRun(PRODUCTS, BRANDS, OPTS) {
       }
       if (F.state !== "stopped") F.state = "done";
     } catch (e) {
-      F.state = e instanceof Blocked ? "blocked" : "error";
+      F.state = e instanceof Stopped ? "stopped" : e instanceof Blocked ? "blocked" : "error";
       F.error = String(e && e.message || e);
     }
     F.finished = Date.now();

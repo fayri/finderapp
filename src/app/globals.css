@@ -2432,3 +2432,26 @@ label:focus-visible {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+
+/* Google Sheet panel on the Amazon finder: fixed, never scrolls away (owner, 3 Dec 2026). */
+.sheet-dock {
+  position: fixed;
+  z-index: 40;
+  display: grid;
+  gap: 8px;
+  background: #fff;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  padding: 12px;
+  box-shadow: 0 10px 30px rgba(15, 23, 42, 0.12);
+  left: 16px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 220px;
+}
+@media (max-width: 1659px) {
+  /* Narrower screens: the page uses the width, so the panel sits at the bottom right instead. */
+  .sheet-dock { left: auto; right: 16px; top: auto; bottom: 16px; transform: none; width: 240px; }
+  body:has(.sheet-dock) { padding-bottom: 240px; }
+}
