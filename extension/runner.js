@@ -5,6 +5,14 @@ function finderRun(PRODUCTS, BRANDS, OPTS) {
   // (Kept inside each injected function: chrome.scripting sends only the function itself to the page.)
   // Reads a product page (Document): £ price, category breadcrumb and the large photo. Used by finderRun and by the
   // on-demand "Get price & category" button (finderDetails).
+  // Lowest new offer in Amazon's "other buying options" panel (aodAjaxMain).
+  function finderLowestOffer(doc) {
+    const prices = [...doc.querySelectorAll("#aod-pinned-offer, #aod-offer")].map((o) => {
+      const m = (o.textContent || "").replace(/\s+/g, " ").match(/£\s?([\d,]+\.\d{2})/);
+      return m ? parseFloat(m[1].replace(/,/g, "")) : 0;
+    }).filter((x) => x > 0).sort((a, b) => a - b);
+    return prices.length ? `£${prices[0].toFixed(2)}` : "";
+  }
   function finderReadDetails(doc) {
     const pounds = (t) => (t && t.includes("£") ? t.trim() : "");
     let price = "";
@@ -234,7 +242,14 @@ function finderRun(PRODUCTS, BRANDS, OPTS) {
   // Product page: £ price, category (breadcrumb, for the referral fee) and the large photo.
   async function productDetails(asin) {
     const doc = await get(`/dp/${asin}`);
-    return finderReadDetails(doc);
+    const d = finderReadDetails(doc);
+    if (!d.price) {
+      // No price on the product page: Amazon's "other buying options" list (lowest new offer).
+      const aod = await get(`/gp/product/ajax/aodAjaxMain/ref=aod_page_1?asin=${asin}&pc=dp&isonlyrenderofferlist=false&pageno=1`);
+      d.price = finderLowestOffer(aod);
+      if (d.price) d.priceFrom = "other buying options";
+    }
+    return d;
   }
 
   async function searchProduct(p) {
@@ -283,7 +298,7 @@ function finderRun(PRODUCTS, BRANDS, OPTS) {
     for (const [i, c] of list.entries()) {
       if (i > 0 && c.price) continue;
       const d = await productDetails(c.asin);
-      if (!c.price) { c.price = d.price; c.priceSource = d.price ? "product page" : "no £ price on the product page"; }
+      if (!c.price) { c.price = d.price; c.priceSource = d.price ? (d.priceFrom || "product page") : "no £ price on the product page or other buying options"; }
       if (d.category) { c.category = d.category; c.categorySource = d.category === d.breadcrumb ? "product page breadcrumb" : "Best Sellers Rank"; c.breadcrumb = d.breadcrumb; }
       if (d.image) c.imageLarge = d.image;
     }
@@ -341,6 +356,14 @@ async function finderDetails(asins) {
   // (Kept inside each injected function: chrome.scripting sends only the function itself to the page.)
   // Reads a product page (Document): £ price, category breadcrumb and the large photo. Used by finderRun and by the
   // on-demand "Get price & category" button (finderDetails).
+  // Lowest new offer in Amazon's "other buying options" panel (aodAjaxMain).
+  function finderLowestOffer(doc) {
+    const prices = [...doc.querySelectorAll("#aod-pinned-offer, #aod-offer")].map((o) => {
+      const m = (o.textContent || "").replace(/\s+/g, " ").match(/£\s?([\d,]+\.\d{2})/);
+      return m ? parseFloat(m[1].replace(/,/g, "")) : 0;
+    }).filter((x) => x > 0).sort((a, b) => a - b);
+    return prices.length ? `£${prices[0].toFixed(2)}` : "";
+  }
   function finderReadDetails(doc) {
     const pounds = (t) => (t && t.includes("£") ? t.trim() : "");
     let price = "";
@@ -376,6 +399,12 @@ async function finderDetails(asins) {
         out[asin] = { error: "Amazon showed a check page" }; break;
       }
       out[asin] = finderReadDetails(new DOMParser().parseFromString(text, "text/html"));
+      if (!out[asin].price) {
+        await new Promise((r) => setTimeout(r, 3000));
+        const aod = await fetch(`/gp/product/ajax/aodAjaxMain/ref=aod_page_1?asin=${asin}&pc=dp&isonlyrenderofferlist=false&pageno=1`, { credentials: "include" });
+        out[asin].price = finderLowestOffer(new DOMParser().parseFromString(await aod.text(), "text/html"));
+        if (out[asin].price) out[asin].priceFrom = "other buying options";
+      }
     } catch (e) { out[asin] = { error: String(e && e.message || e) }; }
   }
   return out;

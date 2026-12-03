@@ -771,7 +771,7 @@ function AsinChip({ asin, url }: { asin: string; url: string }) {
 }
 
 
-type ListingDetails = { price?: string; category?: string; image?: string; error?: string };
+type ListingDetails = { priceFrom?: string; price?: string; category?: string; image?: string; error?: string };
 
 // ---------- Product card (owner, 3 Dec 2026 12:20): supplier fixed on the left, Amazon listings scroll on the right ----------
 // Every listing row is a side-by-side comparison at a glance (photo, title, size, pack, price, profit); a click opens the
@@ -780,9 +780,12 @@ type ListingDetails = { price?: string; category?: string; image?: string; error
 export type ListingFilter = "profitable" | "all";
 
 const isProfitable = (k: ListingProfit) => !!(k.ok && k.calc && k.calc.net > 0);
+// A listing without a £ price yet may still be profitable: it stays in the Profitable view with its Get price button.
+const needsPrice = (k: ListingProfit) => !Number.isFinite(k.listingPrice);
+const showInProfitable = (k: ListingProfit) => isProfitable(k) || needsPrice(k);
 
 export function productHasProfit(result: AmazonMatchRow, sup: SupplierCost, s: ProfitSettings): boolean {
-  return brandAndSizeMatches(result).some((c) => isProfitable(listingProfit(result, c, sup, s)));
+  return brandAndSizeMatches(result).some((c) => showInProfitable(listingProfit(result, c, sup, s)));
 }
 
 // Size as written in the Amazon title ("4 x 120ml", "500ml", "Pack of 6"), for the side-by-side chips.
@@ -851,7 +854,8 @@ function SupplierPanel({ result, sup, onSetImage }: { result: AmazonMatchRow; su
   );
 }
 
-function ComparisonDetail({ result, candidate, k, sup, profit, onOverride, onFetch, fetching, extensionReady }: {
+function ComparisonDetail({ result, candidate, k, sup, profit, onOverride, onFetch, fetching, extensionReady, onZoom }: {
+  onZoom: () => void;
   result: AmazonMatchRow; candidate: AmazonSearchCandidate; k: ListingProfit; sup: SupplierCost; profit: ProfitSettings;
   onOverride: (patch: { price?: number; units?: number; preset?: FeePreset }) => void; onFetch: () => void; fetching: boolean; extensionReady: boolean;
 }) {
@@ -889,9 +893,9 @@ function ComparisonDetail({ result, candidate, k, sup, profit, onOverride, onFet
       <table className="pc-compare">
         <thead><tr><th /><th>Supplier</th><th>Amazon</th></tr></thead>
         <tbody>
-          <tr><th>Photo</th>
-            <td><PhotoBox src={result.regalImageUrl} alt="Supplier photo" size={240} /></td>
-            <td><PhotoBox src={largeAmazonImage(candidate)} alt={`Amazon photo ${candidate.asin}`} size={240} /></td></tr>
+          <tr><th>Photo<br /><button type="button" className="pc-small-btn" onClick={onZoom}>Compare large</button></th>
+            <td className="pc-zoomable" onClick={onZoom}><PhotoBox src={result.regalImageUrl} alt="Supplier photo" size={240} /></td>
+            <td className="pc-zoomable" onClick={onZoom}><PhotoBox src={largeAmazonImage(candidate)} alt={`Amazon photo ${candidate.asin}`} size={240} /></td></tr>
           {rows.map(([label, a, b]) => <tr key={label}><th>{label}</th><td>{a}</td><td>{b}</td></tr>)}
         </tbody>
       </table>
@@ -938,7 +942,9 @@ function ProductCard({
   const matches = brandAndSizeMatches(result);
   const profits = matches.map((c) => listingProfit(result, c, sup, profit));
   const profitableCount = profits.filter(isProfitable).length;
-  const shown = matches.map((c, i) => [c, profits[i]] as const).filter(([, k]) => filter === "all" || isProfitable(k));
+  const priceless = profits.filter(needsPrice).length;
+  const shown = matches.map((c, i) => [c, profits[i]] as const).filter(([, k]) => filter === "all" || showInProfitable(k));
+  const [zoom, setZoom] = useState<AmazonSearchCandidate | null>(null);
   const selected = new Set(result.selectedCandidateKeys ?? []);
   const shownKeys = shown.map(([c]) => candidateKeyOf(c));
   const allSelected = shownKeys.length > 0 && shownKeys.every((key) => selected.has(key));
@@ -961,7 +967,7 @@ function ProductCard({
           <div className="pc-head-tools">
             {matches.length ? (
               <div className="pc-seg" role="group" aria-label="Show listings">
-                <button type="button" aria-pressed={filter === "profitable"} onClick={() => setFilter("profitable")}>Profitable ({profitableCount})</button>
+                <button type="button" aria-pressed={filter === "profitable"} onClick={() => setFilter("profitable")}>Profitable ({profitableCount}{priceless ? ` + ${priceless} need a price` : ""})</button>
                 <button type="button" aria-pressed={filter === "all"} onClick={() => setFilter("all")}>All ({matches.length})</button>
               </div>
             ) : null}
@@ -997,7 +1003,10 @@ function ProductCard({
                     <input type="checkbox" aria-label={`Select ${title}`} checked={isSel} onChange={() => onToggle(key)} />
                     {saved ? <span className="pc-saved" title="Already added to the Google Sheet from this browser">Saved</span> : null}
                   </div>
-                  <PhotoBox src={candidate.imageUrl} alt={`Amazon photo: ${title}`} size={96} />
+                  <div onClick={(e) => { e.stopPropagation(); setZoom(candidate); }} title="Compare the photos large" className="pc-zoomable">
+                    <PhotoBox src={candidate.imageUrl} alt={`Amazon photo: ${title}`} size={96} />
+                    <span className="pc-zoom-hint">Compare</span>
+                  </div>
                   <div className="pc-info">
                     <div className="pc-row-title">{title}</div>
                     <div className="pc-chips">
@@ -1031,14 +1040,53 @@ function ProductCard({
                 {isOpen ? (
                   <ComparisonDetail result={result} candidate={candidate} k={k} sup={sup} profit={profit}
                     onOverride={(patch) => onOverride(key, patch)} onFetch={() => fetchDetails([candidate.asin])}
-                    fetching={fetching.has(candidate.asin)} extensionReady={extensionReady} />
+                    fetching={fetching.has(candidate.asin)} extensionReady={extensionReady} onZoom={() => setZoom(candidate)} />
                 ) : null}
               </div>
             );
           })}
         </div>
       </section>
+      {zoom ? <PhotoCompare result={result} candidate={zoom} onClose={() => setZoom(null)} /> : null}
     </article>
+  );
+}
+
+// Large side-by-side photos for the visual check (owner, 3 Dec 2026: small photos are not comparable). Click a photo
+// to zoom in (2x, drag to scroll); Esc or the background closes it.
+function PhotoCompare({ result, candidate, onClose }: { result: AmazonMatchRow; candidate: AmazonSearchCandidate; onClose: () => void }) {
+  const [zoomed, setZoomed] = useState<"" | "s" | "a">("");
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+  const title = candidate.amazonTitle || candidate.title;
+  const pane = (which: "s" | "a", label: string, src: string, text: string) => (
+    <figure className={`pc-lb-pane${zoomed === which ? " is-zoomed" : ""}`}>
+      <figcaption><b>{label}</b> {text}</figcaption>
+      <div className="pc-lb-img" onClick={() => setZoomed(zoomed === which ? "" : which)}>
+        {src ? (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img src={imageSource(src)} alt={`${label} photo`} />
+        ) : <span>No photo</span>}
+      </div>
+    </figure>
+  );
+  return (
+    <div className="pc-lightbox" role="dialog" aria-modal="true" aria-label="Compare photos" onClick={onClose}>
+      <div className="pc-lb-inner" onClick={(e) => e.stopPropagation()}>
+        <div className="pc-lb-head">
+          <strong>Same product?</strong>
+          <span className="pc-muted">Click a photo to zoom in. Esc closes.</span>
+          <button type="button" className="pc-small-btn" onClick={onClose}>Close</button>
+        </div>
+        <div className="pc-lb-grid">
+          {pane("s", "Supplier", result.regalImageUrl, `${result.title} · ${result.size}`)}
+          {pane("a", `Amazon ${candidate.asin}`, largeAmazonImage(candidate), title)}
+        </div>
+      </div>
+    </div>
   );
 }
 
@@ -1928,7 +1976,7 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
         if (!d) return c;
         if (d.error) return { ...c, priceSource: c.price ? c.priceSource : `product page failed: ${d.error}` };
         const page = /^£/.test(d.price || "") ? d.price! : "";
-        return { ...c, price: page || c.price, priceSource: page ? "product page" : c.price ? c.priceSource : "no £ price on the product page",
+        return { ...c, price: page || c.price, priceSource: page ? (d.priceFrom || "product page") : c.price ? c.priceSource : "no £ price on the product page",
           category: d.category || c.category, categorySource: d.category ? "product page" : c.categorySource, imageLarge: d.image || c.imageLarge };
       });
       return { ...result, candidates, bestCandidate: candidates[0] ?? result.bestCandidate };
