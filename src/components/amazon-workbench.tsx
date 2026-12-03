@@ -19,6 +19,7 @@ import {
   X,
 } from "lucide-react";
 import Papa from "papaparse";
+import { brandFromTitle } from "@/lib/brand";
 import { calculateProfit, DEFAULT_PROFIT_SETTINGS, parcelCosts, parcelWeight, parseCost, parsePounds, presetFor, PRESETS, type FeePreset, type ParcelWeight, type ProfitSettings } from "@/lib/profit";
 
 import { AmazonSingleItemTest, type SingleItem } from "@/components/amazon-single-item-test";
@@ -808,6 +809,16 @@ function PhotoBox({ src, alt, size, onClick }: { src: string; alt: string; size:
   );
 }
 
+// Brand with where it came from (owner, 3 Dec 2026: never leave it empty): your file's Brand column, else read from
+// the title with the same rule the search uses.
+function brandLabel(result: AmazonMatchRow): string {
+  const fromSearch = (result.brand || "").trim();
+  const src = String(result.brandSource || "");
+  if (fromSearch) return `${fromSearch} (${src === "file" || src === "supplier" ? "from your file" : "from title"})`;
+  const guess = brandFromTitle(result.title);
+  return guess ? `${guess} (from title)` : "—";
+}
+
 function SupplierPanel({ result, sup, onSetImage }: { result: AmazonMatchRow; sup: SupplierCost; onSetImage?: (url: string) => void }) {
   const [pasted, setPasted] = useState("");
   const kgPack = sup.unitKg ? sup.unitKg * sup.pack : NaN;
@@ -817,7 +828,7 @@ function SupplierPanel({ result, sup, onSetImage }: { result: AmazonMatchRow; su
     ["Pack price", gbp(sup.packPrice)],
     ["Unit cost", gbp(sup.unit)],
     ["Weight", sup.unitKg ? `${sup.unitKg.toFixed(3).replace(/0+$/, "").replace(/\.$/, "")} kg each${sup.pack > 1 ? ` · ${kgPack.toFixed(2)} kg pack` : ""}` : "—"],
-    ["Brand", result.brand || "—"],
+    ["Brand", brandLabel(result)],
     ["EAN", result.ean || "—"],
   ];
   return (
@@ -865,7 +876,7 @@ function ComparisonDetail({ result, candidate, k, sup, profit, onOverride, onFet
   const url = candidate.asin ? `https://www.amazon.co.uk/dp/${candidate.asin}` : candidate.productUrl;
   const rows: [string, React.ReactNode, React.ReactNode][] = [
     ["Title", result.title, title],
-    ["Brand", result.brand || "—", (title.match(new RegExp((result.brand || "").replace(/[^A-Za-z0-9]/g, "").split("").join("[^A-Za-z0-9]?"), "i")) || [""])[0] || "—"],
+    ["Brand", brandLabel(result), (title.match(new RegExp((result.brand || brandFromTitle(result.title)).replace(/[^A-Za-z0-9]/g, "").split("").join("[^A-Za-z0-9]?"), "i")) || [""])[0] || "—"],
     ["Size", result.size || "—", amazonSizeText(title)],
     ["Pack", `${sup.pack}`, `${k.amazonPack} (${k.mode === "same" ? "same pack" : "different: costed per unit"})`],
     ["Price", `${gbp(sup.packPrice)} pack · ${gbp(sup.unit)} unit`, `${Number.isFinite(k.listingPrice) ? gbp(k.listingPrice) : "no £ price"}${candidate.buyBox && candidate.buyBox !== candidate.price ? ` (Buy Box ${candidate.buyBox})` : ""}`],
