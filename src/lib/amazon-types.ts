@@ -56,6 +56,7 @@ export interface AmazonSearchCandidate {
   category?: string; // Amazon fee category: Best Sellers Rank root ("Grocery") or the breadcrumb (decides the referral fee)
   categorySource?: string;
   imageLarge?: string;
+  buyBox?: string; // Buy Box price on the search card (the selling price used is the lowest new offer)
 }
 
 export interface AmazonOfferDetailsResponse {

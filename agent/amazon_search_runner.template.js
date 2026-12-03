@@ -167,6 +167,8 @@
     return m ? +m[1] : 1;
   }
   const pounds = (s) => (s && s.includes("£") ? s.trim() : "");
+  const num = (s) => parseFloat(String(s || "").replace(/[^0-9.]/g, "")) || 0;
+  const lowestOf = (...prices) => prices.filter((x) => num(x) > 0).sort((a, b) => num(a) - num(b))[0] || "";
 
   // ---------- Amazon pages ----------
   function readCards(doc) {
@@ -178,9 +180,14 @@
       const heads = [...el.querySelectorAll("h2")].map((h) => (h.getAttribute("aria-label") || h.textContent || "").trim()).filter(Boolean);
       const title = [...new Set(heads)].join(" ").replace(/^Sponsored Ad - /, "").replace(/\s+/g, " ").trim();
       const priceEl = el.querySelector(".a-price:not(.a-text-price) .a-offscreen");
+      // Selling price = the LOWEST NEW OFFER, as sellerassistant.app and Seller Central's calculator use (owner, 3 Dec
+      // 2026: Buy Box £14.49 vs lowest new offer £13.99 made a 28p difference). The card shows it as
+      // "More buying choices £13.99 (2 new offers)".
+      const more = el.textContent.replace(/\s+/g, " ").match(/More buying choices\s*£\s?([\d,]+\.\d{2})/i);
       const img = el.querySelector("img.s-image");
       out.push({ asin, title, url: `https://www.amazon.co.uk/dp/${asin}`, image: img ? img.getAttribute("src") : "",
-        price: pounds(priceEl ? priceEl.textContent : ""), sponsored: /sponsored/i.test(el.textContent.slice(0, 200)) });
+        buyBox: pounds(priceEl ? priceEl.textContent : ""), lowestNew: more ? `£${more[1]}` : "",
+        price: lowestOf(pounds(priceEl ? priceEl.textContent : ""), more ? `£${more[1]}` : ""), sponsored: /sponsored/i.test(el.textContent.slice(0, 200)) });
     }
     return out;
   }
@@ -249,7 +256,7 @@
         if (!sizeMatches(sz, c.title) && !countSizeLoose(sz, c.title, c.titleHit)) continue;
         kept++;
         if (c.titleHit >= CLOSE) close++;
-        if (!found.has(c.asin)) found.set(c.asin, { ...c, searchedBy: stage, packCount: piecesFor(c.title, sz), priceSource: c.price ? "search page" : "" });
+        if (!found.has(c.asin)) found.set(c.asin, { ...c, searchedBy: stage, packCount: piecesFor(c.title, sz), priceSource: c.price ? (c.lowestNew && num(c.lowestNew) <= num(c.buyBox || "999999") ? "lowest new offer (search page)" : "search page") : "" });
       }
       out.searches.push({ stage, query, pages: r.pages, amazonNoResults: r.amazonNoResults, listings: r.cards.length, brandAndSizeMatches: kept, closeTitleMatches: close });
       if ([...found.values()].some((c) => c.titleHit >= CLOSE)) break;

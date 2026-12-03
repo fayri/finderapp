@@ -51,13 +51,17 @@ export interface ProfitSettings {
   dsfOn?: boolean; // digital services fee charged (default true; sellerassistant.app leaves it out) // what the file's cost column holds (default: the supplier pack / sterling price)
 }
 
-export const DEFAULT_PROFIT_SETTINGS: ProfitSettings = { ship: 2.07, shipMed: 2.7, shipHeavy: 4.59, misc: 0.12, miscMed: 0.35, vatPct: 20, dsfPct: 2, targetRoi: 25, preset: "flat" };
+// Digital services fee off by default: sellerassistant.app (the owner's reference) does not charge it; the checkbox adds it.
+export const DEFAULT_PROFIT_SETTINGS: ProfitSettings = { ship: 2.07, shipMed: 2.7, shipHeavy: 4.59, misc: 0.12, miscMed: 0.35, vatPct: 20, dsfPct: 2, dsfOn: false, targetRoi: 25, preset: "flat" };
 
 // Owner (2 Dec 2026): always round UP (ceil). Money to the penny, percentages to 0.1. The tiny offset stops float
 // noise (2.0000000001) from adding a penny.
 export const ceil2 = (x: number) => (Number.isFinite(x) ? Math.ceil(x * 100 - 1e-7) / 100 : x);
 export const ceil1 = (x: number) => (Number.isFinite(x) ? Math.ceil(x * 10 - 1e-7) / 10 : x);
-const round2 = ceil2;
+// sellerassistant.app / Seller Central method (owner, 3 Dec 2026: "there must not be any difference"): the referral and
+// digital services fee are rounded to the penny like Amazon charges them; VAT and the totals are NOT rounded per line,
+// only the shown figures are (normal rounding). This replaced "always round up" (2 Dec).
+const round2 = (x: number) => Math.round((x + Number.EPSILON) * 100) / 100;
 
 function rateFor(tiers: string, fallback: number, price: number): number {
   const list: { pct: number; max: number }[] = [];
@@ -102,17 +106,17 @@ export function calculateProfit(price: number, cog: number, s: ProfitSettings, p
   const dsf = round2(referral * (dsfPct / 100));
   const fees = referral + dsf;
   const v = s.vatPct / 100;
-  const vat = round2(price * (v / (1 + v)));
-  const totalCost = round2(s.ship + fees + vat + s.misc + cog);
-  const net = round2(price - totalCost);
+  const vat = price * (v / (1 + v));
+  const totalCost = s.ship + fees + vat + s.misc + cog;
+  const net = price - totalCost;
   const capital = cog + s.ship + s.misc;
   const k = 1 + dsfPct / 100;
   const denom = 1 - k * r - v / (1 + v);
   const t = s.targetRoi / 100;
   return {
     price, refPct, referral, referralMin: referral > referralRaw, dsf, fees: round2(fees), vat, ship: s.ship, misc: s.misc, cog, totalCost, net,
-    margin: price > 0 ? ceil1((net / price) * 100) : NaN,
-    roi: capital > 0 ? ceil1((net / capital) * 100) : NaN,
+    margin: price > 0 ? (net / price) * 100 : NaN,
+    roi: capital > 0 ? (net / capital) * 100 : NaN,
     breakEven: denom > 0 ? round2((s.ship + s.misc + cog) / denom) : Infinity,
     maxBuy: round2((price * (1 - k * r - v / (1 + v)) - s.ship * (1 + t) - s.misc * (1 + t)) / (1 + t)),
   };

@@ -19,7 +19,7 @@ import {
   X,
 } from "lucide-react";
 import Papa from "papaparse";
-import { calculateProfit, ceil2, DEFAULT_PROFIT_SETTINGS, parcelCosts, parcelWeight, parseCost, parsePounds, presetFor, PRESETS, type FeePreset, type ParcelWeight, type ProfitSettings } from "@/lib/profit";
+import { calculateProfit, DEFAULT_PROFIT_SETTINGS, parcelCosts, parcelWeight, parseCost, parsePounds, presetFor, PRESETS, type FeePreset, type ParcelWeight, type ProfitSettings } from "@/lib/profit";
 
 import { AmazonSingleItemTest } from "@/components/amazon-single-item-test";
 import type {
@@ -341,7 +341,7 @@ function ImageFrame({ src, alt, label, width = 120, height = 120 }: { src: strin
 
 type AgentCandidate = { asin: string; title: string; url: string; image: string; price: string; priceSource?: string;
   titleHit?: number; packCount?: number; searchedBy: string; fromMoreResults?: boolean; sponsored?: boolean;
-  category?: string; categorySource?: string; imageLarge?: string };
+  category?: string; categorySource?: string; imageLarge?: string; buyBox?: string };
 type AgentResult = { row: number; title: string; size: string; pack: string; ean: string; image: string; brand: string;
   status: string; message: string; sizeChecked?: boolean; candidates: AgentCandidate[];
   searches: Array<{ stage: string; query: string; pages: number; amazonNoResults: boolean; listings: number; brandAndSizeMatches: number }> };
@@ -356,7 +356,7 @@ function agentResultsToRows(data: unknown): AmazonMatchRow[] {
       tier: (c.titleHit ?? 0) >= 0.66 ? "high" : "low", reason: "", titleScore: c.titleHit ?? 0, eanMatch: false,
       brandMatch: true, sizeMatch: true, amazonPackCount: c.packCount, searchedBy: `agent:${c.searchedBy}`,
       fromMoreResults: c.fromMoreResults, titleHit: c.titleHit, priceSource: c.priceSource, packCount: c.packCount,
-      category: c.category, categorySource: c.categorySource, imageLarge: c.imageLarge,
+      category: c.category, categorySource: c.categorySource, imageLarge: c.imageLarge, buyBox: c.buyBox,
     }));
     const used = (r.searches ?? []).filter((s) => s.brandAndSizeMatches > 0).map((s) => `agent:${s.stage}`);
     return {
@@ -476,16 +476,16 @@ function supplierCostFor(result: AmazonMatchRow, regal: RegalCosts, s: ProfitSet
   if (Number.isFinite(own) && own > 0) {
     const pack = filePack || 1;
     return (result.costIsUnit ?? s.costIs === "unit")
-      ? { packPrice: ceil2(own * pack), pack, unit: own, source: "your file (unit cost)", unitKg: regalKg }
-      : { packPrice: own, pack, unit: ceil2(own / pack), source: "your file (pack price)", unitKg: regalKg };
+      ? { packPrice: own * pack, pack, unit: own, source: "your file (unit cost)", unitKg: regalKg }
+      : { packPrice: own, pack, unit: own / pack, source: "your file (pack price)", unitKg: regalKg };
   }
   const hit = regal[String(result.ean || "").replace(/\D/g, "").replace(/^0+/, "")];
   if (hit) {
     const regalPack = hit[2] || 1;
     const casePrice = hit[3] || hit[0] * regalPack;
     const pack = filePack || regalPack;
-    const unit = ceil2(casePrice / regalPack);
-    return { packPrice: pack === regalPack ? casePrice : ceil2(unit * pack), pack, unit, source: `Regal ${hit[1]}`, unitKg: regalKg };
+    const unit = casePrice / regalPack;
+    return { packPrice: pack === regalPack ? casePrice : unit * pack, pack, unit, source: `Regal ${hit[1]}`, unitKg: regalKg };
   }
   return { packPrice: NaN, pack: filePack || 1, unit: NaN, source: "no cost found" };
 }
@@ -514,7 +514,7 @@ function listingProfit(result: AmazonMatchRow, candidate: AmazonSearchCandidate,
   if (!Number.isFinite(listingPrice) || !Number.isFinite(sup.packPrice)) return { ok: false, calc: null, ...base };
   const calc = same
     ? calculateProfit(listingPrice, sup.packPrice, st, preset)
-    : calculateProfit(ceil2(listingPrice / amazonPack), sup.unit, st, preset);
+    : calculateProfit(listingPrice / amazonPack, sup.unit, st, preset);
   return { ok: true, calc, ...base };
 }
 
@@ -615,8 +615,8 @@ function sheetRowsFor(results: AmazonMatchRow[], source: ParsedSource | null, s:
       ].filter(Boolean).join("; ");
       return [{
         ...supplier,
-        "Net Profit": c ? c.net : "",
-        "Selling Price (per unit)": c ? c.price : Number.isFinite(k.listingPrice) ? k.listingPrice : "",
+        "Net Profit": c ? Math.round(c.net * 100) / 100 : "",
+        "Selling Price (per unit)": c ? Math.round(c.price * 100) / 100 : Number.isFinite(k.listingPrice) ? k.listingPrice : "",
         "Amazon link": candidate.asin ? `https://www.amazon.co.uk/dp/${candidate.asin}` : candidate.productUrl,
         "Ref. ASIN": candidate.asin,
         Notes: notes,
@@ -731,7 +731,7 @@ function ProfitSettingsBar({ s, onChange }: { s: ProfitSettings; onChange: (patc
       </div>
       <p style={{ margin: "8px 0 0", fontSize: "12px", color: "#64748b" }}>
         Shipping and packaging are per parcel, by the weight of the whole Amazon pack. Same pack on Amazon and supplier: listing price against the supplier pack price. Different pack: Amazon price ÷ Amazon pack against supplier pack price ÷ supplier pack, with one unit&apos;s full slab shipping and packaging.
-        Fee category comes from the Amazon product page. All amounts rounded up. Saved in this browser.
+        Fee category comes from the Amazon product page. Same formula as sellerassistant.app (FBM): selling price = lowest new offer. Saved in this browser.
       </p>
     </details>
   );
@@ -902,7 +902,12 @@ function MatchResultsTable({
                         </div>
                       </td>
                       <td style={num} onClick={(event) => event.stopPropagation()}>
-                        {candidate.price && !o.price ? candidate.price : (
+                        {candidate.price && !o.price ? (
+                          <>
+                            {candidate.price}
+                            {candidate.buyBox && candidate.buyBox !== candidate.price ? <div style={{ fontSize: "10px", color: "#64748b" }} title="Selling price used = lowest new offer (as sellerassistant.app)">Buy Box {candidate.buyBox}</div> : null}
+                          </>
+                        ) : (
                           <div style={{ display: "grid", gap: "4px", justifyItems: "end" }}>
                             <input type="number" step="0.01" min="0" placeholder="£ price" aria-label={`Price for ${candidate.asin}`} defaultValue={o.price ?? ""}
                               onChange={(e) => onOverride(key, { price: parseFloat(e.target.value) || undefined })}
