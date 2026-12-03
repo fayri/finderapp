@@ -2608,3 +2608,28 @@ label:focus-visible {
   .finder-side { position: static; height: auto; border-right: 0; border-bottom: 1px solid #e2e8f0; }
   .finder-main { padding: 12px; }
 }
+
+/* Panel by frequency of use + settings popup + slim progress (owner, 3 Dec 2026 15:14) */
+.side-title { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.side-title strong, .side-label { font-size: 13px; font-weight: 800; color: #0f172a; }
+.side-dot { font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px; }
+.side-dot.ok { background: #dcfce7; color: #166534; }
+.side-dot.warn { background: #fef3c7; color: #92400e; }
+.warn-text { color: #92400e; }
+.side-linkbtn { justify-content: flex-start; padding: 2px 0; font-size: 13px; text-align: left; }
+.side-more > summary { font-size: 13px; }
+.finder-side .upload-dropzone { padding: 10px 12px; border-radius: 10px; }
+.finder-side .upload-icon { width: 34px; height: 34px; }
+.finder-side .upload-title { font-size: 13px; margin: 0; }
+.finder-side .upload-description { font-size: 12px; margin: 0; }
+.settings-backdrop { position: fixed; inset: 0; z-index: 90; background: rgba(15, 23, 42, 0.25); }
+.settings-pop { position: absolute; top: 56px; right: 16px; width: min(460px, calc(100vw - 32px)); max-height: calc(100vh - 80px); overflow-y: auto; background: #fff; border: 1px solid #e2e8f0; border-radius: 14px; box-shadow: 0 20px 50px rgba(15, 23, 42, 0.2); padding: 0 16px 16px; }
+.settings-head { position: sticky; top: 0; background: #fff; display: flex; gap: 10px; align-items: center; padding: 12px 0; border-bottom: 1px solid #e2e8f0; z-index: 1; }
+.settings-head .pc-small-btn { margin-left: auto; }
+.settings-pop section { display: grid; gap: 8px; padding: 12px 0; border-bottom: 1px solid #f1f5f9; }
+.settings-pop h3 { margin: 0; font-size: 13px; font-weight: 800; color: #0f172a; }
+.settings-pop input[type="url"], .settings-pop input[aria-label] { padding: 7px 9px; border: 1px solid #cbd5e1; border-radius: 7px; font-size: 13px; }
+.finder-progress { position: sticky; top: 53px; z-index: 5; display: flex; align-items: center; gap: 12px; background: #fff; border: 1px solid #bbf7d0; border-radius: 10px; padding: 8px 12px; margin: 0 0 12px; font-size: 13px; color: #334155; box-shadow: 0 2px 8px rgba(15, 23, 42, 0.06); }
+.finder-progress-text { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.finder-progress-track { width: 180px; height: 6px; border-radius: 999px; background: #e2e8f0; overflow: hidden; flex-shrink: 0; }
+.finder-progress-track span { display: block; height: 100%; background: #16a34a; }

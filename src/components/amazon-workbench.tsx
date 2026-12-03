@@ -5,6 +5,7 @@ import React from "react";
 import Link from "next/link";
 import { ToolNavigation } from "@/components/tool-navigation";
 import {
+  Settings,
   PanelLeftClose,
   PanelLeftOpen,
   ArrowRight,
@@ -632,18 +633,14 @@ function sheetRowsFor(results: AmazonMatchRow[], source: ParsedSource | null, s:
 // button: they are added to Sheet3. A listing saved once (same EAN + ASIN) is never sent again from this browser.
 const sheetKey = (row: SheetRow) => `${String(row["EAN"] ?? "").replace(/\D/g, "").replace(/^0+/, "")}|${String(row["Ref. ASIN"] ?? "")}`;
 
-function SheetSaver({ rows, savedKeys, onSaved, filter, onFilter, productsWithProfit, productCount }: {
-  rows: () => SheetRow[]; savedKeys: Set<string>; onSaved: (keys: string[]) => void;
-  filter: ListingFilter; onFilter: (f: ListingFilter) => void; productsWithProfit: number; productCount: number;
+type SheetCfg = { url: string; pin: string };
+const sheetReady = (cfg: SheetCfg) => /^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(cfg.url.trim()) && cfg.pin.trim().length > 0;
+
+function SheetSaver({ rows, savedKeys, onSaved, cfg, onOpenSettings }: {
+  rows: () => SheetRow[]; savedKeys: Set<string>; onSaved: (keys: string[]) => void; cfg: SheetCfg; onOpenSettings: () => void;
 }) {
-  const envUrl = process.env.NEXT_PUBLIC_SHEET_URL || "";
-  const [cfg, setCfg] = useState<{ url: string; pin: string }>(() => {
-    try { return { url: envUrl, pin: "", ...JSON.parse(window.localStorage.getItem("finder.sheet") || "{}") }; } catch { return { url: envUrl, pin: "" }; }
-  });
   const [state, setState] = useState<{ step: "idle" | "checking" | "confirm" | "saving" | "done" | "error"; text: string; rows?: SheetRow[]; dups?: number[][] }>({ step: "idle", text: "" });
-  const save = (next: { url: string; pin: string }) => { setCfg(next); try { window.localStorage.setItem("finder.sheet", JSON.stringify(next)); } catch { /* per browser only */ } };
-  const ready = /^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(cfg.url.trim()) && cfg.pin.trim().length > 0;
-  const [showSetup, setShowSetup] = useState(!ready);
+  const ready = sheetReady(cfg);
   const all = rows();
   const pending = all.filter((r) => !savedKeys.has(sheetKey(r)));
   const alreadySaved = all.length - pending.length;
@@ -672,18 +669,9 @@ function SheetSaver({ rows, savedKeys, onSaved, filter, onFilter, productsWithPr
     } catch (e) { setState({ step: "error", text: e instanceof Error ? e.message : String(e) }); }
   }
   const dupList = (state.dups ?? []).map((d, i) => (d.length ? `${state.rows?.[i]["Description"]} (${state.rows?.[i]["Ref. ASIN"]}): row ${d.join(", ")}` : "")).filter(Boolean);
-  const input: React.CSSProperties = { padding: "5px 7px", border: "1px solid #cbd5e1", borderRadius: "6px", fontSize: "12px", width: "100%", boxSizing: "border-box" };
   const busy = state.step === "checking" || state.step === "saving";
   return (
-    <div className="side-sheet" aria-label="Results settings and Google Sheet">
-      <strong style={{ fontSize: "13px" }}>Matches in every product</strong>
-      <div className="pc-seg pc-seg-full" role="group" aria-label="Matches shown in every product">
-        <button type="button" aria-pressed={filter === "profitable"} onClick={() => onFilter("profitable")}>Profitable</button>
-        <button type="button" aria-pressed={filter === "all"} onClick={() => onFilter("all")}>All</button>
-      </div>
-      <span style={{ fontSize: "11px", color: "#64748b" }}>{productsWithProfit} of {productCount} products have a profitable (or not yet priced) match. Each product also has its own filter.</span>
-      <hr style={{ border: 0, borderTop: "1px solid #e2e8f0", margin: "2px 0" }} />
-      <strong style={{ fontSize: "13px" }}>Google Sheet (Sheet3)</strong>
+    <div className="side-sheet" aria-label="Google Sheet">
       <span style={{ fontSize: "12px", color: "#475569" }}>
         {pending.length} ticked to add{alreadySaved ? ` · ${alreadySaved} already saved` : ""}
       </span>
@@ -698,19 +686,55 @@ function SheetSaver({ rows, savedKeys, onSaved, filter, onFilter, productsWithPr
           <button type="button" className="text-button" onClick={() => setState({ step: "idle", text: "" })}>Cancel</button>
         </div>
       ) : state.text ? <p role="status" style={{ margin: 0, fontSize: "12px", color: state.step === "error" ? "#b42318" : state.step === "done" ? "#0f7a3d" : "#475569" }}>{state.text}</p> : null}
-      <button type="button" className="text-button" style={{ fontSize: "12px", padding: 0 }} onClick={() => setShowSetup((v) => !v)}>{showSetup ? "Hide sheet link" : ready ? "Sheet link and PIN" : "Set sheet link and PIN"}</button>
-      {showSetup ? (
-        <>
-          <input aria-label="Sheet web app link" placeholder="Apps Script web app link (…/exec)" value={cfg.url} onChange={(e) => save({ ...cfg, url: e.target.value })} style={input} />
-          <input aria-label="Sheet PIN" placeholder="PIN" type="password" value={cfg.pin} onChange={(e) => save({ ...cfg, pin: e.target.value })} style={input} />
-          {!ready ? <span style={{ fontSize: "11px", color: "#64748b" }}>Paste once; kept in this browser.</span> : null}
-        </>
-      ) : null}
+      {!ready ? <button type="button" className="text-button side-linkbtn" onClick={onOpenSettings}>Set the sheet link and PIN in Settings</button> : null}
     </div>
   );
 }
 
-function ProfitSettingsBar({ s, onChange }: { s: ProfitSettings; onChange: (patch: Partial<ProfitSettings>) => void }) {
+// One-time setup, out of the way (owner, 3 Dec 2026 15:14: "a small dropdown like popup for options that need only one
+// time setup"): Google Sheet link and PIN, profit settings, the supplier website check, how the search works.
+function SettingsPopup({ onClose, cfg, onCfg, profit, onProfit, supplierGate, onSupplierGate, running }: {
+  onClose: () => void; cfg: SheetCfg; onCfg: (c: SheetCfg) => void; profit: ProfitSettings; onProfit: (p: Partial<ProfitSettings>) => void;
+  supplierGate: boolean; onSupplierGate: (v: boolean) => void; running: boolean;
+}) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+  return (
+    <div className="settings-backdrop" onClick={onClose}>
+      <div className="settings-pop" role="dialog" aria-label="Settings" onClick={(e) => e.stopPropagation()}>
+        <div className="settings-head"><strong>Settings</strong><span className="pc-muted">Set once, kept in this browser</span><button type="button" className="pc-small-btn" onClick={onClose}>Close</button></div>
+        <section>
+          <h3>Google Sheet (Sheet3)</h3>
+          <input aria-label="Sheet web app link" placeholder="Apps Script web app link (…/exec)" value={cfg.url} onChange={(e) => onCfg({ ...cfg, url: e.target.value })} />
+          <input aria-label="Sheet PIN" placeholder="PIN" type="password" value={cfg.pin} onChange={(e) => onCfg({ ...cfg, pin: e.target.value })} />
+          <span className={sheetReady(cfg) ? "pc-good" : "pc-muted"} style={{ fontSize: "12px" }}>{sheetReady(cfg) ? "Ready" : "Paste the web app link and the PIN from the sheet's Apps Script."}</span>
+        </section>
+        <section>
+          <h3>Search</h3>
+          <label className="side-check">
+            <input type="checkbox" checked={supplierGate} onChange={(e) => onSupplierGate(e.target.checked)} disabled={running} />
+            Rows with no photo in the file: check regalsales.co.uk by EAN first, and skip what Regal does not list
+          </label>
+        </section>
+        <section>
+          <h3>Profit</h3>
+          <ProfitSettingsBar s={profit} onChange={onProfit} open />
+        </section>
+        <section>
+          <h3>How the search works</h3>
+          <p className="side-muted">
+            For each product: brand + title + size, then brand + size, then brand + size + pack + title (and the brand as Amazon spells it). Brand and size must match and the listing must share at least one product word; a different pack size is the same product. Every results page is read. Selling price = lowest new offer. Amazon requests stay 3 seconds apart in a pinned Amazon tab in your Chrome; a CAPTCHA stops the run. Up to {MAX_PRODUCTS_PER_RUN} products per run.
+          </p>
+        </section>
+      </div>
+    </div>
+  );
+}
+
+function ProfitSettingsBar({ s, onChange, open }: { s: ProfitSettings; onChange: (patch: Partial<ProfitSettings>) => void; open?: boolean }) {
   const field = (key: "ship" | "misc" | "vatPct" | "dsfPct" | "targetRoi", label: string, step: string) => (
     <label style={{ display: "grid", gap: "3px", fontSize: "12px", color: "#64748b" }}>
       {label}
@@ -726,7 +750,7 @@ function ProfitSettingsBar({ s, onChange }: { s: ProfitSettings; onChange: (patc
     </label>
   );
   return (
-    <details style={{ margin: "8px 0 16px", border: "1px solid #e2e8f0", borderRadius: "10px", padding: "10px 14px", background: "#fff" }}>
+    <details open={open} style={{ margin: "4px 0 8px", border: "1px solid #e2e8f0", borderRadius: "10px", padding: "10px 14px", background: "#fff" }}>
       <summary style={{ cursor: "pointer", fontWeight: 600, fontSize: "12px" }}>Shipping {gbp(s.ship)} / {gbp(s.shipMed ?? 2.7)} · packaging {gbp(s.misc)} / {gbp(s.miscMed ?? 0.35)} by weight · fee category automatic</summary>
       <div style={{ display: "flex", flexWrap: "wrap", gap: "12px", marginTop: "10px" }}>
         {field("ship", "Shipping under 2 kg £", "0.01")}
@@ -790,15 +814,16 @@ type ListingDetails = { priceFrom?: string; price?: string; category?: string; i
 // Every listing row is a side-by-side comparison at a glance (photo, title, size, pack, price, profit); a click opens the
 // full comparison table and the profit breakdown. Filter: profitable listings by default, all on request.
 
-export type ListingFilter = "profitable" | "all";
+export type ListingFilter = "profitable" | "loss" | "all";
 
 const isProfitable = (k: ListingProfit) => !!(k.ok && k.calc && k.calc.net > 0);
-// A listing without a £ price yet may still be profitable: it stays in the Profitable view with its Get price button.
+// A listing without a £ price yet shows only under All (owner, 3 Dec 2026 15:14), with its Get price button.
 const needsPrice = (k: ListingProfit) => !Number.isFinite(k.listingPrice);
-const showInProfitable = (k: ListingProfit) => isProfitable(k) || needsPrice(k);
+const isLoss = (k: ListingProfit) => !!(k.ok && k.calc && k.calc.net <= 0);
+const showUnder = (f: ListingFilter, k: ListingProfit) => (f === "all" ? true : f === "profitable" ? isProfitable(k) : isLoss(k));
 
 export function productHasProfit(result: AmazonMatchRow, sup: SupplierCost, s: ProfitSettings): boolean {
-  return brandAndSizeMatches(result).some((c) => showInProfitable(listingProfit(result, c, sup, s)));
+  return brandAndSizeMatches(result).some((c) => isProfitable(listingProfit(result, c, sup, s)));
 }
 
 // Size as written in the Amazon title ("4 x 120ml", "500ml", "Pack of 6"), for the side-by-side chips.
@@ -966,7 +991,8 @@ function ProductCard({
   const profits = matches.map((c) => listingProfit(result, c, sup, profit));
   const profitableCount = profits.filter(isProfitable).length;
   const priceless = profits.filter(needsPrice).length;
-  const shown = matches.map((c, i) => [c, profits[i]] as const).filter(([, k]) => filter === "all" || showInProfitable(k));
+  const lossCount = profits.filter(isLoss).length;
+  const shown = matches.map((c, i) => [c, profits[i]] as const).filter(([, k]) => showUnder(filter, k));
   const [zoom, setZoom] = useState<AmazonSearchCandidate | null>(null);
   const selected = new Set(result.selectedCandidateKeys ?? []);
   const shownKeys = shown.map(([c]) => candidateKeyOf(c));
@@ -990,8 +1016,9 @@ function ProductCard({
           <div className="pc-head-tools">
             {matches.length ? (
               <div className="pc-seg" role="group" aria-label="Matches shown for this product" title="This product only">
-                <button type="button" aria-pressed={filter === "profitable"} onClick={() => setFilter("profitable")}>Profitable ({profitableCount}{priceless ? ` + ${priceless} need a price` : ""})</button>
-                <button type="button" aria-pressed={filter === "all"} onClick={() => setFilter("all")}>All ({matches.length})</button>
+                <button type="button" aria-pressed={filter === "profitable"} onClick={() => setFilter("profitable")}>Profitable ({profitableCount})</button>
+                <button type="button" aria-pressed={filter === "loss"} onClick={() => setFilter("loss")}>Not profitable ({lossCount})</button>
+                <button type="button" aria-pressed={filter === "all"} onClick={() => setFilter("all")}>All ({matches.length}{priceless ? `, ${priceless} no price` : ""})</button>
               </div>
             ) : null}
             {noPrice.length && extensionReady ? (
@@ -1007,7 +1034,7 @@ function ProductCard({
             <p className="pc-empty">{result.message || "No listing with the same brand and size was found."}</p>
           ) : null}
           {!pending && matches.length && !shown.length ? (
-            <p className="pc-empty">No profitable listing at these prices. <button type="button" className="pc-linkbtn" onClick={() => setFilter("all")}>Show all {matches.length}</button></p>
+            <p className="pc-empty">{filter === "profitable" ? "No profitable listing at these prices." : "No listing at a loss."}{priceless ? ` ${priceless} listing(s) have no price yet.` : ""} <button type="button" className="pc-linkbtn" onClick={() => setFilter("all")}>Show all {matches.length}</button></p>
           ) : null}
           {shown.map(([candidate, k]) => {
             const key = candidateKeyOf(candidate);
@@ -1562,6 +1589,16 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
   const [regalSheet, setRegalSheet] = useState<RegalSheet | null>(null);
   // Default: only products (and listings) that make a profit (owner, 3 Dec 2026); "All" shows everything.
   const [listingFilter, setListingFilter] = useState<ListingFilter>("profitable");
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [singleOpen, setSingleOpen] = useState(false);
+  const [sheetCfg, setSheetCfgState] = useState<SheetCfg>(() => {
+    const envUrl = process.env.NEXT_PUBLIC_SHEET_URL || "";
+    try { return { url: envUrl, pin: "", ...JSON.parse(window.localStorage.getItem("finder.sheet") || "{}") }; } catch { return { url: envUrl, pin: "" }; }
+  });
+  function setSheetCfg(next: SheetCfg) {
+    setSheetCfgState(next);
+    try { window.localStorage.setItem("finder.sheet", JSON.stringify(next)); } catch { /* per browser only */ }
+  }
   const [sideOpen, setSideOpen] = useState<boolean>(() => {
     try { return window.localStorage.getItem("finder.side") !== "closed"; } catch { return true; }
   });
@@ -1709,6 +1746,12 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
   // search runs in the owner's own browser through Claude (agent/README.md). Set NEXT_PUBLIC_SERVER_SEARCH=1 to
   // bring the server search back.
   const serverSearch = process.env.NEXT_PUBLIC_SERVER_SEARCH === "1";
+
+  function stopSearch() {
+    controllerRef.current?.abort();
+    gateStop.current = true;
+    if (!serverSearch) window.postMessage({ source: "finder-page", type: "FINDER_STOP" }, window.location.origin);
+  }
 
   // One typed product: made into a one-row file, so it gets the same search, table, profit and sheet saving.
   function runSingleItem(item: SingleItem) {
@@ -2131,16 +2174,27 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
           <span className="brand-name">finder<span>app</span></span>
         </Link>
         <ToolNavigation active="amazon" buildVersion={buildVersion} />
+        <button type="button" className="finder-toggle" onClick={() => setSettingsOpen(true)} title="Google Sheet link, profit settings, search options">
+          <Settings size={17} aria-hidden="true" /><span>Settings</span>
+        </button>
       </header>
+      {settingsOpen ? (
+        <SettingsPopup onClose={() => setSettingsOpen(false)} cfg={sheetCfg} onCfg={setSheetCfg} profit={profitSettings} onProfit={updateProfitSettings}
+          supplierGate={supplierGate} onSupplierGate={setSupplierGate} running={isRunning} />
+      ) : null}
 
       <div className="finder-shell">
         {/* Everything except the results lives in this panel (owner, 3 Dec 2026): it can be hidden for more room. */}
-        <aside id="finder-side" className="finder-side" aria-label="Search, settings and saving" hidden={!sideOpen}>
-          <details className="side-section" open>
-            <summary>Search a file</summary>
-            <p className={`side-status ${extVersion ? "ok" : "warn"}`}>
-              {serverSearch ? "Server search" : extVersion ? `Chrome extension connected (v${extVersion})` : "Chrome extension not found: install it, then reload this page."}
-            </p>
+        <aside id="finder-side" className="finder-side" aria-label="Search and saving" hidden={!sideOpen}>
+          {/* Used every time: file + Start, the matches filter, Google Sheet, download. Less used: behind "More". One-time
+              setup: the Settings popup (owner, 3 Dec 2026 15:14). */}
+          <section className="side-section side-static">
+            <div className="side-title">
+              <strong>Supplier file</strong>
+              <span className={`side-dot ${extVersion || serverSearch ? "ok" : "warn"}`} title={extVersion ? `Chrome extension v${extVersion} connected` : "Chrome extension not found"}>
+                {extVersion ? `extension v${extVersion}` : serverSearch ? "server" : "no extension"}
+              </span>
+            </div>
           {source ? (
                 <div className="source-card amazon-source-card">
                   <div className="source-file-icon" aria-hidden="true">
@@ -2210,84 +2264,66 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
             </div>
               </details>
             ) : null}
-            {!serverSearch ? (
-              <label className="side-check">
-                <input type="checkbox" checked={supplierGate} onChange={(e) => setSupplierGate(e.target.checked)} disabled={isRunning} />
-                No photo in the file: check regalsales.co.uk first, skip what Regal does not list
-              </label>
-            ) : null}
-            {source && queueSize > 0 ? <p className="side-muted">{queueSize} unique {queueSize === 1 ? "product" : "products"} to search</p> : null}
             {isRunning ? (
-              <button type="button" className="secondary-button side-wide" onClick={() => { controllerRef.current?.abort(); gateStop.current = true; if (!serverSearch) window.postMessage({ source: "finder-page", type: "FINDER_STOP" }, window.location.origin); }}>Stop</button>
+              <button type="button" className="secondary-button side-wide" onClick={stopSearch}>Stop</button>
             ) : (
               <button type="button" className="primary-button start-button side-wide" onClick={() => startMatching()} disabled={!source || isParsing || queueSize === 0}>
-                Start search <ArrowRight size={17} />
+                Start search{source && queueSize > 0 ? ` (${queueSize})` : ""} <ArrowRight size={17} />
               </button>
             )}
+            {!extVersion && !serverSearch ? <p className="side-muted warn-text">Install the Product Finder Chrome extension, then reload this page.</p> : null}
             {errorMessage ? <p className="inline-error" role="alert">{errorMessage}</p> : null}
             {!serverSearch && !isRunning && extStatus ? <p className="side-muted" role="status"><b>{extStatus}</b></p> : null}
+          </section>
+
+          {hasRun ? (
+            <section className="side-section side-static">
+              <strong className="side-label">Matches in every product</strong>
+              <div className="pc-seg pc-seg-full" role="group" aria-label="Matches shown in every product">
+                <button type="button" aria-pressed={listingFilter === "profitable"} onClick={() => setListingFilter("profitable")}>Profitable</button>
+                <button type="button" aria-pressed={listingFilter === "all"} onClick={() => setListingFilter("all")}>All</button>
+              </div>
+              <span className="side-muted">{results.filter((r, i) => r.status !== "pending" && profitableFlags[i]).length} of {results.length} products have a profitable match</span>
+              <strong className="side-label">Google Sheet</strong>
+              <SheetSaver rows={() => sheetRowsFor(results, source, profitSettings, regalCosts, regalSheet)} savedKeys={savedKeys} onSaved={markSaved}
+                cfg={sheetCfg} onOpenSettings={() => setSettingsOpen(true)} />
+              <button type="button" className="secondary-button export-button side-wide" onClick={() => downloadSelected(results, uploadedFile?.name ?? "amazon-matches", profitSettings, regalCosts)} disabled={!selectedTotal}>
+                <Download size={15} aria-hidden="true" /> Download ticked ({selectedTotal})
+              </button>
+            </section>
+          ) : null}
+
+          <details className="side-section side-more">
+            <summary>More</summary>
+            <button type="button" className="text-button side-linkbtn" onClick={() => setSingleOpen((v) => !v)} aria-expanded={singleOpen}>
+              {singleOpen ? "Hide: search one product" : "Search one product"}
+            </button>
+            {singleOpen ? <AmazonSingleItemTest onRun={runSingleItem} disabled={isRunning} extensionReady={!!extVersion || serverSearch} /> : null}
+            {hasRun ? (
+              <>
+                <button type="button" className="text-button side-linkbtn" onClick={() => downloadResults(results, uploadedFile?.name ?? "amazon-matches")} disabled={!results.length}>
+                  Download all results (CSV)
+                </button>
+                <button type="button" className="text-button side-linkbtn" onClick={() => downloadSupplierPhotos(results, uploadedFile?.name ?? "supplier")}>
+                  Supplier file with photos ({results.filter((r) => r.supplierImageFrom).length} found)
+                </button>
+              </>
+            ) : null}
             <label className="side-link">
               <Upload size={13} aria-hidden="true" /> Open a results file (.json)
               <input type="file" accept=".json,application/json" style={{ display: "none" }} onChange={openResultsFile} disabled={isRunning} />
             </label>
           </details>
-
-          <details className="side-section">
-            <summary>Search one product</summary>
-            <AmazonSingleItemTest onRun={runSingleItem} disabled={isRunning} extensionReady={!!extVersion || serverSearch} />
-          </details>
-
-          {hasRun ? (
-            <>
-              <section className="side-section side-static">
-                <SheetSaver rows={() => sheetRowsFor(results, source, profitSettings, regalCosts, regalSheet)} savedKeys={savedKeys} onSaved={markSaved}
-                  filter={listingFilter} onFilter={setListingFilter} productsWithProfit={results.filter((r, i) => r.status !== "pending" && profitableFlags[i]).length} productCount={results.length} />
-              </section>
-              <details className="side-section">
-                <summary>Downloads</summary>
-                <button type="button" className="primary-button export-button side-wide" onClick={() => downloadSelected(results, uploadedFile?.name ?? "amazon-matches", profitSettings, regalCosts)} disabled={!selectedTotal}>
-                  <Download size={15} aria-hidden="true" /> Selected listings ({selectedTotal})
-                </button>
-                <button type="button" className="secondary-button export-button side-wide" onClick={() => downloadResults(results, uploadedFile?.name ?? "amazon-matches")} disabled={!results.length}>
-                  <Download size={15} aria-hidden="true" /> All results (CSV)
-                </button>
-                <button type="button" className="text-button" onClick={() => downloadSupplierPhotos(results, uploadedFile?.name ?? "supplier")}>
-                  Supplier file with photos ({results.filter((r) => r.supplierImageFrom).length} found)
-                </button>
-              </details>
-            </>
-          ) : null}
-
-          <details className="side-section">
-            <summary>Profit settings</summary>
-            <ProfitSettingsBar s={profitSettings} onChange={updateProfitSettings} />
-          </details>
-
-          <details className="side-section">
-            <summary>How the search works</summary>
-            <p className="side-muted">
-              For each product: brand + title + size, then brand + size, then brand + size + pack + title (and the brand as Amazon spells it). Brand and size must match and the listing must share at least one product word; a different pack size is the same product. Every results page is read. Selling price = lowest new offer. Amazon requests stay 3 seconds apart in a pinned Amazon tab in your Chrome; a CAPTCHA stops the run. Up to {MAX_PRODUCTS_PER_RUN} products per run.
-            </p>
-          </details>
         </aside>
 
         <section className="finder-main" aria-label="Search results">
-        {isRunning ? (
-            <div className="progress-card amazon-progress-card" role="status" aria-live="polite">
-              <div className="progress-topline">
-                <div className="progress-title-wrap">
-                  <span className="progress-spinner"><Clock3 size={15} /></span>
-                  <div>
-                    <strong>Searching Amazon UK</strong>
-                    <span>{!serverSearch ? (progress.activeProducts[0]?.title ? `Now: ${progress.activeProducts[0].title}` : extStatus) : (activeProgressLabel || "Preparing Amazon search queries")}</span>
-                  </div>
-                </div>
-                <button type="button" className="text-button" onClick={() => { controllerRef.current?.abort(); gateStop.current = true; if (!serverSearch) window.postMessage({ source: "finder-page", type: "FINDER_STOP" }, window.location.origin); }}>Stop</button>
-              </div>
-              <div className="progress-track" aria-label={`${progress.completed} of ${progress.total} products checked`}>
-                <span style={{ width: `${progress.total ? (progress.completed / progress.total) * 100 : 0}%` }} />
-              </div>
-              <p className="progress-footnote">{progress.completed} of {progress.total} products checked. Amazon searches remain at least 3 seconds apart, in a pinned Amazon tab in your Chrome (leave it open). A result is not saved until you download it.</p>
+          {isRunning ? (
+            <div className="finder-progress" role="status" aria-live="polite">
+              <Clock3 size={15} aria-hidden="true" />
+              <strong>{progress.completed} of {progress.total}</strong>
+              <span className="finder-progress-text">{!serverSearch ? (progress.activeProducts[0]?.title ? `Now: ${progress.activeProducts[0].title}` : extStatus) : (activeProgressLabel || "Preparing")}</span>
+              <span className="finder-progress-track"><span style={{ width: `${progress.total ? (progress.completed / progress.total) * 100 : 0}%` }} /></span>
+              <button type="button" className="pc-small-btn" onClick={stopSearch}>Stop</button>
             </div>
           ) : null}
           {hasRun ? (
@@ -2321,7 +2357,7 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
               <span className="empty-icon"><ExternalLink size={18} /></span>
               <div>
                 <strong>Your Amazon comparison will appear here</strong>
-                <p>Upload a supplier file in the panel and press Start search, or search one product.</p>
+                <p>Add a supplier file in the panel and press Start search. To search one product, open More in the panel.</p>
               </div>
             </div>
           )}
