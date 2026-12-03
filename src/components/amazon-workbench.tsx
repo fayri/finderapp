@@ -765,6 +765,10 @@ function BigImage({ src, label }: { src: string; label: string }) {
   );
 }
 
+// Listings per product before the table scrolls inside its box (~6 rows of 64 px photos + header).
+const SCROLL_AFTER = 6;
+const SCROLL_HEIGHT = 640;
+
 type ListingDetails = { price?: string; category?: string; image?: string; error?: string };
 
 function MatchResultsTable({
@@ -780,6 +784,7 @@ function MatchResultsTable({
   extensionReady: boolean;
 }) {
   const [open, setOpen] = useState<string | null>(null);
+  const [showAll, setShowAll] = useState(false);
   const [fetching, setFetching] = useState<Set<string>>(new Set());
   const matches = brandAndSizeMatches(result);
   const selected = new Set(result.selectedCandidateKeys ?? []);
@@ -788,7 +793,8 @@ function MatchResultsTable({
   const pending = result.status === "pending";
   const cell: React.CSSProperties = { padding: "8px 6px", verticalAlign: "middle", borderBottom: "1px solid #eef2f6" };
   const num: React.CSSProperties = { ...cell, textAlign: "right", whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" };
-  const head: React.CSSProperties = { padding: "8px 6px", textAlign: "left", fontSize: "11px", fontWeight: 600, color: "#64748b", whiteSpace: "nowrap" };
+  // Header stays visible while the listings scroll inside their box (owner, 3 Dec 2026).
+  const head: React.CSSProperties = { padding: "8px 6px", textAlign: "left", fontSize: "11px", fontWeight: 600, color: "#64748b", whiteSpace: "nowrap", position: "sticky", top: 0, zIndex: 2, background: "#f8fafc", boxShadow: "inset 0 -1px 0 #e2e8f0" };
   const headN: React.CSSProperties = { ...head, textAlign: "right" };
   const profits = matches.map((c) => listingProfit(result, c, sup, profit));
   const nets = profits.filter((k) => k.ok && k.calc).map((k) => k.calc!.net);
@@ -812,6 +818,12 @@ function MatchResultsTable({
         <span>Fee category: {category ? `${feeShort(presetFor(category))} (from Amazon: ${category.split(" > ").slice(0, 2).join(" > ")})` : `${feeShort(profit.preset)} (default: no Amazon category yet)`}</span>
         {Number.isFinite(bestNet) ? <span style={{ color: bestNet > 0 ? "#0f7a3d" : "#b42318" }}>Best net {gbp(bestNet)}</span> : null}
         {matches.length ? <span>{keys.filter((key) => selected.has(key)).length} selected</span> : null}
+        {matches.length > SCROLL_AFTER ? (
+          <button type="button" onClick={() => setShowAll((v) => !v)}
+            style={{ fontSize: "12px", padding: "2px 8px", border: "1px solid #cbd5e1", borderRadius: "6px", background: "#fff", cursor: "pointer" }}>
+            {showAll ? "Scroll in a box" : `Show all ${matches.length}`}
+          </button>
+        ) : null}
         {noPrice.length && extensionReady ? (
           <button type="button" disabled={noPrice.every((a) => fetching.has(a))} onClick={() => fetchDetails(noPrice)}
             style={{ fontSize: "12px", padding: "2px 8px", border: "1px solid #cbd5e1", borderRadius: "6px", background: "#fff", cursor: "pointer" }}>
@@ -827,7 +839,11 @@ function MatchResultsTable({
         </p>
       ) : null}
       {matches.length ? (
-        <div style={{ overflowX: "auto" }}>
+        <div
+          style={{ overflowX: "auto", ...(matches.length > SCROLL_AFTER && !showAll ? { maxHeight: `${SCROLL_HEIGHT}px`, overflowY: "auto", border: "1px solid #e2e8f0", borderRadius: "8px" } : {}) }}
+          aria-label={`Amazon listings for ${result.title}`}
+          tabIndex={matches.length > SCROLL_AFTER && !showAll ? 0 : undefined}
+        >
           <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "13px", minWidth: "1040px" }}>
             <thead>
               <tr style={{ backgroundColor: "#f8fafc" }}>
