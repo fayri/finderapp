@@ -723,7 +723,7 @@ function SettingsPopup({ onClose, cfg, onCfg, profit, onProfit, supplierGate, on
           <h3>Search</h3>
           <label className="side-check">
             <input type="checkbox" checked={supplierGate} onChange={(e) => onSupplierGate(e.target.checked)} disabled={running} />
-            Rows with no photo in the file: check regalsales.co.uk by EAN first, and skip what Regal does not list
+            A product with no photo in the file: check regalsales.co.uk by EAN just before searching it, and skip it if Regal does not list it
           </label>
         </section>
         <section>
@@ -1597,6 +1597,7 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
   // Default: only products (and listings) that make a profit (owner, 3 Dec 2026); "All" shows everything.
   const [listingFilter, setListingFilter] = useState<ListingFilter>("profitable");
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const segRun = useRef<{ offset: number; total: number; resolve: (state: string) => void } | null>(null);
   const [singleOpen, setSingleOpen] = useState(false);
   const [sheetCfg, setSheetCfgState] = useState<SheetCfg>(() => {
     const envUrl = process.env.NEXT_PUBLIC_SHEET_URL || "";
@@ -1679,10 +1680,17 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
         });
       }
       if (m.type === "FINDER_PROGRESS" || m.type === "FINDER_RESULTS" || m.type === "FINDER_ERROR") extAnswered.current = true;
+      if (m.type === "FINDER_ERROR" && segRun.current) { const seg = segRun.current; segRun.current = null; seg.resolve("error"); }
       if (m.type === "FINDER_PROGRESS") {
         const state = String(m.state || "");
-        const done = Number(m.done || 0), total = Number(m.total || 0);
+        const seg = segRun.current;
+        const done = Number(m.done || 0) + (seg?.offset ?? 0), total = seg?.total ?? Number(m.total || 0);
         setProgress({ completed: done, total, activeProducts: m.current ? [{ key: "ext", title: String(m.current), stage: "search" }] : [] });
+        if (seg && state !== "running" && state !== "stopping") {
+          segRun.current = null;
+          seg.resolve(state);
+          if (state === "done") return; // the page carries on with the next products
+        }
         const where = m.deliver ? ` · deliver to ${String(m.deliver)}` : "";
         if (state === "running") { setIsRunning(true); setExtStatus(`Searching in your Chrome${where}`); }
         else if (state === "stopping") { setIsRunning(true); setExtStatus("Stopping: finishing the Amazon page that is loading…"); }
@@ -1791,41 +1799,68 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
       setHasRun(true);
       setIsRunning(true);
       gateStop.current = false;
-      let toSearch = queue;
-      const noPhoto = supplierGate ? queue.filter((p) => !p.regalImageUrl && p.ean) : [];
-      if (noPhoto.length) {
-        const skipped = new Set<string>();
-        for (const [i, p] of noPhoto.entries()) {
-          if (gateStop.current) break;
-          setExtStatus(`Checking regalsales.co.uk for products with no photo in your file: ${i + 1} of ${noPhoto.length} (about 10 s each)…`);
-          const site = await checkSupplierSite(p.ean, () => gateStop.current);
-          const url = regalSearchUrl(p.ean);
-          if (site.status === "found") p.regalImageUrl = site.imageUrl || p.regalImageUrl;
-          else skipped.add(p.key);
-          const message = site.status === "missing" ? "REGALSALES.CO.UK has no data for this EAN: not searched on Amazon."
-            : site.status === "failed" ? `Could not check regalsales.co.uk for this EAN (${site.note}): not searched on Amazon.` : "";
-          setResults((cur) => cur.map((row) => row.key !== p.key ? row : site.status === "found"
-            ? { ...row, regalImageUrl: p.regalImageUrl, supplierImageFrom: site.imageUrl ? "supplier website (regalsales.co.uk)" : undefined, supplierSite: { status: "found", url, note: site.note } }
-            : { ...row, status: "not-found", message, supplierSite: { status: site.status, url, note: site.note } }));
-        }
-        if (gateStop.current) { setIsRunning(false); setExtStatus("Stopped while checking the supplier website."); return; }
-        toSearch = queue.filter((p) => !skipped.has(p.key));
-        if (!toSearch.length) { setIsRunning(false); setExtStatus("No product left to search: none of them is on regalsales.co.uk."); return; }
-      }
-      setExtStatus("Starting the search in your Chrome…");
-      setProgress({ completed: 0, total: toSearch.length, activeProducts: [] });
-      extAnswered.current = false;
-      window.setTimeout(() => {
-        if (extAnswered.current) return;
-        extAnswered.current = true;
+      // Regal check only for a product with no photo, right before that product is searched (owner, 3 Dec 2026 15:58:
+      // no checking up front). Products with a photo go to the extension in one run; the run pauses only at a product
+      // with no photo, checks regalsales.co.uk for it, then carries on (or skips it if Regal does not list it).
+      const total = queue.length;
+      let offset = 0, searched = 0;
+      const runBatch = (batch: typeof queue) => new Promise<string>((resolve) => {
+        segRun.current = { offset, total, resolve };
+        setExtStatus(offset ? "Searching in your Chrome…" : "Starting the search in your Chrome…");
+        extAnswered.current = false;
+        window.setTimeout(() => {
+          if (extAnswered.current || segRun.current?.resolve !== resolve) return;
+          extAnswered.current = true;
+          segRun.current = null;
+          setIsRunning(false);
+          setErrorMessage("The Chrome extension did not answer. Reload this page (Ctrl+F5) and press Start search again. If it still does not answer: in chrome://extensions check that Product Finder (1.6.2) is switched on, press its Reload button, then reload this page.");
+          setResults((cur) => cur.map((row) => (row.status === "pending" ? { ...row, status: "error", message: "Not searched: the Chrome extension did not answer." } : row)));
+          resolve("error");
+        }, 60000); // the extension answers once its Amazon tab has loaded (it gives up itself after 45 s)
+        window.postMessage({
+          source: "finder-page", type: "FINDER_START",
+          products: batch.map((p) => ({ row: p.rowNumber, title: p.title, size: p.size, pack: p.pack, ean: p.ean, image: p.regalImageUrl, brand: p.brand, cost: p.cost ?? "" })),
+        }, window.location.origin);
+      });
+      const stopHere = () => {
         setIsRunning(false);
-        setErrorMessage("The Chrome extension did not answer. Reload this page (Ctrl+F5) and press Start search again. If it still does not answer: in chrome://extensions check that Product Finder (1.6.2) is switched on, press its Reload button, then reload this page.");
-        setResults((cur) => cur.map((row) => (row.status === "pending" ? { ...row, status: "error", message: "Not searched: the Chrome extension did not answer." } : row)));
-      }, 60000); // the extension answers once its Amazon tab has loaded (it gives up itself after 45 s)
-      window.postMessage({
-        source: "finder-page", type: "FINDER_START",
-        products: toSearch.map((p) => ({ row: p.rowNumber, title: p.title, size: p.size, pack: p.pack, ean: p.ean, image: p.regalImageUrl, brand: p.brand, cost: p.cost ?? "" })),
-      }, window.location.origin);
+        setExtStatus(`Stopped: ${searched} product(s) searched; the rest were not searched. Press Start search to run again.`);
+        setResults((cur) => cur.map((row) => (row.status === "pending" ? { ...row, status: "error", message: "Not searched: the search stopped." } : row)));
+      };
+      let batch: typeof queue = [];
+      const flush = async () => {
+        if (!batch.length) return true;
+        const n = batch.length;
+        const state = await runBatch(batch);
+        batch = [];
+        if (state !== "done") return false; // stopped, blocked or error: the message handler already said so
+        offset += n; searched += n;
+        return true;
+      };
+      setProgress({ completed: 0, total, activeProducts: [] });
+      for (const [i, p] of queue.entries()) {
+        if (gateStop.current) { stopHere(); return; }
+        if (!supplierGate || p.regalImageUrl || !p.ean) { batch.push(p); continue; }
+        if (!(await flush())) return;
+        if (gateStop.current) { stopHere(); return; }
+        setExtStatus(`Product ${i + 1} of ${total} has no photo: checking regalsales.co.uk…`);
+        setProgress({ completed: offset, total, activeProducts: [{ key: "regal", title: `No photo: checking regalsales.co.uk for ${p.title || p.ean}`, stage: "search" }] });
+        const site = await checkSupplierSite(p.ean, () => gateStop.current);
+        if (gateStop.current) { stopHere(); return; }
+        const url = regalSearchUrl(p.ean);
+        if (site.status === "found") { p.regalImageUrl = site.imageUrl || p.regalImageUrl; batch.push(p); }
+        else offset += 1;
+        const message = site.status === "missing" ? "REGALSALES.CO.UK has no data for this EAN: not searched on Amazon."
+          : site.status === "failed" ? `Could not check regalsales.co.uk for this EAN (${site.note}): not searched on Amazon.` : "";
+        setResults((cur) => cur.map((row) => row.key !== p.key ? row : site.status === "found"
+          ? { ...row, regalImageUrl: p.regalImageUrl, supplierImageFrom: site.imageUrl ? "supplier website (regalsales.co.uk)" : undefined, supplierSite: { status: "found", url, note: site.note } }
+          : { ...row, status: "not-found", message, supplierSite: { status: site.status, url, note: site.note } }));
+      }
+      if (!(await flush())) return;
+      setIsRunning(false);
+      setProgress({ completed: total, total, activeProducts: [] });
+      const skipped = total - searched;
+      setExtStatus(`Finished: ${searched} product(s) searched${skipped ? `, ${skipped} skipped (not on regalsales.co.uk)` : ""}.`);
       return;
     }
     if (!source || !mapping || isRunning) return;
