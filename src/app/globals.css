@@ -2557,3 +2557,6 @@ label:focus-visible {
 @media (max-width: 760px) { .pc-lb-grid { grid-template-columns: 1fr; } .pc-lb-img { height: 40vh; } }
 
 .export-partial { font-size: 13px; color: #475569; align-self: center; }
+
+.pc-seg-full { display: flex; }
+.pc-seg-full button { flex: 1; }

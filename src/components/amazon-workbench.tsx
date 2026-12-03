@@ -630,7 +630,10 @@ function sheetRowsFor(results: AmazonMatchRow[], source: ParsedSource | null, s:
 // button: they are added to Sheet3. A listing saved once (same EAN + ASIN) is never sent again from this browser.
 const sheetKey = (row: SheetRow) => `${String(row["EAN"] ?? "").replace(/\D/g, "").replace(/^0+/, "")}|${String(row["Ref. ASIN"] ?? "")}`;
 
-function SheetSaver({ rows, savedKeys, onSaved }: { rows: () => SheetRow[]; savedKeys: Set<string>; onSaved: (keys: string[]) => void }) {
+function SheetSaver({ rows, savedKeys, onSaved, filter, onFilter, productsWithProfit, productCount }: {
+  rows: () => SheetRow[]; savedKeys: Set<string>; onSaved: (keys: string[]) => void;
+  filter: ListingFilter; onFilter: (f: ListingFilter) => void; productsWithProfit: number; productCount: number;
+}) {
   const envUrl = process.env.NEXT_PUBLIC_SHEET_URL || "";
   const [cfg, setCfg] = useState<{ url: string; pin: string }>(() => {
     try { return { url: envUrl, pin: "", ...JSON.parse(window.localStorage.getItem("finder.sheet") || "{}") }; } catch { return { url: envUrl, pin: "" }; }
@@ -670,7 +673,14 @@ function SheetSaver({ rows, savedKeys, onSaved }: { rows: () => SheetRow[]; save
   const input: React.CSSProperties = { padding: "5px 7px", border: "1px solid #cbd5e1", borderRadius: "6px", fontSize: "12px", width: "100%", boxSizing: "border-box" };
   const busy = state.step === "checking" || state.step === "saving";
   return (
-    <aside className="sheet-dock" aria-label="Save to Google Sheet">
+    <aside className="sheet-dock" aria-label="Results settings and Google Sheet">
+      <strong style={{ fontSize: "13px" }}>Matches in every product</strong>
+      <div className="pc-seg pc-seg-full" role="group" aria-label="Matches shown in every product">
+        <button type="button" aria-pressed={filter === "profitable"} onClick={() => onFilter("profitable")}>Profitable</button>
+        <button type="button" aria-pressed={filter === "all"} onClick={() => onFilter("all")}>All</button>
+      </div>
+      <span style={{ fontSize: "11px", color: "#64748b" }}>{productsWithProfit} of {productCount} products have a profitable (or not yet priced) match. Each product also has its own filter.</span>
+      <hr style={{ border: 0, borderTop: "1px solid #e2e8f0", margin: "2px 0" }} />
       <strong style={{ fontSize: "13px" }}>Google Sheet (Sheet3)</strong>
       <span style={{ fontSize: "12px", color: "#475569" }}>
         {pending.length} ticked to add{alreadySaved ? ` · ${alreadySaved} already saved` : ""}
@@ -977,7 +987,7 @@ function ProductCard({
           </div>
           <div className="pc-head-tools">
             {matches.length ? (
-              <div className="pc-seg" role="group" aria-label="Show listings">
+              <div className="pc-seg" role="group" aria-label="Matches shown for this product" title="This product only">
                 <button type="button" aria-pressed={filter === "profitable"} onClick={() => setFilter("profitable")}>Profitable ({profitableCount}{priceless ? ` + ${priceless} need a price` : ""})</button>
                 <button type="button" aria-pressed={filter === "all"} onClick={() => setFilter("all")}>All ({matches.length})</button>
               </div>
@@ -2069,8 +2079,8 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
   const queueSize = uniqueProducts(products).length;
   const selectedTotal = results.reduce((sum, result) => sum + selectedListings(result).length, 0);
   const profitableFlags = results.map((r) => r.status === "pending" || productHasProfit(r, supplierCostFor(r, regalCosts, profitSettings), profitSettings));
-  const profitableProducts = profitableFlags.filter(Boolean).length;
-  const visibleResults = listingFilter === "all" ? results : results.filter((_, i) => profitableFlags[i]);
+  // The global filter never hides a product: it sets which matches every product shows (owner, 3 Dec 2026 14:00).
+  const visibleResults = results;
   const highCount = results.filter((result) => result.status === "high").length;
   const reviewCount = results.filter((result) => result.status === "medium" || result.status === "low").length;
   const notFoundCount = results.filter((result) => result.status === "not-found").length;
@@ -2298,17 +2308,8 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
               <span className="result-count">{results.length} source {results.length === 1 ? "row" : "rows"}</span>
             </div>
             <ProfitSettingsBar s={profitSettings} onChange={updateProfitSettings} />
-            <SheetSaver rows={() => sheetRowsFor(results, source, profitSettings, regalCosts, regalSheet)} savedKeys={savedKeys} onSaved={markSaved} />
-            <div className="pc-filterbar" role="group" aria-label="Show products">
-              <span>Show</span>
-              <div className="pc-seg">
-                <button type="button" aria-pressed={listingFilter === "profitable"} onClick={() => setListingFilter("profitable")}>Profitable ({profitableProducts})</button>
-                <button type="button" aria-pressed={listingFilter === "all"} onClick={() => setListingFilter("all")}>All products ({results.length})</button>
-              </div>
-              {listingFilter === "profitable" && results.length - visibleResults.length > 0 ? (
-                <span className="pc-muted">{results.length - visibleResults.length} product(s) with no profitable listing hidden</span>
-              ) : null}
-            </div>
+            <SheetSaver rows={() => sheetRowsFor(results, source, profitSettings, regalCosts, regalSheet)} savedKeys={savedKeys} onSaved={markSaved}
+              filter={listingFilter} onFilter={setListingFilter} productsWithProfit={results.filter((r, i) => r.status !== "pending" && profitableFlags[i]).length} productCount={results.length} />
             <div className="amazon-results-list" style={{ width: "100%", marginTop: "12px" }}>
               {visibleResults.map((result, resultIndex) => (
                 <ProductCard
