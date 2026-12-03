@@ -295,8 +295,12 @@ function finderRun(PRODUCTS, BRANDS, OPTS) {
     const list = [...found.values()];
     list.sort((a, b) => b.titleHit - a.titleHit || (a.sponsored - b.sponsored));
     // Product page for the closest match (category for the fee, large photo) and for every listing without a £ price.
+    // Product pages: the closest match (category, big photo) and at most 4 more listings without a price; the rest keep
+    // their "Get price" button (owner, 3 Dec: one product with 30+ unpriced listings took minutes before any result).
+    let unpricedRead = 0;
     for (const [i, c] of list.entries()) {
       if (i > 0 && c.price) continue;
+      if (i > 0 && ++unpricedRead > 4) continue;
       const d = await productDetails(c.asin);
       if (!c.price) { c.price = d.price; c.priceSource = d.price ? (d.priceFrom || "product page") : "no £ price on the product page or other buying options"; }
       if (d.category) { c.category = d.category; c.categorySource = d.category === d.breadcrumb ? "product page breadcrumb" : "Best Sellers Rank"; c.breadcrumb = d.breadcrumb; }

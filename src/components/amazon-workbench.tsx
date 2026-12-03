@@ -1571,6 +1571,9 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
     });
   }
   const gateStop = useRef(false);
+  // Set when Start is sent; cleared by any answer from the extension. No answer in 60 s = the page and the extension
+  // are not talking (extension reloaded or off, page not reloaded): say so instead of waiting on a blank page.
+  const extAnswered = useRef(true);
   const [supplierGate, setSupplierGate] = useState(true);
   const [progress, setProgress] = useState<AmazonProgress>(initialProgress);
   // Product Finder Chrome extension (owner, 2 Dec 2026): the search runs in the user's own Chrome (UK, £).
@@ -1617,6 +1620,7 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
           });
         });
       }
+      if (m.type === "FINDER_PROGRESS" || m.type === "FINDER_RESULTS" || m.type === "FINDER_ERROR") extAnswered.current = true;
       if (m.type === "FINDER_PROGRESS") {
         const state = String(m.state || "");
         const done = Number(m.done || 0), total = Number(m.total || 0);
@@ -1746,6 +1750,14 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
       }
       setExtStatus("Starting the search in your Chrome…");
       setProgress({ completed: 0, total: toSearch.length, activeProducts: [] });
+      extAnswered.current = false;
+      window.setTimeout(() => {
+        if (extAnswered.current) return;
+        extAnswered.current = true;
+        setIsRunning(false);
+        setErrorMessage("The Chrome extension did not answer. Reload this page (Ctrl+F5) and press Start search again. If it still does not answer: in chrome://extensions check that Product Finder (1.6.2) is switched on, press its Reload button, then reload this page.");
+        setResults((cur) => cur.map((row) => (row.status === "pending" ? { ...row, status: "error", message: "Not searched: the Chrome extension did not answer." } : row)));
+      }, 60000); // the extension answers once its Amazon tab has loaded (it gives up itself after 45 s)
       window.postMessage({
         source: "finder-page", type: "FINDER_START",
         products: toSearch.map((p) => ({ row: p.rowNumber, title: p.title, size: p.size, pack: p.pack, ean: p.ean, image: p.regalImageUrl, brand: p.brand, cost: p.cost ?? "" })),
