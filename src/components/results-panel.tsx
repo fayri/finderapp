@@ -1,5 +1,6 @@
 "use client";
 
+import { LOOKUP_BATCH_SIZE } from "@/lib/types";
 import {
   AlertCircle,
   ArrowUpRight,
@@ -96,7 +97,9 @@ export function ResultsPanel({
               <div>
                 <strong>{isRetryingErrors ? "Retrying lookup errors" : "Checking Regal Sales"}</strong>
                 <span>
-                  {progress.completed} of {progress.total} EANs checked
+                  Batch {Math.min(Math.floor(progress.completed / LOOKUP_BATCH_SIZE) + 1, Math.max(1, Math.ceil(progress.total / LOOKUP_BATCH_SIZE)))} of {Math.max(1, Math.ceil(progress.total / LOOKUP_BATCH_SIZE))}
+                  {" · "}{progress.completed.toLocaleString()} of {progress.total.toLocaleString()} EANs checked
+                  {progress.total - progress.completed > 1 ? ` · about ${Math.ceil(((progress.total - progress.completed) * 10) / 60)} min left` : ""}
                   {progress.currentEan ? ` · ${progress.currentEan}` : ""}
                 </span>
               </div>
@@ -146,7 +149,7 @@ export function ResultsPanel({
             </div>
             <div className="result-stat stat-missing">
               <span className="stat-icon"><SearchX size={15} /></span>
-              <span><strong>{notFound}</strong><small>No match</small></span>
+              <span><strong>{notFound}</strong><small>Not on Regal (left out of downloads)</small></span>
             </div>
             <div className="result-stat stat-review">
               <span className="stat-icon"><AlertCircle size={15} /></span>

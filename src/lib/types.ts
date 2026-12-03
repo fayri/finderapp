@@ -1,6 +1,7 @@
-export const MAX_FILE_SIZE_BYTES = 5 * 1024 * 1024;
-export const MAX_ROWS = 500;
-export const MAX_UNIQUE_EANS = 50;
+export const MAX_FILE_SIZE_BYTES = 25 * 1024 * 1024;
+// Any size of supplier sheet (owner, 3 Dec 2026): the page works through it in batches by itself.
+export const MAX_ROWS = 50_000;
+export const LOOKUP_BATCH_SIZE = 50;
 
 export type ResultStatus = "matched" | "not-found" | "invalid" | "error" | "pending";
 export type FileKind = "csv" | "xlsx";

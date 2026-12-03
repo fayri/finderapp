@@ -8,7 +8,7 @@ import { ToolNavigation } from "@/components/tool-navigation";
 import { UploadPanel } from "@/components/upload-panel";
 import { downloadCsv, downloadXlsx, normalizeEan, parseSpreadsheet } from "@/lib/spreadsheet";
 import type { LookupProgress, LookupResult, ParsedSource, ProductResult } from "@/lib/types";
-import { MAX_UNIQUE_EANS } from "@/lib/types";
+import { LOOKUP_BATCH_SIZE } from "@/lib/types";
 
 const emptyProgress: LookupProgress = {
   completed: 0,
@@ -123,6 +123,12 @@ function makeRows(
   });
 }
 
+function formatDuration(seconds: number): string {
+  if (seconds < 90) return `${seconds} seconds`;
+  const h = Math.floor(seconds / 3600), m = Math.round((seconds % 3600) / 60);
+  return h ? `${h} h ${m} min` : `${m} min`;
+}
+
 export function EanWorkbench({ buildVersion }: { buildVersion: string }) {
   const [source, setSource] = useState<ParsedSource | null>(null);
   const [uploadedFile, setUploadedFile] = useState<File | null>(null);
@@ -194,9 +200,18 @@ export function EanWorkbench({ buildVersion }: { buildVersion: string }) {
         setProgress({ completed: index, total: eans.length, currentEan: ean, cooldownSeconds: 0 });
 
         try {
-          const result = await lookupEan(ean, controller.signal, (cooldownSeconds) => {
+          const onCooldown = (cooldownSeconds: number) => {
             setProgress({ completed: index, total: eans.length, currentEan: ean, cooldownSeconds });
-          });
+          };
+          // Long runs (thousands of EANs) meet the odd slow page: one more try after 15 s before marking an error.
+          let result: LookupResult;
+          try {
+            result = await lookupEan(ean, controller.signal, onCooldown);
+          } catch (firstError) {
+            if (firstError instanceof DOMException && firstError.name === "AbortError") throw firstError;
+            await waitFor(15_000, controller.signal);
+            result = await lookupEan(ean, controller.signal, onCooldown);
+          }
           resultsByEan.set(ean, result);
         } catch (error) {
           if (error instanceof DOMException && error.name === "AbortError") break;
@@ -235,10 +250,6 @@ export function EanWorkbench({ buildVersion }: { buildVersion: string }) {
     ) as string[];
     if (!validEans.length) {
       setErrorMessage("No valid EANs were found in that column. Choose another column or check the file.");
-      return;
-    }
-    if (validEans.length > MAX_UNIQUE_EANS) {
-      setErrorMessage(`This run contains ${validEans.length} unique EANs. Choose a file or column with ${MAX_UNIQUE_EANS} or fewer unique EANs.`);
       return;
     }
 
@@ -350,7 +361,7 @@ export function EanWorkbench({ buildVersion }: { buildVersion: string }) {
           <div className="crawl-note">
             <Clock3 size={17} aria-hidden="true" />
             <span>
-              Regal Sales requests a 10-second gap between searches. Pacing is per app instance; if its catalogue blocks server lookups, use the Regal search link. Up to {MAX_UNIQUE_EANS} unique EANs per run.
+              Regal Sales requests a 10-second gap between searches. Pacing is per app instance; if its catalogue blocks server lookups, use the Regal search link. Any size of file: it is checked in batches of {LOOKUP_BATCH_SIZE} EANs one after another, so keep this page open until it finishes. Rows whose EAN Regal does not have are left out of the downloads.
             </span>
           </div>
           <button
@@ -365,7 +376,7 @@ export function EanWorkbench({ buildVersion }: { buildVersion: string }) {
         </div>
         {source && uniqueEanCount > 0 ? (
           <p className="run-estimate">
-            {uniqueEanCount} unique {uniqueEanCount === 1 ? "EAN" : "EANs"} selected · uncached searches may take about {Math.max(0, uniqueEanCount - 1) * 10} seconds or longer.
+            {uniqueEanCount.toLocaleString()} unique {uniqueEanCount === 1 ? "EAN" : "EANs"} · {Math.ceil(uniqueEanCount / LOOKUP_BATCH_SIZE)} {Math.ceil(uniqueEanCount / LOOKUP_BATCH_SIZE) === 1 ? "batch" : "batches"} of up to {LOOKUP_BATCH_SIZE} · about {formatDuration(Math.max(0, uniqueEanCount - 1) * 10)} at Regal&apos;s 10-second pace (faster for EANs checked before).
           </p>
         ) : null}
 

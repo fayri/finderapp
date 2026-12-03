@@ -42,7 +42,7 @@ function findHeaderRow(rows: string[][]): { index: number; headerless: boolean; 
 
 export async function parseSpreadsheet(file: File): Promise<ParsedSource> {
   if (file.size > MAX_FILE_SIZE_BYTES) {
-    throw new Error("Files must be 5 MB or smaller.");
+    throw new Error("Files must be 25 MB or smaller.");
   }
 
   const extension = file.name.split(".").pop()?.toLowerCase();
@@ -85,7 +85,7 @@ export async function parseSpreadsheet(file: File): Promise<ParsedSource> {
   }
 
   if (matrix.length > MAX_ROWS + 10) {
-    throw new Error("This file has too many rows. A maximum of 500 data rows is supported per run.");
+    throw new Error(`This file has more than ${MAX_ROWS.toLocaleString()} rows.`);
   }
 
   const { index: headerIndex, headerless, eanColumn } = findHeaderRow(matrix);
@@ -109,7 +109,7 @@ export async function parseSpreadsheet(file: File): Promise<ParsedSource> {
     throw new Error("No data rows were found below the header.");
   }
   if (rows.length > MAX_ROWS) {
-    throw new Error("A maximum of 500 data rows is supported per run.");
+    throw new Error(`This file has more than ${MAX_ROWS.toLocaleString()} data rows.`);
   }
 
   const detectedColumn = headerless
@@ -146,8 +146,15 @@ function statusLabel(status: ProductResult["status"]): string {
   }
 }
 
+// Rows whose EAN Regal does not have are left out of the downloads (owner, 3 Dec 2026): those products are not on the
+// supplier's site, so they are not searched on Amazon either. Rows that failed for another reason (page not loading,
+// time-out) stay in, marked, so they can be checked again.
+function exportable(results: ProductResult[]): ProductResult[] {
+  return results.filter((result) => result.status !== "not-found");
+}
+
 function exportRows(results: ProductResult[]): string[][] {
-  return results.map((result) =>
+  return exportable(results).map((result) =>
     [
       result.imageUrl,
       result.title,
@@ -211,7 +218,7 @@ export async function downloadXlsx(
   worksheet.addRows(exportRows(results));
   worksheet.autoFilter = {
     from: "A1",
-    to: `F${Math.max(1, results.length + 1)}`,
+    to: `F${Math.max(1, exportable(results).length + 1)}`,
   };
   worksheet.getRow(1).height = 24;
   worksheet.getRow(1).font = { bold: true, color: { argb: "FFFFFFFF" } };
