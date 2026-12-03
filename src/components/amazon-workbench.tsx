@@ -770,318 +770,275 @@ function AsinChip({ asin, url }: { asin: string; url: string }) {
   );
 }
 
-function BigImage({ src, label }: { src: string; label: string }) {
-  const [failed, setFailed] = useState(false);
-  return (
-    <figure style={{ margin: 0, display: "grid", gap: "6px", justifyItems: "center" }}>
-      <figcaption style={{ fontSize: "12px", fontWeight: 600, color: "#475569" }}>{label}</figcaption>
-      <div style={{ width: "min(380px, 42vw)", aspectRatio: "1", background: "#fff", border: "1px solid #e2e8f0", borderRadius: "10px", display: "flex", alignItems: "center", justifyContent: "center", overflow: "hidden" }}>
-        {src && !failed ? (
-          // eslint-disable-next-line @next/next/no-img-element
-          <img src={imageSource(src)} alt={label} onError={() => setFailed(true)} style={{ width: "100%", height: "100%", objectFit: "contain" }} />
-        ) : <span style={{ color: "#94a3b8", fontSize: "13px" }}>{src ? "Image unavailable" : "No image"}</span>}
-      </div>
-    </figure>
-  );
-}
-
-// Listings per product before the table scrolls inside its box (~6 rows of 64 px photos + header).
-const SCROLL_AFTER = 6;
-const SCROLL_HEIGHT = 640;
 
 type ListingDetails = { price?: string; category?: string; image?: string; error?: string };
 
-function MatchResultsTable({
-  result, profit, sup, onToggle, onToggleAll, onOverride, onFetchDetails, extensionReady, savedKeys,
+// ---------- Product card (owner, 3 Dec 2026 12:20): supplier fixed on the left, Amazon listings scroll on the right ----------
+// Every listing row is a side-by-side comparison at a glance (photo, title, size, pack, price, profit); a click opens the
+// full comparison table and the profit breakdown. Filter: profitable listings by default, all on request.
+
+export type ListingFilter = "profitable" | "all";
+
+const isProfitable = (k: ListingProfit) => !!(k.ok && k.calc && k.calc.net > 0);
+
+export function productHasProfit(result: AmazonMatchRow, sup: SupplierCost, s: ProfitSettings): boolean {
+  return brandAndSizeMatches(result).some((c) => isProfitable(listingProfit(result, c, sup, s)));
+}
+
+// Size as written in the Amazon title ("4 x 120ml", "500ml", "Pack of 6"), for the side-by-side chips.
+function amazonSizeText(title: string): string {
+  const t = title || "";
+  const m = t.match(/\d+\s*[x×]\s*\d+(?:[.,]\d+)?\s*(?:ml|cl|l|ltr|g|kg|oz)\b/i) || t.match(/\d+(?:[.,]\d+)?\s*(?:ml|cl|ltr|litres?|l|g|kg|oz)\b/i)
+    || t.match(/\b\d+\s*(?:'s|pk|pack|pcs|sheets?|wipes|rolls?|tablets?|scourers?|sponges?)\b/i);
+  return m ? m[0].replace(/\s+/g, " ") : "—";
+}
+
+function PhotoBox({ src, alt, size, onClick }: { src: string; alt: string; size: number; onClick?: () => void }) {
+  const [failed, setFailed] = useState(false);
+  return (
+    <div className="pc-photo" style={{ width: size, height: size }} onClick={onClick}>
+      {src && !failed ? (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img src={imageSource(src)} alt={alt} loading="lazy" onError={() => setFailed(true)} />
+      ) : <span>{src ? "Photo unavailable" : "No photo"}</span>}
+    </div>
+  );
+}
+
+function SupplierPanel({ result, sup, onSetImage }: { result: AmazonMatchRow; sup: SupplierCost; onSetImage?: (url: string) => void }) {
+  const [pasted, setPasted] = useState("");
+  const kgPack = sup.unitKg ? sup.unitKg * sup.pack : NaN;
+  const facts: [string, string][] = [
+    ["Size", result.size || "—"],
+    ["Pack", String(sup.pack)],
+    ["Pack price", gbp(sup.packPrice)],
+    ["Unit cost", gbp(sup.unit)],
+    ["Weight", sup.unitKg ? `${sup.unitKg.toFixed(3).replace(/0+$/, "").replace(/\.$/, "")} kg each${sup.pack > 1 ? ` · ${kgPack.toFixed(2)} kg pack` : ""}` : "—"],
+    ["Brand", result.brand || "—"],
+    ["EAN", result.ean || "—"],
+  ];
+  return (
+    <aside className="pc-supplier" aria-label={`Supplier product ${result.title}`}>
+      <p className="pc-kicker">Supplier</p>
+      <PhotoBox src={result.regalImageUrl} alt={`Supplier photo: ${result.title}`} size={200} />
+      {result.supplierImageFrom ? <p className="pc-note warn">Photo found: {result.supplierImageFrom}. Check it is the same product.</p> : null}
+      <h3 className="pc-title">{result.title || "No title"}</h3>
+      <dl className="pc-facts">
+        {facts.map(([k, v]) => (<React.Fragment key={k}><dt>{k}</dt><dd>{v}</dd></React.Fragment>))}
+      </dl>
+      <p className="pc-muted">Cost from {sup.source}</p>
+      {result.supplierSite && result.supplierSite.status !== "found" ? (
+        <p className="pc-note bad" role="status">
+          {result.supplierSite.status === "missing" ? "REGALSALES.CO.UK has no data for this EAN" : "Could not check REGALSALES.CO.UK for this EAN"}: not searched on Amazon.{" "}
+          <a href={result.supplierSite.url} target="_blank" rel="noreferrer">Open Regal search <ExternalLink size={11} aria-hidden="true" /></a>
+        </p>
+      ) : !result.regalImageUrl ? (
+        <div className="pc-note bad">
+          No supplier photo found.{" "}
+          {result.ean ? <a href={`https://www.google.com/search?tbm=isch&q=${encodeURIComponent(String(result.ean).replace(/\D/g, ""))}`} target="_blank" rel="noreferrer">By EAN</a> : null}
+          {" · "}
+          <a href={`https://www.google.com/search?tbm=isch&q=${encodeURIComponent(titleWithSize(result.title, result.size).replace(/\(.*?\)|CO:\w+/g, " "))}`} target="_blank" rel="noreferrer">By title</a>
+          {onSetImage ? (
+            <span className="pc-paste">
+              <input type="url" placeholder="Paste photo link" value={pasted} onChange={(e) => setPasted(e.target.value)} />
+              <button type="button" disabled={!/^https:\/\/\S+$/.test(pasted.trim())} onClick={() => onSetImage(pasted.trim())}>Use</button>
+            </span>
+          ) : null}
+        </div>
+      ) : null}
+      <a className="pc-link" href={amazonSearchUrl(result)} target="_blank" rel="noreferrer">Open the Amazon UK search <ExternalLink size={12} aria-hidden="true" /></a>
+    </aside>
+  );
+}
+
+function ComparisonDetail({ result, candidate, k, sup, profit, onOverride, onFetch, fetching, extensionReady }: {
+  result: AmazonMatchRow; candidate: AmazonSearchCandidate; k: ListingProfit; sup: SupplierCost; profit: ProfitSettings;
+  onOverride: (patch: { price?: number; units?: number; preset?: FeePreset }) => void; onFetch: () => void; fetching: boolean; extensionReady: boolean;
+}) {
+  const c = k.calc;
+  const o = result.overrides?.[candidateKeyOf(candidate)] ?? {};
+  const title = candidate.amazonTitle || candidate.title;
+  const url = candidate.asin ? `https://www.amazon.co.uk/dp/${candidate.asin}` : candidate.productUrl;
+  const rows: [string, React.ReactNode, React.ReactNode][] = [
+    ["Title", result.title, title],
+    ["Brand", result.brand || "—", (title.match(new RegExp((result.brand || "").replace(/[^A-Za-z0-9]/g, "").split("").join("[^A-Za-z0-9]?"), "i")) || [""])[0] || "—"],
+    ["Size", result.size || "—", amazonSizeText(title)],
+    ["Pack", `${sup.pack}`, `${k.amazonPack} (${k.mode === "same" ? "same pack" : "different: costed per unit"})`],
+    ["Price", `${gbp(sup.packPrice)} pack · ${gbp(sup.unit)} unit`, `${Number.isFinite(k.listingPrice) ? gbp(k.listingPrice) : "no £ price"}${candidate.buyBox && candidate.buyBox !== candidate.price ? ` (Buy Box ${candidate.buyBox})` : ""}`],
+    ["Code", `EAN ${result.ean || "—"}`, <AsinChip key="asin" asin={candidate.asin} url={url} />],
+    ["Weight", sup.unitKg ? `${sup.unitKg} kg each` : "—", `${k.weight.kg != null ? `about ${k.weight.kg} kg parcel` : "assumed under 2 kg"} (${k.weight.why})`],
+    ["Category", "—", candidate.category || "not read yet"],
+  ];
+  const breakdown: [string, string][] = c ? [
+    ["Costed as", k.modeText],
+    [k.mode === "same" ? "Selling price (inc VAT)" : `Unit price ${gbp(k.listingPrice)} ÷ ${k.amazonPack}`, gbp(c.price)],
+    [`Referral fee ${c.refPct}%${c.referralMin ? " (minimum)" : ""} · ${feeShort(k.preset)}`, gbp(c.referral)],
+    [profit.dsfOn === false ? "Digital services fee (off)" : `Digital services fee ${profit.dsfPct}%`, gbp(c.dsf)],
+    ["VAT on the sale", gbp(c.vat)],
+    [k.mode === "same" ? `Product cost (supplier pack of ${sup.pack})` : `Unit cost ${gbp(sup.packPrice)} ÷ ${sup.pack}`, gbp(c.cog)],
+    [`Shipping (${k.weight.slot === "small" ? "under 2 kg" : k.weight.slot === "medium" ? "2–15 kg" : "over 15 kg"} slab)`, gbp(c.ship)],
+    [`Packaging (${k.weight.slot === "small" ? "under 2 kg" : "2 kg and over"} slab)`, gbp(c.misc)],
+    ["Total cost", gbp(c.totalCost)],
+    ["Net profit", gbp(c.net)],
+    ["Margin / ROI", `${pc(c.margin)} / ${pc(c.roi)}`],
+    ["Break-even price", gbp(c.breakEven)],
+    [`Max buy for ${profit.targetRoi}% ROI`, gbp(c.maxBuy)],
+  ] : [];
+  return (
+    <div className="pc-detail" onClick={(e) => e.stopPropagation()}>
+      <table className="pc-compare">
+        <thead><tr><th /><th>Supplier</th><th>Amazon</th></tr></thead>
+        <tbody>
+          <tr><th>Photo</th>
+            <td><PhotoBox src={result.regalImageUrl} alt="Supplier photo" size={240} /></td>
+            <td><PhotoBox src={largeAmazonImage(candidate)} alt={`Amazon photo ${candidate.asin}`} size={240} /></td></tr>
+          {rows.map(([label, a, b]) => <tr key={label}><th>{label}</th><td>{a}</td><td>{b}</td></tr>)}
+        </tbody>
+      </table>
+      <div className="pc-detail-bottom">
+        <div className="pc-edit">
+          <label>Selling price £
+            <input type="number" step="0.01" min="0" defaultValue={o.price ?? (Number.isFinite(parsePounds(candidate.price)) ? parsePounds(candidate.price) : "")}
+              onChange={(e) => onOverride({ price: parseFloat(e.target.value) || undefined })} />
+          </label>
+          <label>Pieces in the Amazon listing
+            <input type="number" step="1" min="1" defaultValue={k.amazonPack} onChange={(e) => onOverride({ units: parseInt(e.target.value, 10) || undefined })} />
+          </label>
+          <label>Fee category
+            <select value={k.preset} onChange={(e) => onOverride({ preset: e.target.value as FeePreset })}>
+              {Object.entries(PRESETS).map(([pk, p]) => <option key={pk} value={pk}>{p.name}</option>)}
+            </select>
+          </label>
+          <span className="pc-muted">{k.presetFrom}</span>
+          {candidate.asin && extensionReady ? (
+            <button type="button" className="pc-small-btn" disabled={fetching} onClick={onFetch}>{fetching ? "Reading product page…" : "Refresh price & category"}</button>
+          ) : null}
+        </div>
+        {c ? (
+          <table className="pc-breakdown"><tbody>
+            {breakdown.map(([label, value]) => <tr key={label} className={label === "Net profit" ? "pc-total" : ""}><td>{label}</td><td>{value}</td></tr>)}
+          </tbody></table>
+        ) : <p className="pc-muted">Needs a £ price (type it or use Get price) and a supplier cost.</p>}
+      </div>
+    </div>
+  );
+}
+
+function ProductCard({
+  result, profit, sup, onToggle, onToggleAll, onOverride, onFetchDetails, extensionReady, savedKeys, defaultFilter, onSetImage,
 }: {
-  savedKeys?: Set<string>;
-  result: AmazonMatchRow;
-  profit: ProfitSettings;
-  sup: SupplierCost;
-  onToggle: (key: string) => void;
-  onToggleAll: (keys: string[], select: boolean) => void;
+  result: AmazonMatchRow; profit: ProfitSettings; sup: SupplierCost; savedKeys?: Set<string>; defaultFilter: ListingFilter;
+  onToggle: (key: string) => void; onToggleAll: (keys: string[], select: boolean) => void;
   onOverride: (key: string, patch: { price?: number; units?: number; preset?: FeePreset }) => void;
-  onFetchDetails: (asins: string[]) => Promise<void>;
-  extensionReady: boolean;
+  onFetchDetails: (asins: string[]) => Promise<void>; extensionReady: boolean; onSetImage?: (url: string) => void;
 }) {
   const [open, setOpen] = useState<string | null>(null);
-  const [showAll, setShowAll] = useState(false);
+  const [filter, setFilter] = useState<ListingFilter>(defaultFilter);
   const [fetching, setFetching] = useState<Set<string>>(new Set());
   const matches = brandAndSizeMatches(result);
-  const selected = new Set(result.selectedCandidateKeys ?? []);
-  const keys = matches.map(candidateKeyOf);
-  const allSelected = keys.length > 0 && keys.every((key) => selected.has(key));
-  const pending = result.status === "pending";
-  const cell: React.CSSProperties = { padding: "8px 6px", verticalAlign: "middle", borderBottom: "1px solid #eef2f6" };
-  const num: React.CSSProperties = { ...cell, textAlign: "right", whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" };
-  // Header stays visible while the listings scroll inside their box (owner, 3 Dec 2026).
-  const head: React.CSSProperties = { padding: "8px 6px", textAlign: "left", fontSize: "11px", fontWeight: 600, color: "#64748b", whiteSpace: "nowrap", position: "sticky", top: 0, zIndex: 2, background: "#f8fafc", boxShadow: "inset 0 -1px 0 #e2e8f0" };
-  const headN: React.CSSProperties = { ...head, textAlign: "right" };
   const profits = matches.map((c) => listingProfit(result, c, sup, profit));
-  const nets = profits.filter((k) => k.ok && k.calc).map((k) => k.calc!.net);
-  const bestNet = nets.length ? Math.max(...nets) : NaN;
-  const category = matches.find((c) => c.category)?.category;
-
+  const profitableCount = profits.filter(isProfitable).length;
+  const shown = matches.map((c, i) => [c, profits[i]] as const).filter(([, k]) => filter === "all" || isProfitable(k));
+  const selected = new Set(result.selectedCandidateKeys ?? []);
+  const shownKeys = shown.map(([c]) => candidateKeyOf(c));
+  const allSelected = shownKeys.length > 0 && shownKeys.every((key) => selected.has(key));
+  const pending = result.status === "pending";
+  const noPrice = matches.filter((c, i) => c.asin && !Number.isFinite(profits[i].listingPrice)).map((c) => c.asin);
+  const eanKey = String(result.ean || "").replace(/\D/g, "").replace(/^0+/, "");
   async function fetchDetails(asins: string[]) {
     setFetching((f) => new Set([...f, ...asins]));
     try { await onFetchDetails(asins); } finally { setFetching((f) => { const n = new Set(f); asins.forEach((a) => n.delete(a)); return n; }); }
   }
-  const noPrice = matches.filter((c, i) => c.asin && !Number.isFinite(profits[i].listingPrice)).map((c) => c.asin);
-
   return (
-    <div style={{ padding: "0 16px 16px" }}>
-      <div style={{ display: "flex", flexWrap: "wrap", gap: "8px 16px", alignItems: "baseline", fontSize: "12px", color: "#475569", marginBottom: "8px" }}>
-        <strong style={{ color: "#1e293b", fontSize: "13px" }}>
-          {pending ? "Searching…" : `${matches.length} Amazon listing${matches.length === 1 ? "" : "s"} with the same brand and size`}
-        </strong>
-        {result.option ? <span>Found by {result.option.split(" + ").map((o) => optionLabels[o] ?? o).join(", ")}</span> : null}
-        <span>Supplier: pack {sup.pack} at {gbp(sup.packPrice)} · unit {gbp(sup.unit)} ({sup.source})</span>
-        <span>Fee category: {category ? `${feeShort(presetFor(category))} (from Amazon: ${category.split(" > ").slice(0, 2).join(" > ")})` : `${feeShort(profit.preset)} (default: no Amazon category yet)`}</span>
-        {Number.isFinite(bestNet) ? <span style={{ color: bestNet > 0 ? "#0f7a3d" : "#b42318" }}>Best net {gbp(bestNet)}</span> : null}
-        {matches.length ? <span>{keys.filter((key) => selected.has(key)).length} selected</span> : null}
-        {matches.length > SCROLL_AFTER ? (
-          <button type="button" onClick={() => setShowAll((v) => !v)}
-            style={{ fontSize: "12px", padding: "2px 8px", border: "1px solid #cbd5e1", borderRadius: "6px", background: "#fff", cursor: "pointer" }}>
-            {showAll ? "Scroll in a box" : `Show all ${matches.length}`}
-          </button>
-        ) : null}
-        {noPrice.length && extensionReady ? (
-          <button type="button" disabled={noPrice.every((a) => fetching.has(a))} onClick={() => fetchDetails(noPrice)}
-            style={{ fontSize: "12px", padding: "2px 8px", border: "1px solid #cbd5e1", borderRadius: "6px", background: "#fff", cursor: "pointer" }}>
-            Get missing prices ({noPrice.length})
-          </button>
-        ) : null}
-        {result.sizeChecked === false && result.size ? <span style={{ color: "#b45309" }}>Size “{result.size}” not checked automatically: check by eye</span> : null}
-      </div>
-      {!pending && !matches.length ? (
-        <p style={{ margin: 0, fontSize: "13px", color: "#64748b" }}>
-          {result.message || "No listing with the same brand and size was found."}{" "}
-          <a href={amazonSearchUrl(result)} target="_blank" rel="noreferrer" style={{ color: "#3b82f6" }}>Search Amazon UK <ExternalLink size={12} aria-hidden="true" /></a>
-        </p>
-      ) : null}
-      {matches.length ? (
-        <div
-          style={{ overflowX: "auto", ...(matches.length > SCROLL_AFTER && !showAll ? { maxHeight: `${SCROLL_HEIGHT}px`, overflowY: "auto", border: "1px solid #e2e8f0", borderRadius: "8px" } : {}) }}
-          aria-label={`Amazon listings for ${result.title}`}
-          tabIndex={matches.length > SCROLL_AFTER && !showAll ? 0 : undefined}
-        >
-          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "13px", minWidth: "1040px" }}>
-            <thead>
-              <tr style={{ backgroundColor: "#f8fafc" }}>
-                <th style={{ ...head, width: "36px" }}>
-                  <input type="checkbox" aria-label="Select all listings for this product" checked={allSelected} onChange={() => onToggleAll(keys, !allSelected)} />
-                </th>
-                <th style={{ ...head, width: "76px" }}>Photo</th>
-                <th style={head}>Amazon listing</th>
-                <th style={headN}>Price</th>
-                <th style={headN}>Pack</th>
-                <th style={headN}>Product cost</th>
-                <th style={headN}>Amazon fee</th>
-                <th style={headN}>VAT</th>
-                <th style={headN}>Net profit</th>
-                <th style={headN}>Margin</th>
-                <th style={headN}>ROI</th>
-              </tr>
-            </thead>
-            <tbody>
-              {matches.map((candidate, i) => {
-                const key = candidateKeyOf(candidate);
-                const isSelected = selected.has(key);
-                const title = candidate.amazonTitle || candidate.title;
-                const k = profits[i];
-                const c = k.calc;
-                const color = c ? (c.net > 0 ? "#0f7a3d" : "#b42318") : undefined;
-                const o = result.overrides?.[key] ?? {};
-                const url = candidate.asin ? `https://www.amazon.co.uk/dp/${candidate.asin}` : candidate.productUrl;
-                const hasPrice = Number.isFinite(k.listingPrice);
-                return (
-                  <React.Fragment key={key}>
-                    <tr style={{ backgroundColor: isSelected ? "#eff6ff" : "#fff", cursor: "pointer" }} onClick={() => setOpen(open === key ? null : key)}>
-                      <td style={cell} onClick={(event) => event.stopPropagation()}>
-                        <input type="checkbox" aria-label={`Select ${title}`} checked={isSelected} onChange={() => onToggle(key)} />
-                        {savedKeys?.has(`${String(result.ean || "").replace(/\D/g, "").replace(/^0+/, "")}|${candidate.asin}`) ? (
-                          <div title="Already added to the Google Sheet from this browser" style={{ fontSize: "10px", color: "#0f7a3d", fontWeight: 600, marginTop: "2px" }}>Saved</div>
-                        ) : null}
-                      </td>
-                      <td style={cell}>
-                        <ImageFrame src={candidate.imageUrl} alt={`Amazon photo: ${title}`} label="click to enlarge" width={64} height={64} />
-                      </td>
-                      <td style={cell}>
-                        <div style={{ marginBottom: "4px" }}><AsinChip asin={candidate.asin} url={url} /></div>
-                        <div style={{ color: "#1e293b", fontWeight: 500 }}>{title}</div>
-                        <div style={{ fontSize: "11px", color: "#64748b", marginTop: "3px" }}>
-                          {typeof candidate.titleHit === "number" ? `title words ${Math.round(candidate.titleHit * 100)}%` : ""}
-                          {candidate.fromMoreResults ? " · from Amazon's more results" : ""}
-                          {candidate.priceSource ? ` · price: ${candidate.priceSource}` : ""}
-                          {` · fee: ${feeShort(k.preset)}`}
-                          {k.weight.slot !== "small" ? ` · ${k.weight.slot === "medium" ? "medium box" : "over 15 kg: check"}` : ""}
-                          {" · click row for photos and breakdown"}
-                        </div>
-                      </td>
-                      <td style={num} onClick={(event) => event.stopPropagation()}>
-                        {candidate.price && !o.price ? (
-                          <>
-                            {candidate.price}
-                            {candidate.buyBox && candidate.buyBox !== candidate.price ? <div style={{ fontSize: "10px", color: "#64748b" }} title="Selling price used = lowest new offer (as sellerassistant.app)">Buy Box {candidate.buyBox}</div> : null}
-                          </>
-                        ) : (
-                          <div style={{ display: "grid", gap: "4px", justifyItems: "end" }}>
-                            <input type="number" step="0.01" min="0" placeholder="£ price" aria-label={`Price for ${candidate.asin}`} defaultValue={o.price ?? ""}
-                              onChange={(e) => onOverride(key, { price: parseFloat(e.target.value) || undefined })}
-                              style={{ width: "78px", padding: "3px 5px", fontSize: "13px", textAlign: "right", border: "1px solid #cbd5e1", borderRadius: "5px" }} />
-                            {candidate.asin && extensionReady ? (
-                              <button type="button" disabled={fetching.has(candidate.asin)} onClick={() => fetchDetails([candidate.asin])}
-                                style={{ fontSize: "11px", padding: "2px 6px", border: "1px solid #cbd5e1", borderRadius: "5px", background: "#fff", cursor: "pointer" }}>
-                                {fetching.has(candidate.asin) ? "Fetching…" : "Get price"}
-                              </button>
-                            ) : null}
-                            {candidate.priceSource && /no £|failed|check page/i.test(candidate.priceSource) ? <span style={{ fontSize: "10px", color: "#b45309" }}>{candidate.priceSource}</span> : null}
-                          </div>
-                        )}
-                      </td>
-                      <td style={num} title={k.modeText}>
-                        {k.amazonPack}
-                        <div style={{ fontSize: "10px", color: k.mode === "same" ? "#0f7a3d" : "#b45309" }}>{k.mode === "same" ? "same pack" : `per unit (supp. ${sup.pack})`}</div>
-                      </td>
-                      <td style={num}>{c ? gbp(c.cog) : "—"}</td>
-                      <td style={num}>{c ? gbp(c.fees) : "—"}</td>
-                      <td style={num}>{c ? gbp(c.vat) : "—"}</td>
-                      <td style={{ ...num, color, fontWeight: 600 }}>{c ? gbp(c.net) : "—"}</td>
-                      <td style={{ ...num, color }}>{c ? pc(c.margin) : "—"}</td>
-                      <td style={num}>{c ? pc(c.roi) : "—"}</td>
-                    </tr>
-                    {open === key ? (
-                      <tr style={{ backgroundColor: "#f8fafc" }}>
-                        <td colSpan={11} style={{ padding: "14px 16px", borderBottom: "1px solid #e2e8f0" }}>
-                          <div style={{ display: "flex", flexWrap: "wrap", gap: "16px", justifyContent: "center", marginBottom: "14px" }}>
-                            <BigImage src={result.regalImageUrl} label={result.supplierImageFrom ? `Supplier (found: ${result.supplierImageFrom})` : "Supplier"} />
-                            <BigImage src={largeAmazonImage(candidate)} label={`Amazon ${candidate.asin}`} />
-                          </div>
-                          <div style={{ display: "flex", flexWrap: "wrap", gap: "24px" }}>
-                            <div style={{ display: "grid", gap: "8px", alignContent: "start" }}>
-                              <AsinChip asin={candidate.asin} url={url} />
-                              <label style={{ fontSize: "12px", color: "#64748b", display: "grid", gap: "3px" }}>Selling price £ (listing)
-                                <input type="number" step="0.01" min="0" defaultValue={o.price ?? (Number.isFinite(parsePounds(candidate.price)) ? parsePounds(candidate.price) : "")}
-                                  onChange={(e) => onOverride(key, { price: parseFloat(e.target.value) || undefined })} style={{ width: "120px", padding: "5px 7px", fontSize: "14px" }} />
-                              </label>
-                              <label style={{ fontSize: "12px", color: "#64748b", display: "grid", gap: "3px" }}>Pieces in this Amazon listing
-                                <input type="number" step="1" min="1" defaultValue={k.amazonPack} onChange={(e) => onOverride(key, { units: parseInt(e.target.value, 10) || undefined })} style={{ width: "120px", padding: "5px 7px", fontSize: "14px" }} />
-                              </label>
-                              <label style={{ fontSize: "12px", color: "#64748b", display: "grid", gap: "3px" }}>Fee category
-                                <select value={k.preset} onChange={(e) => onOverride(key, { preset: e.target.value as FeePreset })} style={{ padding: "5px 7px", fontSize: "14px" }}>
-                                  {Object.entries(PRESETS).map(([pk, p]) => <option key={pk} value={pk}>{p.name}</option>)}
-                                </select>
-                              </label>
-                              <span style={{ fontSize: "11px", color: "#64748b", maxWidth: "260px" }}>{k.presetFrom}</span>
-                              {candidate.asin && extensionReady ? (
-                                <button type="button" disabled={fetching.has(candidate.asin)} onClick={() => fetchDetails([candidate.asin])}
-                                  style={{ fontSize: "12px", padding: "4px 8px", border: "1px solid #cbd5e1", borderRadius: "6px", background: "#fff", cursor: "pointer", justifySelf: "start" }}>
-                                  {fetching.has(candidate.asin) ? "Reading product page…" : "Refresh price & category from product page"}
-                                </button>
-                              ) : null}
-                            </div>
-                            {c ? (
-                              <table style={{ fontSize: "13px", borderCollapse: "collapse", minWidth: "320px" }}>
-                                <tbody>
-                                  {[
-                                    ["Costed as", k.modeText],
-                                    [k.mode === "same" ? "Selling price (inc VAT)" : `Unit price ${gbp(k.listingPrice)} ÷ ${k.amazonPack}`, gbp(c.price)],
-                                    [`Referral fee ${c.refPct}%${c.referralMin ? " (minimum)" : ""} · ${feeShort(k.preset)}`, gbp(c.referral)],
-                                    [profit.dsfOn === false ? "Digital services fee (off)" : `Digital services fee ${profit.dsfPct}% of the referral`, gbp(c.dsf)],
-                                    ["VAT on the sale", gbp(c.vat)],
-                                    [k.mode === "same" ? `Product cost (supplier pack of ${sup.pack})` : `Unit cost ${gbp(sup.packPrice)} ÷ ${sup.pack}`, gbp(c.cog)],
-                                    [`Shipping (${k.mode === "same" ? "parcel" : "one unit"} ${k.weight.slot === "small" ? "under 2 kg" : k.weight.slot === "medium" ? "2–15 kg" : "over 15 kg"}, slab rate)`, gbp(c.ship)],
-                                    [`Packaging (${k.weight.slot === "small" ? "under 2 kg" : k.weight.slot === "medium" ? "medium box" : "over 15 kg: check"}${k.weight.kg != null ? `, about ${k.weight.kg} kg` : ""})`, gbp(c.misc)],
-                                    ["Weight from", k.weight.why],
-                                    ["Total cost", gbp(c.totalCost)],
-                                    ["Net profit", gbp(c.net)],
-                                    ["Margin / ROI", `${pc(c.margin)} / ${pc(c.roi)}`],
-                                    ["Break-even price", gbp(c.breakEven)],
-                                    [`Max buy for ${profit.targetRoi}% ROI`, gbp(c.maxBuy)],
-                                  ].map(([label, value]) => (
-                                    <tr key={label}><td style={{ padding: "3px 16px 3px 0", color: label === "Net profit" ? "#1e293b" : "#475569", fontWeight: label === "Net profit" ? 700 : 400 }}>{label}</td><td style={{ textAlign: "right", fontVariantNumeric: "tabular-nums", fontWeight: label === "Net profit" ? 700 : 400 }}>{value}</td></tr>
-                                  ))}
-                                </tbody>
-                              </table>
-                            ) : <p style={{ fontSize: "13px", color: "#64748b" }}>Needs a £ price (type it or use Get price) and a supplier cost.</p>}
-                          </div>
-                        </td>
-                      </tr>
-                    ) : null}
-                  </React.Fragment>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      ) : null}
-    </div>
-  );
-}
-
-
-function SourceProductReference({ result, onSetImage }: { result: AmazonMatchRow; onSetImage?: (url: string) => void }) {
-  const [pasted, setPasted] = useState("");
-  const sourceDetails = [
-    result.brand && `Brand: ${result.brand}`,
-    result.variant && `Variant: ${result.variant}`,
-    result.pack && `Pack: ${result.pack}`,
-    result.ean && `EAN: ${result.ean}`,
-  ].filter(Boolean);
-
-  return (
-    <div className="amazon-source-reference" style={{ display: "flex", gap: "20px", padding: "16px", backgroundColor: "#f8fafc", borderRadius: "12px", border: "1px solid #e2e8f0", marginBottom: "16px" }}>
-      <div className="amazon-source-reference-image" style={{ flexShrink: 0 }}>
-        <p className="amazon-compare-label" style={{ fontSize: "11px", fontWeight: 600, color: "#64748b", textTransform: "uppercase", letterSpacing: "0.5px", marginBottom: "8px" }}>SUPPLIER PRODUCT</p>
-        <ImageFrame
-          src={result.regalImageUrl}
-          alt={`Supplier product image for ${result.title || result.ean}`}
-          label={result.supplierImageFrom ? `Found: ${result.supplierImageFrom}` : result.regalImageUrl ? "Supplier image" : "Image unavailable"}
-          width={140}
-          height={140}
-        />
-      </div>
-      <div className="amazon-source-reference-copy" style={{ flex: 1, minWidth: 0 }}>
-        <p className="amazon-compare-label" style={{ fontSize: "11px", fontWeight: 600, color: "#64748b", textTransform: "uppercase", letterSpacing: "0.5px", marginBottom: "8px" }}>TITLE + ITEM SIZE TO MATCH</p>
-        <h4 style={{ margin: "0 0 12px 0", fontSize: "16px", fontWeight: 600, color: "#1e293b" }}>{titleWithSize(result.title || "No supplier title provided", result.size)}</h4>
-
-        {sourceDetails.length ? <p className="amazon-compare-detail" style={{ color: "#475569", fontSize: "13px", margin: "0 0 8px 0" }}>{sourceDetails.join(" · ")}</p> : null}
-        {result.brandSource === "amazon" && result.brand ? (
-          <p className="amazon-label-text" style={{ color: "#059669", fontSize: "13px", margin: "0 0 8px 0" }}><strong>Brand found:</strong> {result.brand} (read automatically)</p>
-        ) : null}
-        {result.imageTerms ? <p className="amazon-label-text" style={{ color: "#0369a1", fontSize: "13px", margin: "0" }}><strong>Label read:</strong> {result.imageTerms}</p> : null}
-        {result.supplierImageFrom ? (
-          <p style={{ color: "#b45309", fontSize: "13px", margin: "8px 0 0 0" }}>Supplier photo was missing: found {result.supplierImageFrom}. Check it is the same product.</p>
-        ) : null}
-        {result.supplierSite && result.supplierSite.status !== "found" ? (
-          <p role="status" style={{ color: "#b42318", fontSize: "14px", fontWeight: 600, margin: "8px 0 0 0" }}>
-            {result.supplierSite.status === "missing" ? "REGALSALES.CO.UK has no data for this EAN" : "Could not check REGALSALES.CO.UK for this EAN"}: not searched on Amazon.{" "}
-            <a href={result.supplierSite.url} target="_blank" rel="noreferrer" style={{ color: "#2563eb", fontWeight: 400 }}>{result.supplierSite.url.replace("https://", "")} <ExternalLink size={11} aria-hidden="true" /></a>
-          </p>
-        ) : !result.regalImageUrl ? (
-          <div style={{ margin: "8px 0 0 0", fontSize: "13px" }}>
-            <p className="amazon-source-image-warning" role="status" style={{ color: "#dc2626", margin: 0 }}>
-              No supplier photo: not in your file, not on the supplier&apos;s site, not in the open product databases by EAN.
-            </p>
-            <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "center", marginTop: "6px" }}>
-              {result.ean ? <a href={`https://www.google.com/search?tbm=isch&q=${encodeURIComponent(String(result.ean).replace(/\D/g, ""))}`} target="_blank" rel="noreferrer" style={{ color: "#2563eb" }}>Find photo by EAN <ExternalLink size={11} aria-hidden="true" /></a> : null}
-              <a href={`https://www.google.com/search?tbm=isch&q=${encodeURIComponent(titleWithSize(result.title, result.size).replace(/\(.*?\)|CO:\w+/g, " "))}`} target="_blank" rel="noreferrer" style={{ color: "#2563eb" }}>Find photo by title <ExternalLink size={11} aria-hidden="true" /></a>
-              {onSetImage ? (
-                <span style={{ display: "inline-flex", gap: "4px" }}>
-                  <input type="url" placeholder="Paste photo link (https://…)" value={pasted} onChange={(e) => setPasted(e.target.value)}
-                    style={{ width: "220px", padding: "3px 6px", fontSize: "12px", border: "1px solid #cbd5e1", borderRadius: "5px" }} />
-                  <button type="button" disabled={!/^https:\/\/\S+$/.test(pasted.trim())} onClick={() => onSetImage(pasted.trim())}
-                    style={{ fontSize: "12px", padding: "3px 8px", border: "1px solid #cbd5e1", borderRadius: "5px", background: "#fff", cursor: "pointer" }}>Use photo</button>
-                </span>
-              ) : null}
-            </div>
+    <article className="pc-card">
+      <SupplierPanel result={result} sup={sup} onSetImage={onSetImage} />
+      <section className="pc-listings" aria-label={`Amazon listings for ${result.title}`}>
+        <header className="pc-head">
+          <div className="pc-head-title">
+            <strong>{pending ? "Searching Amazon…" : `${matches.length} Amazon listing${matches.length === 1 ? "" : "s"}`}</strong>
+            {!pending && matches.length ? <span className={profitableCount ? "pc-good" : "pc-bad"}>{profitableCount} profitable</span> : null}
           </div>
-        ) : null}
-        <a className="amazon-product-link" href={amazonSearchUrl(result)} target="_blank" rel="noreferrer" style={{ marginTop: "10px", fontSize: "12px", color: "#3b82f6", display: "inline-flex", alignItems: "center", gap: "4px" }}>
-          Open this Amazon UK search <ExternalLink size={12} aria-hidden="true" />
-        </a>
-      </div>
-    </div>
+          <div className="pc-head-tools">
+            {matches.length ? (
+              <div className="pc-seg" role="group" aria-label="Show listings">
+                <button type="button" aria-pressed={filter === "profitable"} onClick={() => setFilter("profitable")}>Profitable ({profitableCount})</button>
+                <button type="button" aria-pressed={filter === "all"} onClick={() => setFilter("all")}>All ({matches.length})</button>
+              </div>
+            ) : null}
+            {noPrice.length && extensionReady ? (
+              <button type="button" className="pc-small-btn" disabled={noPrice.every((a) => fetching.has(a))} onClick={() => fetchDetails(noPrice)}>Get missing prices ({noPrice.length})</button>
+            ) : null}
+            {shown.length ? (
+              <label className="pc-selectall"><input type="checkbox" checked={allSelected} onChange={() => onToggleAll(shownKeys, !allSelected)} /> Select all shown</label>
+            ) : null}
+          </div>
+        </header>
+        <div className="pc-scroll">
+          {!pending && !matches.length ? (
+            <p className="pc-empty">{result.message || "No listing with the same brand and size was found."}</p>
+          ) : null}
+          {!pending && matches.length && !shown.length ? (
+            <p className="pc-empty">No profitable listing at these prices. <button type="button" className="pc-linkbtn" onClick={() => setFilter("all")}>Show all {matches.length}</button></p>
+          ) : null}
+          {shown.map(([candidate, k]) => {
+            const key = candidateKeyOf(candidate);
+            const title = candidate.amazonTitle || candidate.title;
+            const c = k.calc;
+            const isOpen = open === key;
+            const isSel = selected.has(key);
+            const saved = savedKeys?.has(`${eanKey}|${candidate.asin}`);
+            const o = result.overrides?.[key] ?? {};
+            const url = candidate.asin ? `https://www.amazon.co.uk/dp/${candidate.asin}` : candidate.productUrl;
+            return (
+              <div key={key} className={`pc-row-wrap${isSel ? " is-selected" : ""}${isOpen ? " is-open" : ""}`}>
+                <div className="pc-row" onClick={() => setOpen(isOpen ? null : key)} role="button" tabIndex={0} aria-expanded={isOpen}
+                  onKeyDown={(e) => { if (e.key === "Enter") setOpen(isOpen ? null : key); }}>
+                  <div className="pc-check" onClick={(e) => e.stopPropagation()}>
+                    <input type="checkbox" aria-label={`Select ${title}`} checked={isSel} onChange={() => onToggle(key)} />
+                    {saved ? <span className="pc-saved" title="Already added to the Google Sheet from this browser">Saved</span> : null}
+                  </div>
+                  <PhotoBox src={candidate.imageUrl} alt={`Amazon photo: ${title}`} size={96} />
+                  <div className="pc-info">
+                    <div className="pc-row-title">{title}</div>
+                    <div className="pc-chips">
+                      <span className="pc-chip"><b>Size</b> {amazonSizeText(title)}</span>
+                      <span className={`pc-chip ${k.mode === "same" ? "ok" : "warn"}`}><b>Pack</b> {k.amazonPack}{k.mode === "same" ? " · same" : ` · supplier ${sup.pack}`}</span>
+                      <span className="pc-chip"><b>Price</b> {Number.isFinite(k.listingPrice) ? gbp(k.listingPrice) : "—"}{candidate.buyBox && candidate.buyBox !== candidate.price ? <small> Buy Box {candidate.buyBox}</small> : null}</span>
+                      <span className="pc-chip"><b>Fee</b> {feeShort(k.preset)}</span>
+                    </div>
+                    <div onClick={(e) => e.stopPropagation()}><AsinChip asin={candidate.asin} url={url} /></div>
+                  </div>
+                  <div className="pc-profit" onClick={(e) => { if (!c) e.stopPropagation(); }}>
+                    {c ? (
+                      <>
+                        <strong className={c.net > 0 ? "pc-good" : "pc-bad"}>{gbp(c.net)}</strong>
+                        <span>{c.net > 0 ? "profit" : "loss"}{k.mode === "unit" ? " per unit" : ""}</span>
+                        <span>margin {pc(c.margin)} · ROI {pc(c.roi)}</span>
+                      </>
+                    ) : (
+                      <div className="pc-noprice">
+                        <input type="number" step="0.01" min="0" placeholder="£ price" aria-label={`Price for ${candidate.asin}`} defaultValue={o.price ?? ""}
+                          onChange={(e) => onOverride(key, { price: parseFloat(e.target.value) || undefined })} />
+                        {candidate.asin && extensionReady ? (
+                          <button type="button" className="pc-small-btn" disabled={fetching.has(candidate.asin)} onClick={() => fetchDetails([candidate.asin])}>
+                            {fetching.has(candidate.asin) ? "Fetching…" : "Get price"}
+                          </button>
+                        ) : null}
+                      </div>
+                    )}
+                  </div>
+                </div>
+                {isOpen ? (
+                  <ComparisonDetail result={result} candidate={candidate} k={k} sup={sup} profit={profit}
+                    onOverride={(patch) => onOverride(key, patch)} onFetch={() => fetchDetails([candidate.asin])}
+                    fetching={fetching.has(candidate.asin)} extensionReady={extensionReady} />
+                ) : null}
+              </div>
+            );
+          })}
+        </div>
+      </section>
+    </article>
   );
 }
 
@@ -1532,6 +1489,8 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
   const [results, setResults] = useState<AmazonMatchRow[]>([]);
   const imageTried = useRef(new Set<string>());
   const [regalSheet, setRegalSheet] = useState<RegalSheet | null>(null);
+  // Default: only products (and listings) that make a profit (owner, 3 Dec 2026); "All" shows everything.
+  const [listingFilter, setListingFilter] = useState<ListingFilter>("profitable");
   const [savedKeys, setSavedKeys] = useState<Set<string>>(() => {
     try { return new Set(JSON.parse(window.localStorage.getItem("finder.saved") || "[]") as string[]); } catch { return new Set(); }
   });
@@ -2050,6 +2009,9 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
   const products = source && mapping ? mappedProducts(source, mapping) : [];
   const queueSize = uniqueProducts(products).length;
   const selectedTotal = results.reduce((sum, result) => sum + selectedListings(result).length, 0);
+  const profitableFlags = results.map((r) => r.status === "pending" || productHasProfit(r, supplierCostFor(r, regalCosts, profitSettings), profitSettings));
+  const profitableProducts = profitableFlags.filter(Boolean).length;
+  const visibleResults = listingFilter === "all" ? results : results.filter((_, i) => profitableFlags[i]);
   const highCount = results.filter((result) => result.status === "high").length;
   const reviewCount = results.filter((result) => result.status === "medium" || result.status === "low").length;
   const notFoundCount = results.filter((result) => result.status === "not-found").length;
@@ -2278,22 +2240,32 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
             </div>
             <ProfitSettingsBar s={profitSettings} onChange={updateProfitSettings} />
             <SheetSaver rows={() => sheetRowsFor(results, source, profitSettings, regalCosts, regalSheet)} savedKeys={savedKeys} onSaved={markSaved} />
-            <div className="amazon-results-list" style={{ width: "100%", marginTop: "20px" }}>
-              {results.map((result, resultIndex) => (
-                <div key={`${result.key}-${resultIndex}`} className="amazon-result-group" style={{ marginBottom: "24px", border: "1px solid #e2e8f0", borderRadius: "12px", overflow: "hidden", backgroundColor: "#fff" }}>
-                  <SourceProductReference result={result} onSetImage={(url) => setResults((cur) => cur.map((row) => (row.ean === result.ean && !row.regalImageUrl ? { ...row, regalImageUrl: url, supplierImageFrom: "link you pasted" } : row)))} />
-                  <MatchResultsTable
-                    result={result}
-                    profit={profitSettings}
-                    sup={supplierCostFor(result, regalCosts, profitSettings)}
-                    extensionReady={!!extVersion}
-                    onFetchDetails={fetchListingDetails}
-                    onToggle={(key) => toggleSelected(result.rowNumber, key)}
-                    onToggleAll={(keys, select) => setSelected(result.rowNumber, keys, select)}
-                    onOverride={(key, patch) => setListingOverride(result.rowNumber, key, patch)}
-                    savedKeys={savedKeys}
-                  />
-                </div>
+            <div className="pc-filterbar" role="group" aria-label="Show products">
+              <span>Show</span>
+              <div className="pc-seg">
+                <button type="button" aria-pressed={listingFilter === "profitable"} onClick={() => setListingFilter("profitable")}>Profitable ({profitableProducts})</button>
+                <button type="button" aria-pressed={listingFilter === "all"} onClick={() => setListingFilter("all")}>All products ({results.length})</button>
+              </div>
+              {listingFilter === "profitable" && results.length - visibleResults.length > 0 ? (
+                <span className="pc-muted">{results.length - visibleResults.length} product(s) with no profitable listing hidden</span>
+              ) : null}
+            </div>
+            <div className="amazon-results-list" style={{ width: "100%", marginTop: "12px" }}>
+              {visibleResults.map((result, resultIndex) => (
+                <ProductCard
+                  key={`${result.key}-${resultIndex}-${listingFilter}`}
+                  result={result}
+                  profit={profitSettings}
+                  sup={supplierCostFor(result, regalCosts, profitSettings)}
+                  defaultFilter={listingFilter}
+                  extensionReady={!!extVersion}
+                  onFetchDetails={fetchListingDetails}
+                  onToggle={(key) => toggleSelected(result.rowNumber, key)}
+                  onToggleAll={(keys, select) => setSelected(result.rowNumber, keys, select)}
+                  onOverride={(key, patch) => setListingOverride(result.rowNumber, key, patch)}
+                  savedKeys={savedKeys}
+                  onSetImage={(url) => setResults((cur) => cur.map((row) => (row.ean === result.ean && !row.regalImageUrl ? { ...row, regalImageUrl: url, supplierImageFrom: "link you pasted" } : row)))}
+                />
               ))}
             </div>
             <p className="results-disclaimer amazon-disclaimer">
