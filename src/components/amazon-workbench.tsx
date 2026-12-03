@@ -633,8 +633,10 @@ function sheetRowsFor(results: AmazonMatchRow[], source: ParsedSource | null, s:
 // button: they are added to Sheet3. A listing saved once (same EAN + ASIN) is never sent again from this browser.
 const sheetKey = (row: SheetRow) => `${String(row["EAN"] ?? "").replace(/\D/g, "").replace(/^0+/, "")}|${String(row["Ref. ASIN"] ?? "")}`;
 
-type SheetCfg = { url: string; pin: string };
-const sheetReady = (cfg: SheetCfg) => /^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(cfg.url.trim()) && cfg.pin.trim().length > 0;
+// The sheet link is built in and the PIN sits on the server (/api/sheet); a PIN typed in Settings is only needed when
+// the server has none (owner, 3 Dec 2026 15:48).
+type SheetCfg = { url: string; pin: string; pinOnServer?: boolean };
+const sheetReady = (cfg: SheetCfg) => Boolean(cfg.pinOnServer) || cfg.pin.trim().length > 0;
 
 function SheetSaver({ rows, savedKeys, onSaved, cfg, onOpenSettings }: {
   rows: () => SheetRow[]; savedKeys: Set<string>; onSaved: (keys: string[]) => void; cfg: SheetCfg; onOpenSettings: () => void;
@@ -645,7 +647,7 @@ function SheetSaver({ rows, savedKeys, onSaved, cfg, onOpenSettings }: {
   const pending = all.filter((r) => !savedKeys.has(sheetKey(r)));
   const alreadySaved = all.length - pending.length;
   async function call(action: "check" | "append", list: SheetRow[]) {
-    const r = await fetch(cfg.url.trim(), { method: "POST", headers: { "content-type": "text/plain;charset=utf-8" }, body: JSON.stringify({ pin: cfg.pin.trim(), action, rows: list }) });
+    const r = await fetch("/api/sheet", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ pin: cfg.pinOnServer ? "" : cfg.pin.trim(), action, rows: list }) });
     const d = await r.json();
     if (!d.ok) throw new Error(d.error || "The sheet did not accept the rows.");
     return d as { duplicates?: number[][]; added?: number; firstRow?: number; lastRow?: number; highlighted?: number[]; sheet?: string };
@@ -686,7 +688,7 @@ function SheetSaver({ rows, savedKeys, onSaved, cfg, onOpenSettings }: {
           <button type="button" className="text-button" onClick={() => setState({ step: "idle", text: "" })}>Cancel</button>
         </div>
       ) : state.text ? <p role="status" style={{ margin: 0, fontSize: "12px", color: state.step === "error" ? "#b42318" : state.step === "done" ? "#0f7a3d" : "#475569" }}>{state.text}</p> : null}
-      {!ready ? <button type="button" className="text-button side-linkbtn" onClick={onOpenSettings}>Set the sheet link and PIN in Settings</button> : null}
+      {!ready ? <button type="button" className="text-button side-linkbtn" onClick={onOpenSettings}>Type the sheet PIN in Settings</button> : null}
     </div>
   );
 }
@@ -708,9 +710,14 @@ function SettingsPopup({ onClose, cfg, onCfg, profit, onProfit, supplierGate, on
         <div className="settings-head"><strong>Settings</strong><span className="pc-muted">Set once, kept in this browser</span><button type="button" className="pc-small-btn" onClick={onClose}>Close</button></div>
         <section>
           <h3>Google Sheet (Sheet3)</h3>
-          <input aria-label="Sheet web app link" placeholder="Apps Script web app link (…/exec)" value={cfg.url} onChange={(e) => onCfg({ ...cfg, url: e.target.value })} />
-          <input aria-label="Sheet PIN" placeholder="PIN" type="password" value={cfg.pin} onChange={(e) => onCfg({ ...cfg, pin: e.target.value })} />
-          <span className={sheetReady(cfg) ? "pc-good" : "pc-muted"} style={{ fontSize: "12px" }}>{sheetReady(cfg) ? "Ready" : "Paste the web app link and the PIN from the sheet's Apps Script."}</span>
+          {cfg.pinOnServer ? (
+            <span className="pc-good" style={{ fontSize: "12px" }}>Ready: the sheet link and PIN are built in. Nothing to set.</span>
+          ) : (
+            <>
+              <input aria-label="Sheet PIN" placeholder="PIN" type="password" value={cfg.pin} onChange={(e) => onCfg({ ...cfg, pin: e.target.value })} />
+              <span className={sheetReady(cfg) ? "pc-good" : "pc-muted"} style={{ fontSize: "12px" }}>{sheetReady(cfg) ? "Ready (sheet link built in)" : "The sheet link is built in. Type the PIN from the sheet's Apps Script."}</span>
+            </>
+          )}
         </section>
         <section>
           <h3>Search</h3>
@@ -1597,8 +1604,11 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
   });
   function setSheetCfg(next: SheetCfg) {
     setSheetCfgState(next);
-    try { window.localStorage.setItem("finder.sheet", JSON.stringify(next)); } catch { /* per browser only */ }
+    try { window.localStorage.setItem("finder.sheet", JSON.stringify({ url: next.url, pin: next.pin })); } catch { /* per browser only */ }
   }
+  useEffect(() => {
+    fetch("/api/sheet").then((r) => r.json()).then((d) => setSheetCfgState((c) => ({ ...c, pinOnServer: Boolean(d?.pinOnServer) }))).catch(() => { /* PIN box stays */ });
+  }, []);
   const [sideOpen, setSideOpen] = useState<boolean>(() => {
     try { return window.localStorage.getItem("finder.side") !== "closed"; } catch { return true; }
   });
