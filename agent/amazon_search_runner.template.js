@@ -110,11 +110,49 @@
     return (title || "").replace(/\([^)]*\)/g, " ").replace(SIZE_TOKEN, " ").replace(/[-/:]/g, " ")
       .split(/\s+/).filter((w) => w && !bw.has(w.toLowerCase())).join(" ");
   }
+  // Plural or singular both count: "scourers" matches "scourer", "sponges" matches "sponge".
+  const stem = (w) => (w.length > 4 ? w.replace(/(es|s)$/, "") : w);
   function titleHit(words, candidateTitle) {
     const wanted = (words.toLowerCase().match(/[a-z]{3,}/g) || []).filter((w) => !GENERIC.has(w));
     if (!wanted.length) return 1;
     const c = compact(candidateTitle);
-    return Math.round((wanted.filter((w) => c.includes(w)).length / wanted.length) * 1000) / 1000;
+    return Math.round((wanted.filter((w) => c.includes(stem(w))).length / wanted.length) * 1000) / 1000;
+  }
+  // Brand + size alone is not enough (owner, 3 Dec 2026: SUPERBRIGHT SPONGE SCOURERS 6pk matched a "Super-Bright"
+  // 6-pack LED torch, INSETTE WINDOW & GLASS CLEANER 500ml matched an Insette shower mousse, both at 0% title words).
+  // A listing must also have at least half of the supplier's product words, and for "PRODUCT - VARIANT" titles at
+  // least one variant word (ZOFLORA ... - LEMON ZING must not match the Country Garden scent).
+  const MIN_TITLE_HIT = 0.5;
+  // Amazon often writes the brand differently ("Super Bright" for SUPERBRIGHT). The spelling seen on Amazon is
+  // learned from the results and searched as well, because Amazon's search does not treat the two as the same.
+  function brandSpellings(brand, title) {
+    const toks = (title || "").split(/\s+/).slice(0, 6), want = compact(brand), out = [];
+    for (let i = 0; i < toks.length; i++) {
+      for (let j = i + 1; j <= Math.min(toks.length, i + 3); j++) {
+        const t = toks.slice(i, j).join(" ").replace(/^[^A-Za-z0-9]+|[^A-Za-z0-9]+$/g, "");
+        if (compact(t) === want) out.push(t);
+      }
+    }
+    return out;
+  }
+  // Pieces of the supplier product in one listing. For a count size ("6pk") "Pack of 6" is the content of ONE
+  // supplier piece, not 6 pieces; "36 Scourers (6 per Pack)" is 6 pieces; "6 Hand-Grip ..., Pack of 15" is 15.
+  function piecesFor(title, sz) {
+    const t = (title || "").toLowerCase();
+    if (sz.kind === "count") {
+      const n = sz.value;
+      const per = t.match(/(\d+)\s*(?:[a-z-]+\s+){0,3}\(?\s*(\d+)\s*per\s*pack/);
+      if (per && +per[2] === n && +per[1] > n && +per[1] % n === 0) return +per[1] / n;
+      const m = packCount(title);
+      return m === n ? 1 : m;
+    }
+    return packCount(title);
+  }
+  function countSizeLoose(sz, title, hit) {
+    // "Super Bright 6 Hand-Grip Sponge Scourers, Pack of 15": the count stands alone next to the product words.
+    if (sz.kind !== "count" || hit < 0.5) return false;
+    const n = sz.value, t = (title || "").toLowerCase();
+    return new RegExp(`(^|[^0-9.£])${n}\\s*(per\\s*pack|[a-z-]+\\s+(${COUNT_WORDS})\\b|(${COUNT_WORDS})\\b|\\s+[a-z-]+-[a-z]+)`).test(t) || new RegExp(`\\(?${n}\\s*per\\s*pack`).test(t);
   }
   // The brand must be among the first 5 words of the Amazon title (where Amazon puts it), written as one word or
   // several ("Superbright" = "Super Bright"). A brand word late in the title ("... Super Bright LED") does not count.
@@ -191,7 +229,7 @@
     const out = { ...p, brand, brandSource: p.brand ? "file" : "title", sizeChecked: sz.kind !== "unchecked",
       status: "", message: "", searches: [], candidates: [] };
     if (!brand) { out.status = "not-found"; out.message = "No brand could be read from the title."; return out; }
-    const found = new Map(), seenQ = new Set();
+    const found = new Map(), seenQ = new Set(), learned = new Set();
     for (const [stage, q0] of options) {
       const query = q0.replace(/\s+/g, " ").trim().slice(0, 220);
       if (seenQ.has(query.toLowerCase())) continue;
@@ -199,11 +237,19 @@
       const r = await readQuery(query);
       let kept = 0, close = 0;
       for (const c of r.cards) {
-        if (!brandMatches(brand, c.title) || !sizeMatches(sz, c.title)) continue;
-        kept++;
+        if (!brandMatches(brand, c.title)) continue;
+        for (const alt of brandSpellings(brand, c.title)) {
+          if (alt.toLowerCase() === brand.toLowerCase() || learned.has(alt.toLowerCase())) continue;
+          learned.add(alt.toLowerCase());
+          options.push([`brand as on Amazon ("${alt}")+title+size`, `${alt} ${words} ${qsize}`], [`brand as on Amazon ("${alt}")+size`, `${alt} ${qsize}`]);
+        }
         c.titleHit = titleHit(words, c.title);
+        if (c.titleHit < MIN_TITLE_HIT) continue;
+        if (variant && titleHit(variant, c.title) === 0) continue;
+        if (!sizeMatches(sz, c.title) && !countSizeLoose(sz, c.title, c.titleHit)) continue;
+        kept++;
         if (c.titleHit >= CLOSE) close++;
-        if (!found.has(c.asin)) found.set(c.asin, { ...c, searchedBy: stage, packCount: packCount(c.title), priceSource: c.price ? "search page" : "" });
+        if (!found.has(c.asin)) found.set(c.asin, { ...c, searchedBy: stage, packCount: piecesFor(c.title, sz), priceSource: c.price ? "search page" : "" });
       }
       out.searches.push({ stage, query, pages: r.pages, amazonNoResults: r.amazonNoResults, listings: r.cards.length, brandAndSizeMatches: kept, closeTitleMatches: close });
       if ([...found.values()].some((c) => c.titleHit >= CLOSE)) break;
