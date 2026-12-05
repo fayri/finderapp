@@ -985,12 +985,13 @@ function ComparisonDetail({ result, candidate, k, sup, profit, onOverride, onFet
 }
 
 function ProductCard({
-  result, profit, sup, onToggle, onToggleAll, onOverride, onFetchDetails, extensionReady, savedKeys, defaultFilter, onSetImage,
+  result, profit, sup, onToggle, onToggleAll, onOverride, onFetchDetails, extensionReady, savedKeys, defaultFilter, onSetImage, onSearchAgain, busy,
 }: {
   result: AmazonMatchRow; profit: ProfitSettings; sup: SupplierCost; savedKeys?: Set<string>; defaultFilter: ListingFilter;
   onToggle: (key: string) => void; onToggleAll: (keys: string[], select: boolean) => void;
   onOverride: (key: string, patch: { price?: number; units?: number; preset?: FeePreset }) => void;
   onFetchDetails: (asins: string[]) => Promise<void>; extensionReady: boolean; onSetImage?: (url: string) => void;
+  onSearchAgain?: () => void; busy?: boolean;
 }) {
   const [open, setOpen] = useState<string | null>(null);
   const [filter, setFilter] = useState<ListingFilter>(defaultFilter);
@@ -1020,6 +1021,10 @@ function ProductCard({
           <div className="pc-head-title">
             <strong>{pending ? "Searching Amazon…" : `${matches.length} Amazon listing${matches.length === 1 ? "" : "s"}`}</strong>
             {!pending && matches.length ? <span className={profitableCount ? "pc-good" : "pc-bad"}>{profitableCount} profitable</span> : null}
+            {result.savedAt ? <span className="pc-saved-at" title="Shown from an earlier search; Amazon was not searched again">Searched {new Date(result.savedAt).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}</span> : null}
+            {!pending && onSearchAgain && extensionReady ? (
+              <button type="button" className="pc-small-btn" onClick={onSearchAgain} disabled={busy} title="Search Amazon again for this product (fresh prices)">Search again</button>
+            ) : null}
           </div>
           <div className="pc-head-tools">
             {matches.length ? (
@@ -1674,11 +1679,12 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
       }
       if (m.type === "FINDER_RESULTS" && Array.isArray(m.results)) {
         const rows = agentResultsToRows(m.results);
-        // mark every product the search finished (found or not) as checked, so a later upload skips it
+        // record every product the search finished (found or not) with its result, so a later upload shows it
+        // without searching Amazon again
         const finished = (m.results as Array<{ row?: number; status?: string }>).flatMap((r) => {
           const p = checkRun.current.get(Number(r.row));
           return p && (r.status === "found" || r.status === "not-found")
-            ? [{ ean: p.ean, title: p.title, size: p.size, pack: p.pack, brand: p.brand, status: r.status }] : [];
+            ? [{ ean: p.ean, title: p.title, size: p.size, pack: p.pack, brand: p.brand, status: r.status, result: r }] : [];
         });
         if (finished.length) void markChecked(finished).then((err) => { if (err) setCheckedNote(`Could not record searched products: ${err}`); });
         setResults((current) => {
@@ -1777,6 +1783,34 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
   // bring the server search back.
   const serverSearch = process.env.NEXT_PUBLIC_SERVER_SEARCH === "1";
 
+  // "Search again" on one product (owner, 5 Dec 2026): fresh Amazon results for it; the saved result is replaced.
+  function searchAgain(rowNumber: number) {
+    if (isRunning || serverSearch) return;
+    if (!extVersion) { setErrorMessage("Install the Product Finder Chrome extension to search, then reload this page."); return; }
+    const p = checkRun.current.get(rowNumber);
+    const row = results.find((r) => r.rowNumber === rowNumber);
+    if (!p || !row) return;
+    setErrorMessage("");
+    setResults((cur) => cur.map((r) => (r.key === row.key ? { ...r, status: "pending", message: "Searching again…", savedAt: undefined } : r)));
+    setIsRunning(true);
+    gateStop.current = false;
+    segRun.current = null;
+    setProgress({ completed: 0, total: 1, activeProducts: [{ key: "again", title: p.title || p.ean, stage: "search" }] });
+    setExtStatus("Searching again in your Chrome…");
+    extAnswered.current = false;
+    window.setTimeout(() => {
+      if (extAnswered.current) return;
+      extAnswered.current = true;
+      setIsRunning(false);
+      setErrorMessage("The Chrome extension did not answer. Reload this page (Ctrl+F5) and try again.");
+      setResults((cur) => cur.map((r) => (r.status === "pending" ? { ...r, status: "error", message: "Not searched: the Chrome extension did not answer." } : r)));
+    }, 60000);
+    window.postMessage({
+      source: "finder-page", type: "FINDER_START",
+      products: [{ row: p.rowNumber, title: p.title, size: p.size, pack: p.pack, ean: p.ean, image: p.regalImageUrl || row.regalImageUrl, brand: p.brand, cost: p.cost ?? "" }],
+    }, window.location.origin);
+  }
+
   function stopSearch() {
     controllerRef.current?.abort();
     gateStop.current = true;
@@ -1804,30 +1838,42 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
       }
       const fileAll = mappedProducts(source, mapping).filter((p) => p.title || p.ean);
       let all = fileAll;
+      const saved = new Map<number, AmazonMatchRow>(); // row -> result saved from an earlier search
       setSkippedBefore(0);
       setCheckedNote("");
-      // Skip products searched in an earlier run with the same EAN, title, size, pack and brand (owner, 5 Dec 2026).
+      // Products searched in an earlier run with the same EAN, title, size, pack and brand are not searched again: their
+      // saved result is shown instead (owner, 5 Dec 2026), so a dropped connection or a Stop never loses a product.
       if (opts.skipChecked !== false && fileAll.length) {
         setExtStatus("Checking which products were searched before…");
         const look = await lookupChecked([...new Set(fileAll.map(checkedKey))]);
         if (look.note) setCheckedNote(`Could not check earlier searches (${look.note}), so every product is searched.`);
-        all = fileAll.filter((p) => !look.found.has(checkedKey(p)));
-        const skipped = uniqueProducts(fileAll).length - uniqueProducts(all).length;
-        setSkippedBefore(skipped);
-        if (!all.length) {
-          setErrorMessage("");
-          setResults([]);
-          setHasRun(true);
-          setExtStatus(`All ${skipped} products in this file were searched before with the same details: nothing new to search on Amazon.`);
-          return;
+        for (const p of fileAll) {
+          const hit = look.found.get(checkedKey(p));
+          if (!hit) continue;
+          try {
+            const [r] = agentResultsToRows([hit.result]);
+            if (r) saved.set(p.rowNumber, { ...r, rowNumber: p.rowNumber, key: p.key, cost: p.cost, costIsUnit: p.costIsUnit, weightKg: p.weightKg,
+              regalImageUrl: p.regalImageUrl || r.regalImageUrl, savedAt: hit.checkedAt });
+          } catch { /* an unreadable saved result: search the product again */ }
         }
+        all = fileAll.filter((p) => !saved.has(p.rowNumber));
+        setSkippedBefore(uniqueProducts(fileAll).length - uniqueProducts(all).length);
       }
-      checkRun.current = new Map(all.map((p) => [p.rowNumber, p]));
+      checkRun.current = new Map(fileAll.map((p) => [p.rowNumber, p]));
+      const fileRows = fileAll.map((product) => saved.get(product.rowNumber)
+        ?? { ...emptyRow(product, "pending", "Waiting in the search queue."), regalImageUrl: product.regalImageUrl });
+      if (fileAll.length && !all.length) {
+        setErrorMessage("");
+        setResults(fileRows);
+        setHasRun(true);
+        setExtStatus(`All ${saved.size} products in this file were searched before: their saved results are shown, nothing new to search on Amazon.`);
+        return;
+      }
       const queue = uniqueProducts(all);
       if (!queue.length) { setErrorMessage("No EANs or product names were found in the mapped columns."); return; }
       if (queue.length > MAX_PRODUCTS_PER_RUN) { setErrorMessage(`This run has ${queue.length} unique products; please use files of ${MAX_PRODUCTS_PER_RUN} or fewer.`); return; }
       setErrorMessage("");
-      setResults(all.map((product) => ({ ...emptyRow(product, "pending", "Waiting in the search queue."), regalImageUrl: product.regalImageUrl })));
+      setResults(fileRows);
       setHasRun(true);
       setIsRunning(true);
       gateStop.current = false;
@@ -2351,7 +2397,7 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
             {!extVersion && !serverSearch ? <p className="side-muted warn-text">Install the Product Finder Chrome extension, then reload this page.</p> : null}
             {errorMessage ? <p className="inline-error" role="alert">{errorMessage}</p> : null}
             {!serverSearch && !isRunning && extStatus ? <p className="side-muted" role="status"><b>{extStatus}</b></p> : null}
-            {!serverSearch && skippedBefore ? <p className="side-muted">{skippedBefore} product(s) skipped: searched before with the same EAN, title, size, pack and brand.</p> : null}
+            {!serverSearch && skippedBefore ? <p className="side-muted">{skippedBefore} product(s) searched before with the same EAN, title, size, pack and brand: saved results shown, not searched again. Use Search again on a product for fresh prices.</p> : null}
             {checkedNote ? <p className="side-muted warn-text">{checkedNote}</p> : null}
           </section>
 
@@ -2400,7 +2446,7 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
             <div className="finder-progress" role="status" aria-live="polite">
               <Clock3 size={15} aria-hidden="true" />
               <strong>{progress.completed} of {progress.total}</strong>
-              <span className="finder-progress-text">{Math.max(0, progress.total - progress.completed)} left{skippedBefore ? ` · ${skippedBefore} skipped (searched before)` : ""}</span>
+              <span className="finder-progress-text">{Math.max(0, progress.total - progress.completed)} left{skippedBefore ? ` · ${skippedBefore} from earlier searches` : ""}</span>
               <span className="finder-progress-text">{!serverSearch ? (progress.activeProducts[0]?.title ? `Now: ${progress.activeProducts[0].title}` : extStatus) : (activeProgressLabel || "Preparing")}</span>
               <span className="finder-progress-track"><span style={{ width: `${progress.total ? (progress.completed / progress.total) * 100 : 0}%` }} /></span>
               <button type="button" className="pc-small-btn" onClick={stopSearch}>Stop</button>
@@ -2427,6 +2473,8 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
                   onToggleAll={(keys, select) => setSelected(result.rowNumber, keys, select)}
                   onOverride={(key, patch) => setListingOverride(result.rowNumber, key, patch)}
                   savedKeys={savedKeys}
+                  onSearchAgain={() => searchAgain(result.rowNumber)}
+                  busy={isRunning}
                   onSetImage={(url) => setResults((cur) => cur.map((row) => (row.ean === result.ean && !row.regalImageUrl ? { ...row, regalImageUrl: url, supplierImageFrom: "link you pasted" } : row)))}
                 />
               ))}
