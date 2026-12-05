@@ -1,7 +1,8 @@
 // "Already checked" register in the owner's Neon Postgres (owner, 5 Dec 2026). Set DATABASE_URL (Neon
 // connection string) in Render. Without it the page simply searches every product, as before.
-//   POST {action:"lookup", keys:[...]}  -> {ok, found:[keys already searched]}
-//   POST {action:"mark", items:[{key, ean, title, size, pack, brand, status}]} -> {ok}
+//   POST {action:"lookup", keys:[...]}  -> {ok, saved:[{key, result, checkedAt}]} (products searched before, with their result)
+//   POST {action:"mark", items:[{key, ean, title, size, pack, brand, status, result}]} -> {ok}
+// A product recorded without a result (before results were saved) is not returned, so it is searched again.
 import { neon } from "@neondatabase/serverless";
 
 export const maxDuration = 30;
@@ -21,7 +22,8 @@ function sql() {
       brand text not null default '',
       status text not null default '',
       checked_at timestamptz not null default now()
-    )`.catch((e) => { ready = null; throw e; });
+    )`.then(() => q`alter table checked_products add column if not exists result jsonb`)
+      .catch((e) => { ready = null; throw e; });
   }
   return { q, ready };
 }
@@ -40,26 +42,29 @@ export async function POST(req: Request) {
     const { q, ready: init } = sql();
     await init;
     if (body.action === "lookup") {
-      const keys = (Array.isArray(body.keys) ? body.keys : []).slice(0, 2000).map((k) => str(k, 1000));
-      if (!keys.length) return Response.json({ ok: true, found: [] });
-      const rows = (await q`select key from checked_products where key = any(${keys}::text[])`) as Array<{ key: string }>;
-      return Response.json({ ok: true, found: rows.map((r) => r.key) });
+      const keys = (Array.isArray(body.keys) ? body.keys : []).slice(0, 500).map((k) => str(k, 1000));
+      if (!keys.length) return Response.json({ ok: true, saved: [] });
+      const rows = (await q`select key, result, checked_at from checked_products
+        where key = any(${keys}::text[]) and result is not null`) as Array<{ key: string; result: unknown; checked_at: string | Date }>;
+      return Response.json({ ok: true, saved: rows.map((r) => ({ key: r.key, result: r.result, checkedAt: new Date(r.checked_at).getTime() })) });
     }
     if (body.action === "mark") {
       const items = (Array.isArray(body.items) ? body.items : []).slice(0, 500) as Array<Record<string, unknown>>;
       const cleanAll = items.map((i) => ({
         key: str(i.key, 1000), ean: str(i.ean, 40), title: str(i.title, 240), size: str(i.size, 80),
         pack: str(i.pack, 40), brand: str(i.brand, 120), status: str(i.status, 20),
+        result: (() => { const s = JSON.stringify(i.result ?? null); return s.length <= 400_000 ? s : "null"; })(),
       })).filter((i) => i.key);
       // one row per key (a key twice in one insert would make Postgres refuse the whole statement)
       const clean = [...new Map(cleanAll.map((i) => [i.key, i])).values()];
       if (!clean.length) return Response.json({ ok: true, marked: 0 });
       const col = (k: keyof (typeof clean)[number]) => clean.map((i) => i[k]);
-      await q`insert into checked_products (key, ean, title, size, pack, brand, status, checked_at)
-        select k, e, t, s, p, b, st, now()
+      await q`insert into checked_products (key, ean, title, size, pack, brand, status, result, checked_at)
+        select k, e, t, s, p, b, st, nullif(r, 'null')::jsonb, now()
         from unnest(${col("key")}::text[], ${col("ean")}::text[], ${col("title")}::text[], ${col("size")}::text[],
-                    ${col("pack")}::text[], ${col("brand")}::text[], ${col("status")}::text[]) as x(k, e, t, s, p, b, st)
-        on conflict (key) do update set status = excluded.status, checked_at = now()`;
+                    ${col("pack")}::text[], ${col("brand")}::text[], ${col("status")}::text[], ${col("result")}::text[])
+             as x(k, e, t, s, p, b, st, r)
+        on conflict (key) do update set status = excluded.status, result = excluded.result, checked_at = now()`;
       return Response.json({ ok: true, marked: clean.length });
     }
     return Response.json({ ok: false, error: "Unknown action." }, { status: 400 });
