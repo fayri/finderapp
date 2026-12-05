@@ -1,5 +1,5 @@
 # FinderApp on one free container (Render, Koyeb, Hugging Face Spaces...): Next.js site + FastAPI matcher + Obscura browser.
-# Nothing is stored: no database, no volume. Obscura runs WITHOUT --stealth (owner rule: no getting around Amazon's bot checks).
+# No volume. Optional DATABASE_URL (Neon Postgres) remembers which products were already searched. Obscura runs WITHOUT --stealth (owner rule: no getting around Amazon's bot checks).
 
 FROM h4ckf0r0day/obscura:0.2.8 AS obscura
 

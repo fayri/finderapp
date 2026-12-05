@@ -8,7 +8,7 @@ This file is the project’s human-readable recovery guide and decision summary.
 
 - Repository: https://github.com/fayri/finderapp
 - Restore the source from the GitHub repository or reconnect it through the v0 project’s GitHub settings. Current changes are on `v0/refine-brand-size-product-matching`; `main` is the default branch and should not be overwritten with unfinished work.
-- Vercel project settings hold runtime environment values. Never store credentials, API keys, supplier logins, or secret values in Git or this file.
+- Render (service > Environment) holds runtime environment values. Never store credentials, API keys, supplier logins, or secret values in Git or this file.
 - Git preserves committed code and its history. This document preserves the product requirements and key decisions that help explain the code.
 
 ## What the app does
@@ -35,7 +35,7 @@ FinderApp reads supplier spreadsheets, retrieves supplier products and images, a
 - The normalized price is calculated from the Amazon listing price and pack count parsed from its title. A pack count is assumed to be one when no multiplier is stated. The app does not currently receive a supplier buy price, so the pack-equivalent figure is a like-for-like reference, not a profit-margin or wholesale-cost calculation.
 - If an Amazon card has a title but no usable image, retain it for text/attribute review and mark its visual evidence unavailable.
 - Keep Amazon requests at least three seconds apart and stop on CAPTCHA/rate-limit responses rather than retrying aggressively.
-- No external database or new integration was selected for this workflow; do not introduce one without a new request.
+- Database: Neon Postgres (`DATABASE_URL`), only for the "already searched" register (owner, 5 Dec 2026). Hosting: Render only; Vercel removed (owner, 5 Dec 2026).
 - Image reference notes: the Amazon screenshot shows NIVEA MEN Sensitive Shower Gel in 4 × 250 ml and 2 × 250 ml offers. The app screenshot shows a supplier 250 ml, pack-of-6 product and five candidates, including single-item and multipack listings; the previous five-option cap could hide better matches.
 
 ## Current revision (2026-12-01): Obscura browser, owner's search order, free Docker host, MCP
@@ -44,9 +44,9 @@ FinderApp reads supplier spreadsheets, retrieves supplier products and images, a
 - **Search order** (`backend/search_cascade.py`, on by default; `SEARCH_MODE=legacy` restores the old query plan): option 1 Brand + Size, option 2 Brand + Size + Title, option 3 Brand + Size + "pack of N" + Title, option 4 the supplier photo shown next to each Amazon photo for the visual check (skipped when the row has no photo). Brand AND size must both be in the listing, otherwise it is dropped. Pack differences are the same product. Every results page is read (`AMAZON_MAX_PAGES`, default 20), including Amazon's "similar searches / more results" block on a "No results for" page. The next option runs only when the current one found no brand + size listing. No cap on matches.
 - **Brand finder** (`backend/brand_finder.py`, `backend/brands.json`): known multi-word brands first (longest prefix), else the first word, else the first two words when the first word is short or generic (MR, DR, OLD, LA...). Add brands to `brands.json` as suppliers grow.
 - **Sizes:** `48's` / `6's` are counts (48 pack); sizes that are not a measure or a count (`SINGLE`, `Large`) are not checked automatically and the result says so.
-- **Hosting:** one Docker container (`Dockerfile`, `start.sh`, `render.yaml`): Next.js site on `$PORT`, FastAPI matcher + MCP on 127.0.0.1:8001 behind the site's rewrites, Obscura binary copied from the `h4ckf0r0day/obscura:0.2.8` image. Nothing is stored (no database, no volume). Render free plan (no card; sleeps after 15 min idle).
+- **Hosting:** one Docker container (`Dockerfile`, `start.sh`, `render.yaml`): Next.js site on `$PORT`, FastAPI matcher + MCP on 127.0.0.1:8001 behind the site's rewrites, Obscura binary copied from the `h4ckf0r0day/obscura:0.2.8` image. No volume; optional `DATABASE_URL` (Neon Postgres) remembers products already searched. Render free plan (no card; sleeps after 15 min idle).
 - **MCP:** `https://<host>/mcp/<MCP_TOKEN>` (streamable HTTP, JSON responses). Tools: `find_brand(title)`, `search_amazon_uk(title, size, pack, brand, ean, image_url)`. Without `MCP_TOKEN` the MCP route is off.
-- **AI photo check** (`/api/amazon/visual-match`, `image-query`, `categories`) uses the Vercel AI Gateway model strings; off Vercel it needs `AI_GATEWAY_API_KEY`. Without it, check photos by eye.
+- **AI photo check** (`/api/amazon/visual-match`, `image-query`, `categories`) uses AI Gateway model strings and needs `AI_GATEWAY_API_KEY`. Without it, check photos by eye.
 - **Tests:** `cd backend && python -m pytest -q test_cascade.py` (10 tests, Amazon never contacted). `test_matcher.py` had 18 failing tests before this revision; run it with `SEARCH_MODE=legacy FETCHER=requests`, same 18 still fail, none new.
 - Not yet verified: a live Amazon search through Obscura (the build workspace cannot reach Amazon) and the Docker build itself (no Docker daemon there). First live test: the 50-row sample file on the free host.
 
@@ -54,7 +54,6 @@ FinderApp reads supplier spreadsheets, retrieves supplier products and images, a
 1. render.com > New > Blueprint > connect GitHub > pick `fayri/finderapp`, branch with this revision. Render reads `render.yaml`.
 2. After the first deploy: open `https://<app>.onrender.com/api/health` (should say ok) and `/amazon`.
 3. MCP link for Claude: Render > the service > Environment > copy `MCP_TOKEN`; in Claude add a custom connector with `https://<app>.onrender.com/mcp/<MCP_TOKEN>`.
-4. Disconnect the Vercel project so the two do not both deploy from the repo.
 
 ## Previous revision (2026-11-26)
 

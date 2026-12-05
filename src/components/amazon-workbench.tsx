@@ -39,6 +39,7 @@ import { fallbackCategory } from "@/lib/amazon-categories";
 import { getApiErrorMessage } from "@/lib/amazon-api-errors";
 import { verifyAmazonCandidates, updateAmazonTitleMatch } from "@/lib/amazon-visual-matching";
 import { normalizeEan, parseSpreadsheet } from "@/lib/spreadsheet";
+import { checkedKey, lookupChecked, markChecked } from "@/lib/checked";
 import { buildAmazonProductSearchQuery, buildAmazonSearchUrl } from "@/lib/amazon-search-url";
 import Image from "next/image";
 import { CircleHelp, ImageOff, LoaderCircle, RotateCw, ChevronDown, ChevronUp, BadgeCheck, ShieldAlert, SearchX } from "lucide-react";
@@ -1641,6 +1642,10 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
   const [profitSettings, setProfitSettings] = useState<ProfitSettings>(DEFAULT_PROFIT_SETTINGS);
   const [regalCosts, setRegalCosts] = useState<RegalCosts>({});
   const extRun = useRef<{ byRow: Map<number, MappedProduct[]> } | null>(null);
+  // "Already checked" register (Neon, /api/checked): products of the current run by row, to mark them once searched
+  const checkRun = useRef<Map<number, MappedProduct>>(new Map());
+  const [skippedBefore, setSkippedBefore] = useState(0);
+  const [checkedNote, setCheckedNote] = useState("");
 
   useEffect(() => {
     queueMicrotask(() => {
@@ -1669,6 +1674,13 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
       }
       if (m.type === "FINDER_RESULTS" && Array.isArray(m.results)) {
         const rows = agentResultsToRows(m.results);
+        // mark every product the search finished (found or not) as checked, so a later upload skips it
+        const finished = (m.results as Array<{ row?: number; status?: string }>).flatMap((r) => {
+          const p = checkRun.current.get(Number(r.row));
+          return p && (r.status === "found" || r.status === "not-found")
+            ? [{ ean: p.ean, title: p.title, size: p.size, pack: p.pack, brand: p.brand, status: r.status }] : [];
+        });
+        if (finished.length) void markChecked(finished).then((err) => { if (err) setCheckedNote(`Could not record searched products: ${err}`); });
         setResults((current) => {
           // duplicate supplier rows share one search: copy the result to every row with the same product key
           const byKey = new Map<string, AmazonMatchRow>();
@@ -1779,10 +1791,10 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
     setUploadedFile(null);
     setSource(one);
     setMapping(map);
-    void startMatching(one, map);
+    void startMatching(one, map, { skipChecked: false }); // a typed product is always searched
   }
 
-  async function startMatching(srcArg?: ParsedSource, mapArg?: ColumnMapping) {
+  async function startMatching(srcArg?: ParsedSource, mapArg?: ColumnMapping, opts: { skipChecked?: boolean } = {}) {
     if (!serverSearch) {
       const source = srcArg ?? sourceState, mapping = mapArg ?? mappingState;
       if (!source || !mapping || isRunning) return;
@@ -1790,7 +1802,27 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
         setErrorMessage("Install the Product Finder Chrome extension to search (it runs in your own Chrome with your UK address and £ prices), then reload this page.");
         return;
       }
-      const all = mappedProducts(source, mapping).filter((p) => p.title || p.ean);
+      const fileAll = mappedProducts(source, mapping).filter((p) => p.title || p.ean);
+      let all = fileAll;
+      setSkippedBefore(0);
+      setCheckedNote("");
+      // Skip products searched in an earlier run with the same EAN, title, size, pack and brand (owner, 5 Dec 2026).
+      if (opts.skipChecked !== false && fileAll.length) {
+        setExtStatus("Checking which products were searched before…");
+        const look = await lookupChecked([...new Set(fileAll.map(checkedKey))]);
+        if (look.note) setCheckedNote(`Could not check earlier searches (${look.note}), so every product is searched.`);
+        all = fileAll.filter((p) => !look.found.has(checkedKey(p)));
+        const skipped = uniqueProducts(fileAll).length - uniqueProducts(all).length;
+        setSkippedBefore(skipped);
+        if (!all.length) {
+          setErrorMessage("");
+          setResults([]);
+          setHasRun(true);
+          setExtStatus(`All ${skipped} products in this file were searched before with the same details: nothing new to search on Amazon.`);
+          return;
+        }
+      }
+      checkRun.current = new Map(all.map((p) => [p.rowNumber, p]));
       const queue = uniqueProducts(all);
       if (!queue.length) { setErrorMessage("No EANs or product names were found in the mapped columns."); return; }
       if (queue.length > MAX_PRODUCTS_PER_RUN) { setErrorMessage(`This run has ${queue.length} unique products; please use files of ${MAX_PRODUCTS_PER_RUN} or fewer.`); return; }
@@ -2319,6 +2351,8 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
             {!extVersion && !serverSearch ? <p className="side-muted warn-text">Install the Product Finder Chrome extension, then reload this page.</p> : null}
             {errorMessage ? <p className="inline-error" role="alert">{errorMessage}</p> : null}
             {!serverSearch && !isRunning && extStatus ? <p className="side-muted" role="status"><b>{extStatus}</b></p> : null}
+            {!serverSearch && skippedBefore ? <p className="side-muted">{skippedBefore} product(s) skipped: searched before with the same EAN, title, size, pack and brand.</p> : null}
+            {checkedNote ? <p className="side-muted warn-text">{checkedNote}</p> : null}
           </section>
 
           {hasRun ? (
@@ -2366,6 +2400,7 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
             <div className="finder-progress" role="status" aria-live="polite">
               <Clock3 size={15} aria-hidden="true" />
               <strong>{progress.completed} of {progress.total}</strong>
+              <span className="finder-progress-text">{Math.max(0, progress.total - progress.completed)} left{skippedBefore ? ` · ${skippedBefore} skipped (searched before)` : ""}</span>
               <span className="finder-progress-text">{!serverSearch ? (progress.activeProducts[0]?.title ? `Now: ${progress.activeProducts[0].title}` : extStatus) : (activeProgressLabel || "Preparing")}</span>
               <span className="finder-progress-track"><span style={{ width: `${progress.total ? (progress.completed / progress.total) * 100 : 0}%` }} /></span>
               <button type="button" className="pc-small-btn" onClick={stopSearch}>Stop</button>
