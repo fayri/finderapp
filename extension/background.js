@@ -58,7 +58,8 @@ async function poll() {
         const F = window.__finder;
         if (!F) return null;
         return { state: F.state, done: F.done, total: F.total, requests: F.requests, error: F.error, deliver: F.deliver,
-          current: F.current || "", results: F.results.slice(from) };
+          current: F.current || "", currentRow: F.currentRow || 0, activity: F.activity || "", waitUntil: F.waitUntil || 0,
+          results: F.results.slice(from) };
       },
       args: [run.sent],
     });
@@ -72,10 +73,11 @@ async function poll() {
     await send(run.pageTab, { type: "FINDER_RESULTS", results: snap.results });
   }
   await send(run.pageTab, { type: "FINDER_PROGRESS", state: snap.state, done: snap.done ?? run.sent, total: run.total,
-    requests: snap.requests, error: snap.error, deliver: snap.deliver, current: snap.current });
+    requests: snap.requests, error: snap.error, deliver: snap.deliver, current: snap.current,
+    currentRow: snap.currentRow, activity: snap.activity, waitUntil: snap.waitUntil });
   if (snap.state !== "running") { run.state = snap.state; }
   await save();
-  if (run.state === "running") setTimeout(poll, 4000);
+  if (run.state === "running") setTimeout(poll, 2000); // 2 s: the page shows the current step
 }
 
 async function start(msg, sender) {
