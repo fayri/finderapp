@@ -33,6 +33,7 @@ import type {
   AmazonProductInput,
   AmazonSearchCandidate,
   AmazonOfferDetailsResponse,
+  OtherSizeListing,
 } from "@/lib/amazon-types";
 import type { ParsedSource } from "@/lib/types";
 import { fallbackCategory } from "@/lib/amazon-categories";
@@ -351,7 +352,7 @@ type AgentCandidate = { asin: string; title: string; url: string; image: string;
   titleHit?: number; packCount?: number; searchedBy: string; fromMoreResults?: boolean; sponsored?: boolean;
   category?: string; categorySource?: string; imageLarge?: string; buyBox?: string };
 type AgentResult = { row: number; title: string; size: string; pack: string; ean: string; image: string; brand: string;
-  status: string; message: string; sizeChecked?: boolean; candidates: AgentCandidate[];
+  status: string; message: string; sizeChecked?: boolean; candidates: AgentCandidate[]; otherSizes?: OtherSizeListing[];
   searches: Array<{ stage: string; query: string; pages: number; amazonNoResults: boolean; listings: number; brandAndSizeMatches: number }> };
 
 // Results of agent/amazon_search_runner (run by Claude in the user's own browser) -> the same table.
@@ -374,6 +375,7 @@ function agentResultsToRows(data: unknown): AmazonMatchRow[] {
       message: r.message ?? "", bestCandidate: candidates[0] ?? null, candidates, decision: null,
       scannedCandidateCount: (r.searches ?? []).reduce((sum, s) => sum + (s.listings ?? 0), 0),
       option: used.join(" + "), searchedQueries: r.searches, sizeChecked: r.sizeChecked,
+      otherSizes: Array.isArray(r.otherSizes) ? r.otherSizes.filter((o) => o && /^[A-Z0-9]{10}$/.test(o.asin)) : [],
     };
   });
 }
@@ -825,13 +827,26 @@ type ListingDetails = { priceFrom?: string; price?: string; category?: string; i
 // Every listing row is a side-by-side comparison at a glance (photo, title, size, pack, price, profit); a click opens the
 // full comparison table and the profit breakdown. Filter: profitable listings by default, all on request.
 
-export type ListingFilter = "profitable" | "loss" | "all";
+export type ListingFilter = "profitable" | "loss" | "all" | "other";
+
+// Size written in an Amazon title for the "Other sizes" tag: "4 count × pack of 2", "4 Washups", "500ml".
+function otherSizeText(title: string): string {
+  const t = title || "";
+  const count = t.match(/\b(\d+)\s*(?:count|ct|pk|pack|pcs|pieces|'s)\b/i) || t.match(/\b(\d+)\s+(?!x\b)([a-z-]{3,}s)\b/i);
+  const packOf = t.match(/pack of (\d+)/i);
+  const measure = t.match(/\d+(?:[.,]\d+)?\s*(?:ml|cl|ltr|litres?|l|kg|g|oz|cm|mm)\b/i);
+  const parts: string[] = [];
+  if (count) parts.push(count[0].replace(/\s+/g, " "));
+  if (packOf && (!count || !/pack/i.test(count[0]))) parts.push(`pack of ${packOf[1]}`);
+  if (!parts.length && measure) parts.push(measure[0].replace(/\s+/g, ""));
+  return parts.join(" × ");
+}
 
 const isProfitable = (k: ListingProfit) => !!(k.ok && k.calc && k.calc.net > 0);
 // A listing without a £ price yet shows only under All (owner, 3 Dec 2026 15:14), with its Get price button.
 const needsPrice = (k: ListingProfit) => !Number.isFinite(k.listingPrice);
 const isLoss = (k: ListingProfit) => !!(k.ok && k.calc && k.calc.net <= 0);
-const showUnder = (f: ListingFilter, k: ListingProfit) => (f === "all" ? true : f === "profitable" ? isProfitable(k) : isLoss(k));
+const showUnder = (f: ListingFilter, k: ListingProfit) => (f === "all" ? true : f === "other" ? false : f === "profitable" ? isProfitable(k) : isLoss(k));
 
 export function productHasProfit(result: AmazonMatchRow, sup: SupplierCost, s: ProfitSettings): boolean {
   return brandAndSizeMatches(result).some((c) => isProfitable(listingProfit(result, c, sup, s)));
@@ -1015,6 +1030,7 @@ function ProductCard({
   const [filter, setFilter] = useState<ListingFilter>(defaultFilter);
   const [fetching, setFetching] = useState<Set<string>>(new Set());
   const matches = brandAndSizeMatches(result);
+  const others: OtherSizeListing[] = result.otherSizes ?? [];
   const profits = matches.map((c) => listingProfit(result, c, sup, profit));
   const profitableCount = profits.filter(isProfitable).length;
   const priceless = profits.filter(needsPrice).length;
@@ -1052,11 +1068,14 @@ function ProductCard({
             ) : null}
           </div>
           <div className="pc-head-tools">
-            {matches.length ? (
+            {matches.length || others.length ? (
               <div className="pc-seg" role="group" aria-label="Matches shown for this product" title="This product only">
                 <button type="button" aria-pressed={filter === "profitable"} onClick={() => setFilter("profitable")}>Profitable ({profitableCount})</button>
                 <button type="button" aria-pressed={filter === "loss"} onClick={() => setFilter("loss")}>Not profitable ({lossCount})</button>
                 <button type="button" aria-pressed={filter === "all"} onClick={() => setFilter("all")}>All ({matches.length}{priceless ? `, ${priceless} no price` : ""})</button>
+                {others.length ? (
+                  <button type="button" aria-pressed={filter === "other"} onClick={() => setFilter("other")} title="Same product line, another count or size: not counted as matches, no profit worked out">Other sizes ({others.length})</button>
+                ) : null}
               </div>
             ) : null}
             {noPrice.length && extensionReady ? (
@@ -1068,8 +1087,31 @@ function ProductCard({
           </div>
         </header>
         <div className="pc-scroll">
-          {!pending && !matches.length ? (
-            <p className="pc-empty">{result.message || "No listing with the same brand and size was found."}</p>
+          {filter === "other" ? (
+            <div className="pc-other">
+              <p className="pc-other-note">Same brand and most of your title words, but another count or size. Not counted as matches; no profit worked out. Check by eye.</p>
+              {others.map((o) => {
+                const amazonSize = otherSizeText(o.title);
+                return (
+                  <div key={o.asin} className="pc-row pc-other-row">
+                    <PhotoBox src={o.image} alt={`Amazon photo: ${o.title}`} size={72} />
+                    <div className="pc-info">
+                      <div className="pc-row-title">{o.title}</div>
+                      <div className="pc-chips">
+                        <span className="pc-chip warn"><b>Size</b> {amazonSize || "not in title — check by eye"} · yours is {result.size || "?"}</span>
+                        <span className="pc-chip"><b>Price</b> {o.price || "—"}</span>
+                        <span className="pc-chip"><b>Title words</b> {Math.round((o.titleHit || 0) * 100)}%</span>
+                      </div>
+                      <AsinChip asin={o.asin} url={o.url || `https://www.amazon.co.uk/dp/${o.asin}`} />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          ) : null}
+          {!pending && !matches.length && filter !== "other" ? (
+            <p className="pc-empty">{result.message || "No listing with the same brand and size was found."}
+              {others.length ? <> <button type="button" className="pc-linkbtn" onClick={() => setFilter("other")}>{others.length} listing{others.length === 1 ? "" : "s"} in other sizes</button></> : null}</p>
           ) : null}
           {!pending && matches.length && !shown.length ? (
             <p className="pc-empty">{filter === "profitable" ? "No profitable listing at these prices." : "No listing at a loss."}{priceless ? ` ${priceless} listing(s) have no price yet.` : ""} <button type="button" className="pc-linkbtn" onClick={() => setFilter("all")}>Show all {matches.length}</button></p>
@@ -1922,7 +1964,7 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
           extAnswered.current = true;
           segRun.current = null;
           setIsRunning(false);
-          setErrorMessage("The Chrome extension did not answer. Reload this page (Ctrl+F5) and press Start search again. If it still does not answer: in chrome://extensions check that Product Finder (1.6.4) is switched on, press its Reload button, then reload this page.");
+          setErrorMessage("The Chrome extension did not answer. Reload this page (Ctrl+F5) and press Start search again. If it still does not answer: in chrome://extensions check that Product Finder (1.6.5) is switched on, press its Reload button, then reload this page.");
           setResults((cur) => cur.map((row) => (row.status === "pending" ? { ...row, status: "error", message: "Not searched: the Chrome extension did not answer." } : row)));
           resolve("error");
         }, 60000); // the extension answers once its Amazon tab has loaded (it gives up itself after 45 s)

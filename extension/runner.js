@@ -284,6 +284,9 @@ function finderRun(PRODUCTS, BRANDS, OPTS) {
       status: "", message: "", searches: [], candidates: [] };
     if (!brand) { out.status = "not-found"; out.message = "No brand could be read from the title."; return out; }
     const found = new Map(), seenQ = new Set(), learned = new Set();
+    // "Same product, other sizes" (owner, 7 Dec 2026): right brand and at least half the supplier's title words, but
+    // another count or size (Spontex Washups 4 count vs the supplier's 3pk). Kept apart from the matches; no profit.
+    const others = new Map();
     for (const [stage, q0] of options) {
       const query = q0.replace(/\s+/g, " ").trim().slice(0, 220);
       if (seenQ.has(query.toLowerCase())) continue;
@@ -299,7 +302,10 @@ function finderRun(PRODUCTS, BRANDS, OPTS) {
         }
         c.titleHit = titleHit(words, c.title);
         if (c.titleHit < MIN_TITLE_HIT) continue;
-        if (!sizeMatches(sz, c.title) && !countSizeLoose(sz, c.title, c.titleHit)) continue;
+        if (!sizeMatches(sz, c.title) && !countSizeLoose(sz, c.title, c.titleHit)) {
+          if (c.titleHit >= 0.5 && !others.has(c.asin)) others.set(c.asin, { asin: c.asin, title: c.title.slice(0, 200), url: c.url, image: c.image, price: c.price, titleHit: c.titleHit });
+          continue;
+        }
         kept++;
         if (c.titleHit >= CLOSE) close++;
         if (!found.has(c.asin)) found.set(c.asin, { ...c, searchedBy: stage, packCount: piecesFor(c.title, sz), priceSource: c.price ? (c.lowestNew && num(c.lowestNew) <= num(c.buyBox || "999999") ? "lowest new offer (search page)" : "search page") : "" });
@@ -325,6 +331,7 @@ function finderRun(PRODUCTS, BRANDS, OPTS) {
     const cat = (list.find((c) => c.category) || {}).category || "";
     for (const c of list) if (!c.category && cat) { c.category = cat; c.categorySource = "closest match"; }
     out.candidates = list;
+    out.otherSizes = [...others.values()].filter((o) => !found.has(o.asin)).sort((a, b) => b.titleHit - a.titleHit).slice(0, 30);
     out.status = list.length ? "found" : "not-found";
     out.message = list.length
       ? `${list.length} listing(s) with brand ${brand} and size ${p.size}.` + (list.some((c) => c.titleHit >= CLOSE) ? "" : " None has most of the title words: check by eye.")
