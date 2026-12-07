@@ -14,5 +14,3 @@ services:
         value: "20"
       - key: DATABASE_URL       # Neon Postgres connection string: remembers products already searched (skipped on the next upload)
         sync: false
-      - key: AI_GATEWAY_API_KEY # only for the optional AI photo check; leave empty to check photos by eye
-        sync: false

@@ -35,7 +35,8 @@ FinderApp reads supplier spreadsheets, retrieves supplier products and images, a
 - The normalized price is calculated from the Amazon listing price and pack count parsed from its title. A pack count is assumed to be one when no multiplier is stated. The app does not currently receive a supplier buy price, so the pack-equivalent figure is a like-for-like reference, not a profit-margin or wholesale-cost calculation.
 - If an Amazon card has a title but no usable image, retain it for text/attribute review and mark its visual evidence unavailable.
 - Keep Amazon requests at least three seconds apart and stop on CAPTCHA/rate-limit responses rather than retrying aggressively.
-- Database: Neon Postgres (`DATABASE_URL`), only for the "already searched" register (owner, 5 Dec 2026). Hosting: Render only; Vercel removed (owner, 5 Dec 2026).
+- Database: Neon Postgres (`DATABASE_URL`), only for the "already searched" register (owner, 5 Dec 2026). Hosting: Render only.
+- **Owner rule (7 Dec 2026): never add Vercel back in any form** (hosting, `vercel.json`, Vercel environment variables, the Vercel AI SDK / AI Gateway, Vercel assets). The app is hosted on Render only.
 - Image reference notes: the Amazon screenshot shows NIVEA MEN Sensitive Shower Gel in 4 × 250 ml and 2 × 250 ml offers. The app screenshot shows a supplier 250 ml, pack-of-6 product and five candidates, including single-item and multipack listings; the previous five-option cap could hide better matches.
 
 ## Current revision (2026-12-01): Obscura browser, owner's search order, free Docker host, MCP
@@ -46,7 +47,7 @@ FinderApp reads supplier spreadsheets, retrieves supplier products and images, a
 - **Sizes:** `48's` / `6's` are counts (48 pack); sizes that are not a measure or a count (`SINGLE`, `Large`) are not checked automatically and the result says so.
 - **Hosting:** one Docker container (`Dockerfile`, `start.sh`, `render.yaml`): Next.js site on `$PORT`, FastAPI matcher + MCP on 127.0.0.1:8001 behind the site's rewrites, Obscura binary copied from the `h4ckf0r0day/obscura:0.2.8` image. No volume; optional `DATABASE_URL` (Neon Postgres) remembers products already searched. Render free plan (no card; sleeps after 15 min idle).
 - **MCP:** `https://<host>/mcp/<MCP_TOKEN>` (streamable HTTP, JSON responses). Tools: `find_brand(title)`, `search_amazon_uk(title, size, pack, brand, ean, image_url)`. Without `MCP_TOKEN` the MCP route is off.
-- **AI photo check** (`/api/amazon/visual-match`, `image-query`, `categories`) uses AI Gateway model strings and needs `AI_GATEWAY_API_KEY`. Without it, check photos by eye.
+- **AI photo check:** removed (owner, 7 Dec 2026). Photos are compared by eye in the Supplier | Amazon view.
 - **Tests:** `cd backend && python -m pytest -q test_cascade.py` (10 tests, Amazon never contacted). `test_matcher.py` had 18 failing tests before this revision; run it with `SEARCH_MODE=legacy FETCHER=requests`, same 18 still fail, none new.
 - Not yet verified: a live Amazon search through Obscura (the build workspace cannot reach Amazon) and the Docker build itself (no Docker daemon there). First live test: the 50-row sample file on the free host.
 
