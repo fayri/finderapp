@@ -92,6 +92,7 @@ export interface AmazonMatchRow extends AmazonProductInput {
   key: string;
   status: AmazonMatchStatus;
   message: string;
+  savedAt?: number; // shown from the "already searched" register (Neon), searched at this time
   bestCandidate: AmazonSearchCandidate | null;
   candidates: AmazonSearchCandidate[];
   scannedCandidateCount?: number;
