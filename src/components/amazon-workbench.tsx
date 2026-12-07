@@ -99,6 +99,9 @@ function imageSource(src: string): string {
 }
 
 const MAX_PRODUCTS_PER_RUN = 1000; // owner, 1 Dec 2026: 500 to 1,000+ products per run
+// The extension gets at most this many products at a time (owner, 7 Dec 2026): each batch is saved before the next
+// starts, so a shut-down PC or a dropped connection loses little, and Start again carries on with the rest.
+const EXTENSION_BATCH = 500;
 const MAX_CONCURRENT_PRODUCTS = 2;
 
 interface ColumnMapping {
@@ -1884,7 +1887,9 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
       let offset = 0, searched = 0;
       const runBatch = (batch: typeof queue) => new Promise<string>((resolve) => {
         segRun.current = { offset, total, resolve };
-        setExtStatus(offset ? "Searching in your Chrome…" : "Starting the search in your Chrome…");
+        const batches = Math.ceil(total / EXTENSION_BATCH);
+        const label = batches > 1 ? `Batch ${Math.min(batches, Math.floor(offset / EXTENSION_BATCH) + 1)} of ${batches}: ` : "";
+        setExtStatus(`${label}${offset ? "searching in your Chrome…" : "starting the search in your Chrome…"}`);
         extAnswered.current = false;
         window.setTimeout(() => {
           if (extAnswered.current || segRun.current?.resolve !== resolve) return;
@@ -1918,7 +1923,11 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
       setProgress({ completed: 0, total, activeProducts: [] });
       for (const [i, p] of queue.entries()) {
         if (gateStop.current) { stopHere(); return; }
-        if (!supplierGate || p.regalImageUrl || !p.ean) { batch.push(p); continue; }
+        if (!supplierGate || p.regalImageUrl || !p.ean) {
+          batch.push(p);
+          if (batch.length >= EXTENSION_BATCH && !(await flush())) return;
+          continue;
+        }
         if (!(await flush())) return;
         if (gateStop.current) { stopHere(); return; }
         setExtStatus(`Product ${i + 1} of ${total} has no photo: checking regalsales.co.uk…`);

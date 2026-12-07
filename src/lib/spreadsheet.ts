@@ -186,11 +186,26 @@ function baseFileName(fileName: string | undefined): string {
   return name.replace(/[^a-z0-9-_]+/gi, "-").replace(/^-+|-+$/g, "") || "regal-results";
 }
 
-export function downloadCsv(results: ProductResult[], fileName?: string): void {
-  const csv = Papa.unparse([RESULT_HEADERS, ...exportRows(results)], { quotes: true });
+// Files for the Amazon page, which takes up to 1,000 products per file (owner, 7 Dec 2026).
+export const AMAZON_FILE_ROWS = 1000;
+
+export function exportPartCount(results: ProductResult[]): number {
+  return Math.ceil(exportable(results).length / AMAZON_FILE_ROWS);
+}
+
+/** CSV of all rows, or with `part` (1-based) only rows of that part of AMAZON_FILE_ROWS. */
+export function downloadCsv(results: ProductResult[], fileName?: string, part?: number): void {
+  let rows = exportRows(results);
+  let suffix = "";
+  if (part) {
+    const parts = Math.ceil(rows.length / AMAZON_FILE_ROWS);
+    rows = rows.slice((part - 1) * AMAZON_FILE_ROWS, part * AMAZON_FILE_ROWS);
+    suffix = `-part${part}-of-${parts}`;
+  }
+  const csv = Papa.unparse([RESULT_HEADERS, ...rows], { quotes: true });
   downloadBlob(
     new Blob([`\uFEFF${csv}`], { type: "text/csv;charset=utf-8" }),
-    `${baseFileName(fileName)}-regal-results.csv`,
+    `${baseFileName(fileName)}-regal-results${suffix}.csv`,
   );
 }
 

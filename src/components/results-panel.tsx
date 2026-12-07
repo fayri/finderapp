@@ -1,7 +1,7 @@
 "use client";
 
 import { LOOKUP_BATCH_SIZE } from "@/lib/types";
-import { exportableCount } from "@/lib/spreadsheet";
+import { AMAZON_FILE_ROWS, exportableCount } from "@/lib/spreadsheet";
 import {
   AlertCircle,
   ArrowUpRight,
@@ -25,6 +25,7 @@ interface ResultsPanelProps {
   onRetryErrors: () => void;
   onDownloadCsv: () => void;
   onDownloadXlsx: () => void;
+  onDownloadPart?: (part: number) => void;
 }
 
 function statusText(status: ProductResult["status"]): string {
@@ -53,6 +54,7 @@ export function ResultsPanel({
   onRetryErrors,
   onDownloadCsv,
   onDownloadXlsx,
+  onDownloadPart,
 }: ResultsPanelProps) {
   const matched = results.filter((item) => item.status === "matched").length;
   const notFound = results.filter((item) => item.status === "not-found").length;
@@ -93,6 +95,16 @@ export function ResultsPanel({
           </div>
         ) : null}
       </div>
+      {hasRun && onDownloadPart && exportCount > AMAZON_FILE_ROWS ? (
+        <div className="export-actions export-parts">
+          <span className="export-partial">For the Amazon page (up to {AMAZON_FILE_ROWS.toLocaleString()} products per file):</span>
+          {Array.from({ length: Math.ceil(exportCount / AMAZON_FILE_ROWS) }, (_, i) => (
+            <button key={i} type="button" className="secondary-button" onClick={() => onDownloadPart(i + 1)}>
+              <Download size={15} /> Part {i + 1} · rows {(i * AMAZON_FILE_ROWS + 1).toLocaleString()}–{Math.min(exportCount, (i + 1) * AMAZON_FILE_ROWS).toLocaleString()} (CSV)
+            </button>
+          ))}
+        </div>
+      ) : null}
 
       {isRunning ? (
         <div className="progress-card" role="status">

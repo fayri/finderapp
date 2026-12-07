@@ -458,6 +458,7 @@ export function EanWorkbench({ buildVersion }: { buildVersion: string }) {
           onRetryErrors={retryLookupErrors}
           onDownloadCsv={() => downloadCsv(results, uploadedFile?.name)}
           onDownloadXlsx={handleDownloadXlsx}
+          onDownloadPart={(part) => downloadCsv(results, uploadedFile?.name, part)}
         />
       </section>
 
