@@ -1,5 +1,6 @@
 import { load } from "cheerio";
 import type { LookupResult } from "@/lib/types";
+import { readLookups, saveLookups } from "@/lib/regal-cache";
 
 export const maxDuration = 30;
 
@@ -216,6 +217,9 @@ export async function POST(request: Request) {
 
   const cached = readCache(ean);
   if (cached) return Response.json({ result: cached, cached: true });
+  // checked before (kept in Neon, survives restarts): no new request to regalsales.co.uk
+  const saved = (await readLookups([ean])).get(ean);
+  if (saved) { writeCache(saved); return Response.json({ result: saved, cached: true }); }
 
   const waitMs = Math.max(0, nextUpstreamAt - Date.now());
   if (upstreamBusy || waitMs > 0) {
@@ -267,6 +271,7 @@ export async function POST(request: Request) {
 
     const result = parseSearchResults(html, ean);
     writeCache(result);
+    await saveLookups([result]);
     return Response.json({ result, cached: false }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     const message = error instanceof Error ? error.message : "Could not complete the Regal Sales lookup.";

@@ -1,0 +1,64 @@
+// Regal lookups kept in the owner's Neon Postgres (owner, 7 Dec 2026: EANs checked once must never be searched on
+// regalsales.co.uk again). Server-side only. Without DATABASE_URL nothing is kept, as before.
+import { neon } from "@neondatabase/serverless";
+import type { LookupResult } from "@/lib/types";
+
+const NOT_FOUND_DAYS = 14; // an EAN Regal did not have is checked again after this, in case Regal added it
+const REGAL_ORIGIN = "https://regalsales.co.uk";
+
+const dbUrl = () => (process.env.DATABASE_URL || "").trim();
+let ready: Promise<unknown> | null = null;
+
+function db() {
+  if (!dbUrl()) return null;
+  const q = neon(dbUrl());
+  if (!ready) {
+    ready = q`create table if not exists regal_lookups (
+      ean text primary key,
+      status text not null,
+      result jsonb not null,
+      checked_at timestamptz not null default now()
+    )`.catch((e) => { ready = null; throw e; });
+  }
+  return { q, ready };
+}
+
+const regalUrl = (v: unknown) => {
+  try { const u = new URL(String(v || "")); return u.origin === REGAL_ORIGIN ? u.toString() : ""; } catch { return ""; }
+};
+
+/** Only well-formed Regal results are stored (the page can send ones it built from the Regal price sheet). */
+export function cleanLookup(r: Partial<LookupResult> | null | undefined): LookupResult | null {
+  if (!r || typeof r.ean !== "string" || !/^\d{8,14}$/.test(r.ean)) return null;
+  if (r.status !== "matched" && r.status !== "not-found") return null;
+  const s = (v: unknown, n: number) => String(v ?? "").slice(0, n);
+  return { ean: r.ean, status: r.status, imageUrl: regalUrl(r.imageUrl), productUrl: regalUrl(r.productUrl),
+    title: s(r.title, 240), pack: s(r.pack, 40), size: s(r.size, 80), note: s(r.note, 200) || undefined };
+}
+
+export async function readLookups(eans: string[]): Promise<Map<string, LookupResult>> {
+  const out = new Map<string, LookupResult>();
+  const d = db();
+  if (!d || !eans.length) return out;
+  try {
+    await d.ready;
+    const rows = (await d.q`select ean, result from regal_lookups
+      where ean = any(${eans}::text[])
+        and (status = 'matched' or checked_at > now() - make_interval(days => ${NOT_FOUND_DAYS}))`) as Array<{ ean: string; result: LookupResult }>;
+    for (const r of rows) out.set(r.ean, r.result);
+  } catch { /* the database is a speed-up only: on any error the EAN is looked up as before */ }
+  return out;
+}
+
+export async function saveLookups(results: LookupResult[]): Promise<void> {
+  const d = db();
+  const clean = [...new Map(results.map(cleanLookup).filter((r): r is LookupResult => !!r).map((r) => [r.ean, r])).values()];
+  if (!d || !clean.length) return;
+  try {
+    await d.ready;
+    await d.q`insert into regal_lookups (ean, status, result, checked_at)
+      select e, s, r::jsonb, now() from unnest(${clean.map((r) => r.ean)}::text[], ${clean.map((r) => r.status)}::text[],
+        ${clean.map((r) => JSON.stringify(r))}::text[]) as x(e, s, r)
+      on conflict (ean) do update set status = excluded.status, result = excluded.result, checked_at = now()`;
+  } catch { /* not kept this time; the EAN is simply looked up again next time */ }
+}
