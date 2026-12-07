@@ -727,6 +727,7 @@ label:focus-visible {
   margin-bottom: 15px;
 }
 
+.export-parts { justify-content: flex-start; flex-wrap: wrap; margin: -4px 0 16px; }
 .export-actions {
   display: flex;
   align-items: center;
