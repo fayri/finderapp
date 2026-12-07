@@ -1,7 +1,8 @@
 "use client";
 
 import { LOOKUP_BATCH_SIZE } from "@/lib/types";
-import { AMAZON_FILE_ROWS, exportableCount } from "@/lib/spreadsheet";
+import { AMAZON_FILE_ROWS, exportableCount, regalSearchLink } from "@/lib/spreadsheet";
+import { useState } from "react";
 import {
   AlertCircle,
   ArrowUpRight,
@@ -26,6 +27,7 @@ interface ResultsPanelProps {
   onDownloadCsv: () => void;
   onDownloadXlsx: () => void;
   onDownloadPart?: (part: number) => void;
+  onDownloadMissing?: () => void;
 }
 
 function statusText(status: ProductResult["status"]): string {
@@ -55,11 +57,15 @@ export function ResultsPanel({
   onDownloadCsv,
   onDownloadXlsx,
   onDownloadPart,
+  onDownloadMissing,
 }: ResultsPanelProps) {
+  const [view, setView] = useState<"all" | "missing">("all");
   const matched = results.filter((item) => item.status === "matched").length;
   const notFound = results.filter((item) => item.status === "not-found").length;
   const needsReview = results.filter((item) => ["invalid", "error", "pending"].includes(item.status)).length;
-  const visibleResults = results.slice(0, 60);
+  const missingRows = results.filter((item) => item.status === "not-found" || item.status === "error");
+  const showMissing = view === "missing" && missingRows.length > 0;
+  const visibleResults = showMissing ? missingRows.slice(0, 1000) : results.slice(0, 60);
 
   const checkedCount = results.filter((r) => r.status !== "pending").length;
   const exportCount = exportableCount(results);
@@ -175,6 +181,18 @@ export function ResultsPanel({
             <p className="result-count">{results.length} {results.length === 1 ? "row" : "rows"} in this file</p>
           </div>
 
+          {missingRows.length ? (
+            <div className="export-actions export-parts">
+              <button type="button" className="secondary-button" aria-pressed={!showMissing} onClick={() => setView("all")}>All rows</button>
+              <button type="button" className="secondary-button" aria-pressed={showMissing} onClick={() => setView("missing")} title="Products in your list that Regal's site did not return: each has a link to check by hand">
+                <SearchX size={15} /> Not on Regal — check by hand ({missingRows.length})
+              </button>
+              {onDownloadMissing ? (
+                <button type="button" className="secondary-button" onClick={onDownloadMissing}><Download size={15} /> Not-on-Regal list with links (CSV)</button>
+              ) : null}
+            </div>
+          ) : null}
+
           <div className="table-scroll">
             <table className="results-table">
               <thead>
@@ -206,14 +224,12 @@ export function ResultsPanel({
                             {result.title}<ArrowUpRight size={13} aria-hidden="true" />
                           </a>
                         ) : result.status === "error" || result.status === "not-found" ? (
-                          <a
-                            className="product-name"
-                            href={`https://regalsales.co.uk/search?q=${encodeURIComponent(result.ean)}`}
-                            target="_blank"
-                            rel="noreferrer"
-                          >
-                            Open Regal search<ArrowUpRight size={13} aria-hidden="true" />
-                          </a>
+                          <>
+                            <span className="product-name">{result.title || "No title in your file"}</span>
+                            <a className="row-note" href={regalSearchLink(result.ean)} target="_blank" rel="noreferrer" title="Check this EAN on regalsales.co.uk by hand">
+                              Check on regalsales.co.uk<ArrowUpRight size={12} aria-hidden="true" />
+                            </a>
+                          </>
                         ) : (
                           <span className="product-name">{result.title || "—"}</span>
                         )}
@@ -236,8 +252,8 @@ export function ResultsPanel({
               </tbody>
             </table>
           </div>
-          {results.length > visibleResults.length ? (
-            <p className="table-limit-note">Showing the first {visibleResults.length} rows. All rows are included in your export.</p>
+          {(showMissing ? missingRows.length : results.length) > visibleResults.length ? (
+            <p className="table-limit-note">{showMissing ? `Showing the first ${visibleResults.length} of ${missingRows.length} not-on-Regal rows. The CSV list has them all.` : `Showing the first ${visibleResults.length} rows. All rows are included in your export.`}</p>
           ) : null}
           <p className="results-disclaimer">
             Product images are from Regal Sales; descriptions, pack and size are from your uploaded file. Verify product details before using them commercially.

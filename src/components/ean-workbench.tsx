@@ -6,7 +6,7 @@ import { ArrowRight, Clock3, ShieldCheck, Sparkles } from "lucide-react";
 import { ResultsPanel } from "@/components/results-panel";
 import { ToolNavigation } from "@/components/tool-navigation";
 import { UploadPanel } from "@/components/upload-panel";
-import { downloadCsv, downloadXlsx, normalizeEan, parseSpreadsheet } from "@/lib/spreadsheet";
+import { downloadCsv, downloadNotFoundCsv, downloadXlsx, normalizeEan, parseSpreadsheet } from "@/lib/spreadsheet";
 import type { LookupProgress, LookupResult, ParsedSource, ProductResult } from "@/lib/types";
 import { loadRegalSheet, resultFromSheet, sheetRowFor, type RegalSheetIndex } from "@/lib/regal-sheet";
 
@@ -459,6 +459,7 @@ export function EanWorkbench({ buildVersion }: { buildVersion: string }) {
           onDownloadCsv={() => downloadCsv(results, uploadedFile?.name)}
           onDownloadXlsx={handleDownloadXlsx}
           onDownloadPart={(part) => downloadCsv(results, uploadedFile?.name, part)}
+          onDownloadMissing={() => downloadNotFoundCsv(results, uploadedFile?.name)}
         />
       </section>
 

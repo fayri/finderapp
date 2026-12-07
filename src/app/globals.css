@@ -2641,3 +2641,7 @@ label:focus-visible {
 .finder-progress-text { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .finder-progress-track { width: 180px; height: 6px; border-radius: 999px; background: #e2e8f0; overflow: hidden; flex-shrink: 0; }
 .finder-progress-track span { display: block; height: 100%; background: #16a34a; }
+
+/* Not-on-Regal rows: link to check the EAN on the supplier's site by hand (owner, 7 Dec 2026) */
+a.row-note { display: inline-flex; align-items: center; gap: 2px; font-size: 11px; color: #3b5bdb; text-decoration: underline; }
+.export-parts .secondary-button[aria-pressed="true"] { outline: 2px solid currentColor; outline-offset: -2px; font-weight: 600; }

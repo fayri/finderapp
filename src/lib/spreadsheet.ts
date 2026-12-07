@@ -209,6 +209,18 @@ export function downloadCsv(results: ProductResult[], fileName?: string, part?: 
   );
 }
 
+// Rows Regal does not have (owner, 7 Dec 2026): a separate list with the supplier search link per EAN, to confirm by hand.
+export const regalSearchLink = (ean: string) => `https://regalsales.co.uk/search?q=${encodeURIComponent(ean)}`;
+
+export function downloadNotFoundCsv(results: ProductResult[], fileName?: string): void {
+  const rows = results.filter((r) => r.status === "not-found" || r.status === "error").map((r) => [
+    String(r.rowNumber), safeSpreadsheetValue(r.ean), safeSpreadsheetValue(r.title || ""), safeSpreadsheetValue(r.pack || ""),
+    safeSpreadsheetValue(r.size || ""), r.status === "error" ? "Lookup error" : "Not found on Regal", regalSearchLink(r.ean),
+  ]);
+  const csv = Papa.unparse([["Row", "EAN", "Title", "Pack", "Size", "Status", "Check on regalsales.co.uk"], ...rows], { quotes: true });
+  downloadBlob(new Blob([`\uFEFF${csv}`], { type: "text/csv;charset=utf-8" }), `${baseFileName(fileName)}-not-on-regal.csv`);
+}
+
 export async function downloadXlsx(
   results: ProductResult[],
   file: File | null,

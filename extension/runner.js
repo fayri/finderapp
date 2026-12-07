@@ -313,6 +313,28 @@ function finderRun(PRODUCTS, BRANDS, OPTS) {
       out.searches.push({ stage, query, pages: r.pages, amazonNoResults: r.amazonNoResults, listings: r.cards.length, brandAndSizeMatches: kept, closeTitleMatches: close });
       if ([...found.values()].some((c) => c.titleHit >= CLOSE)) break;
     }
+    // "Other sizes" on every product (owner, 7 Dec 2026): every search above names the supplier's size, so Amazon
+    // rarely shows the other counts and sizes. One more search without the size (first page only) fills that list.
+    const anySize = `${brand} ${words}`.replace(/\s+/g, " ").trim().slice(0, 220);
+    if (words && !seenQ.has(anySize.toLowerCase())) {
+      seenQ.add(anySize.toLowerCase());
+      say("Searching Amazon without the size for other sizes");
+      const r = await readQuery(anySize, 1);
+      let kept = 0, close = 0;
+      for (const c of r.cards) {
+        if (!brandMatches(brand, c.title)) continue;
+        c.titleHit = titleHit(words, c.title);
+        if (c.titleHit < MIN_TITLE_HIT) continue;
+        if (!sizeMatches(sz, c.title) && !countSizeLoose(sz, c.title, c.titleHit)) {
+          if (c.titleHit >= 0.5 && !others.has(c.asin)) others.set(c.asin, { asin: c.asin, title: c.title.slice(0, 200), url: c.url, image: c.image, price: c.price, titleHit: c.titleHit });
+          continue;
+        }
+        kept++;
+        if (c.titleHit >= CLOSE) close++;
+        if (!found.has(c.asin)) found.set(c.asin, { ...c, searchedBy: "brand+title (any size)", packCount: piecesFor(c.title, sz), priceSource: c.price ? (c.lowestNew && num(c.lowestNew) <= num(c.buyBox || "999999") ? "lowest new offer (search page)" : "search page") : "" });
+      }
+      out.searches.push({ stage: "brand+title (any size, for other sizes)", query: anySize, pages: r.pages, amazonNoResults: r.amazonNoResults, listings: r.cards.length, brandAndSizeMatches: kept, closeTitleMatches: close });
+    }
     const list = [...found.values()];
     list.sort((a, b) => b.titleHit - a.titleHit || (a.sponsored - b.sponsored));
     // Product page for the closest match (category for the fee, large photo) and for every listing without a £ price.

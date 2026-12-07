@@ -929,6 +929,9 @@ function SupplierPanel({ result, sup, onSetImage }: { result: AmazonMatchRow; su
           ) : null}
         </div>
       ) : null}
+      {result.ean && result.supplierSite?.status !== "missing" && result.supplierSite?.status !== "failed" ? (
+        <a className="pc-link" href={regalSearchUrl(String(result.ean).replace(/\D/g, ""))} target="_blank" rel="noreferrer" title="Check this EAN on the supplier's website by hand">Check on REGALSALES.CO.UK <ExternalLink size={12} aria-hidden="true" /></a>
+      ) : null}
       <a className="pc-link" href={amazonSearchUrl(result)} target="_blank" rel="noreferrer">Open the Amazon UK search <ExternalLink size={12} aria-hidden="true" /></a>
     </aside>
   );
@@ -1076,15 +1079,13 @@ function ProductCard({
             ) : null}
           </div>
           <div className="pc-head-tools">
-            {matches.length || others.length ? (
+            {!pending ? (
               <div className="pc-seg" role="group" aria-label="Matches shown for this product" title="This product only">
                 <button type="button" aria-pressed={filter === "profitable"} onClick={() => setFilter("profitable")}>Profitable ({profitableCount})</button>
                 <button type="button" aria-pressed={filter === "low"} onClick={() => setFilter("low")} title={`Profit above £0 but under ${gbp(minProfit)} per unit: kept to watch (a shortage can let the price rise)`}>Low profit ({lowCount})</button>
                 <button type="button" aria-pressed={filter === "loss"} onClick={() => setFilter("loss")}>Not profitable ({lossCount})</button>
                 <button type="button" aria-pressed={filter === "all"} onClick={() => setFilter("all")}>All ({matches.length}{priceless ? `, ${priceless} no price` : ""})</button>
-                {others.length ? (
-                  <button type="button" aria-pressed={filter === "other"} onClick={() => setFilter("other")} title="Same product line, another count or size: not counted as matches, no profit worked out">Other sizes ({others.length})</button>
-                ) : null}
+                <button type="button" aria-pressed={filter === "other"} onClick={() => setFilter("other")} title="Same product line, another count or size: not counted as matches, no profit worked out">Other sizes ({others.length})</button>
               </div>
             ) : null}
             {noPrice.length && extensionReady ? (
@@ -1099,6 +1100,10 @@ function ProductCard({
           {filter === "other" ? (
             <div className="pc-other">
               <p className="pc-other-note">Same brand and most of your title words, but another count or size. Not counted as matches; no profit worked out. Check by eye.</p>
+              {!others.length ? (
+                <p className="pc-empty">No other sizes found in the Amazon searches for this product.{extensionReady && onSearchAgain ? " Products searched before extension 1.6.6 only looked at the searches with your size: “Search again” also searches without it." : ""}{" "}
+                  <a href={`https://www.amazon.co.uk/s?k=${encodeURIComponent(`${result.brand || brandFromTitle(result.title)} ${result.title}`.replace(/\s+/g, " ").trim())}`} target="_blank" rel="noreferrer">Search Amazon without the size <ExternalLink size={11} aria-hidden="true" /></a></p>
+              ) : null}
               {others.map((o) => {
                 const amazonSize = otherSizeText(o.title);
                 return (
@@ -1973,7 +1978,7 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
           extAnswered.current = true;
           segRun.current = null;
           setIsRunning(false);
-          setErrorMessage("The Chrome extension did not answer. Reload this page (Ctrl+F5) and press Start search again. If it still does not answer: in chrome://extensions check that Product Finder (1.6.5) is switched on, press its Reload button, then reload this page.");
+          setErrorMessage("The Chrome extension did not answer. Reload this page (Ctrl+F5) and press Start search again. If it still does not answer: in chrome://extensions check that Product Finder (1.6.6) is switched on, press its Reload button, then reload this page.");
           setResults((cur) => cur.map((row) => (row.status === "pending" ? { ...row, status: "error", message: "Not searched: the Chrome extension did not answer." } : row)));
           resolve("error");
         }, 60000); // the extension answers once its Amazon tab has loaded (it gives up itself after 45 s)
