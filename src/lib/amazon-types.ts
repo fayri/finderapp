@@ -92,6 +92,7 @@ export interface AmazonMatchRow extends AmazonProductInput {
   key: string;
   status: AmazonMatchStatus;
   message: string;
+  otherSizes?: OtherSizeListing[]; // same product line, other count/size: shown apart, no profit
   savedAt?: number; // shown from the "already searched" register (Neon), searched at this time
   bestCandidate: AmazonSearchCandidate | null;
   candidates: AmazonSearchCandidate[];
@@ -106,4 +107,14 @@ export interface AmazonMatchRow extends AmazonProductInput {
   option?: string;
   searchedQueries?: AmazonMatchResponse["searchedQueries"];
   sizeChecked?: boolean;
+}
+
+/** Amazon listing with the right brand and most of the title words, but another count or size than the supplier. */
+export interface OtherSizeListing {
+  asin: string;
+  title: string;
+  url: string;
+  image: string;
+  price: string;
+  titleHit: number;
 }

@@ -2490,6 +2490,8 @@ label:focus-visible {
 .pc-head-tools { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .pc-selectall { font-size: 12px; color: #475569; display: inline-flex; gap: 5px; align-items: center; }
 .pc-good { color: #15803d; }
+.pc-other-note { margin: 10px 16px 4px; font-size: 13px; color: #64748b; }
+.pc-row.pc-other-row { display: grid; grid-template-columns: 72px minmax(0, 1fr); gap: 14px; align-items: start; cursor: default; }
 .pc-num { font-size: 12px; font-weight: 700; color: #1b2a4d; background: #eef2ff; border-radius: 10px; padding: 1px 8px; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .pc-activity { font-size: 13px; color: #475569; }
 .pc-countdown { color: #1d4ed8; font-variant-numeric: tabular-nums; }

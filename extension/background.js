@@ -112,12 +112,31 @@ async function details(msg) {
   return { type: "FINDER_DETAILS", requestId: msg.requestId, details: (res && res.result) || {} };
 }
 
+// Chrome stops an idle service worker after about 30 s, even while it waits for the Amazon tab to load; a stopped
+// worker drops the page's message ("message channel closed before a response was received", 7 Dec 2026 after a fresh
+// install). A cheap extension call every 20 s keeps it awake while a start is in progress.
+async function keepAwake(work) {
+  const t = setInterval(() => { chrome.runtime.getPlatformInfo().catch(() => {}); }, 20000);
+  try { return await work; } finally { clearInterval(t); }
+}
+
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   if (!msg || msg.source !== "finder-page") return false;
-  const job = msg.type === "FINDER_START" ? start(msg, sender) : msg.type === "FINDER_STOP" ? stop()
+  // Start: answer the page at once and report the outcome as a message to its tab, so a slow Amazon tab can never
+  // leave the page waiting on a closed channel.
+  if (msg.type === "FINDER_START") {
+    const tabId = sender.tab && sender.tab.id;
+    keepAwake(start(msg, sender)).then(
+      (r) => { if (tabId != null && r) send(tabId, r); },
+      (e) => { if (tabId != null) send(tabId, { type: "FINDER_ERROR", error: String(e && e.message || e) }); },
+    );
+    reply(null);
+    return false;
+  }
+  const job = msg.type === "FINDER_STOP" ? stop()
     : msg.type === "FINDER_DETAILS" ? details(msg)
     : load().then(() => ({ type: "FINDER_PROGRESS", state: run ? run.state : "idle", done: run ? run.sent : 0, total: run ? run.total : 0 }));
-  job.then(reply, (e) => reply({ type: "FINDER_ERROR", error: String(e && e.message || e) }));
+  keepAwake(job).then(reply, (e) => reply({ type: "FINDER_ERROR", error: String(e && e.message || e) }));
   return true;
 });
 
