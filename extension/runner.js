@@ -57,19 +57,34 @@ function finderRun(PRODUCTS, BRANDS, OPTS) {
   // working" because one product can take several minutes of result pages).
   class Stopped extends Error {}
 
+  // What the search is doing right now, shown on the FinderApp page (owner, 7 Dec 2026): F.activity is the step,
+  // F.waitUntil (ms) the end of a pause, so the page can count the seconds down.
+  const say = (text, waitMs = 0) => { F.activity = text; F.waitUntil = waitMs ? Date.now() + waitMs : 0; };
+  function describe(path) {
+    const u = new URL(path, location.origin);
+    if (u.pathname === "/s") { const k = u.searchParams.get("k") || ""; return k === "test" ? "Checking the UK delivery address" : `Reading Amazon results page ${u.searchParams.get("page") || 1} for "${k}"`; }
+    if (u.pathname.startsWith("/dp/")) return `Reading the product page of ${u.pathname.slice(4)} (price, category, photo)`;
+    if (u.pathname.includes("aodAjax")) return "Reading other buying options for a price";
+    return "Reading an Amazon page";
+  }
+
   async function get(path) {
     if (F.stop) throw new Stopped("stopped");
+    const what = describe(path);
     const wait = GAP_MS - (Date.now() - last);
-    if (wait > 0) await sleep(wait);
+    if (wait > 0) { say(`Waiting between Amazon requests (${Math.ceil(wait / 1000)} s), next: ${what}`, wait); await sleep(wait); }
     last = Date.now();
     F.requests++;
     let res;
     for (let attempt = 0; ; attempt++) {
+      say(what);
       try { res = await fetch(path, { credentials: "include" }); break; }
       catch (e) { // network drop (not an Amazon check page): wait and try again, 3 times
         if (attempt >= 3) throw e;
         F.retries = (F.retries || 0) + 1;
-        await sleep([10000, 30000, 60000][attempt]);
+        const ms = [10000, 30000, 60000][attempt];
+        say(`Connection dropped: trying again (${attempt + 1} of 3)`, ms);
+        await sleep(ms);
       }
     }
     const text = await res.text();
@@ -341,6 +356,7 @@ function finderRun(PRODUCTS, BRANDS, OPTS) {
       for (const p of PRODUCTS) {
         if (F.stop) { F.state = "stopped"; break; }
         F.current = p.title;
+        F.currentRow = p.row;
         F.results.push(await searchProduct(p));
         F.done++;
       }

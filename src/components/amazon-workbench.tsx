@@ -987,14 +987,29 @@ function ComparisonDetail({ result, candidate, k, sup, profit, onOverride, onFet
   );
 }
 
+// Seconds left of a pause in the search ("Waiting between Amazon requests"), counted down on the page.
+function Countdown({ until }: { until: number }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const t = window.setInterval(() => setNow(Date.now()), 500);
+    return () => window.clearInterval(t);
+  }, []);
+  const left = Math.max(0, Math.ceil((until - now) / 1000));
+  return left > 0 ? <b className="pc-countdown">{left} s</b> : null;
+}
+
 function ProductCard({
   result, profit, sup, onToggle, onToggleAll, onOverride, onFetchDetails, extensionReady, savedKeys, defaultFilter, onSetImage, onSearchAgain, busy,
+  position, total, activity, queueAhead,
 }: {
   result: AmazonMatchRow; profit: ProfitSettings; sup: SupplierCost; savedKeys?: Set<string>; defaultFilter: ListingFilter;
   onToggle: (key: string) => void; onToggleAll: (keys: string[], select: boolean) => void;
   onOverride: (key: string, patch: { price?: number; units?: number; preset?: FeePreset }) => void;
   onFetchDetails: (asins: string[]) => Promise<void>; extensionReady: boolean; onSetImage?: (url: string) => void;
   onSearchAgain?: () => void; busy?: boolean;
+  position?: number; total?: number; // "57 of 848" on every product (owner, 7 Dec 2026)
+  activity?: { text: string; waitUntil: number }; // this product is being searched: what is happening now
+  queueAhead?: number; // still waiting: products to be searched before this one
 }) {
   const [open, setOpen] = useState<string | null>(null);
   const [filter, setFilter] = useState<ListingFilter>(defaultFilter);
@@ -1022,7 +1037,14 @@ function ProductCard({
       <section className="pc-listings" aria-label={`Amazon listings for ${result.title}`}>
         <header className="pc-head">
           <div className="pc-head-title">
-            <strong>{pending ? "Searching Amazon…" : `${matches.length} Amazon listing${matches.length === 1 ? "" : "s"}`}</strong>
+            {position ? <span className="pc-num" title="Position in your file">{position} of {total}</span> : null}
+            <strong>{pending ? (activity ? "Searching Amazon now" : "Waiting to be searched") : `${matches.length} Amazon listing${matches.length === 1 ? "" : "s"}`}</strong>
+            {pending ? (
+              <span className="pc-activity" role="status">
+                {activity ? <>{activity.text || "Starting…"} {activity.waitUntil ? <Countdown until={activity.waitUntil} /> : null}</>
+                  : busy ? (queueAhead ? `${queueAhead} product${queueAhead === 1 ? "" : "s"} before this one` : "Next in line") : (result.message || "Not searched")}
+              </span>
+            ) : null}
             {!pending && matches.length ? <span className={profitableCount ? "pc-good" : "pc-bad"}>{profitableCount} profitable</span> : null}
             {result.savedAt ? <span className="pc-saved-at" title="Shown from an earlier search; Amazon was not searched again">Searched {new Date(result.savedAt).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}</span> : null}
             {!pending && onSearchAgain && extensionReady ? (
@@ -1653,6 +1675,7 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
   // "Already checked" register (Neon, /api/checked): products of the current run by row, to mark them once searched
   const checkRun = useRef<Map<number, MappedProduct>>(new Map());
   const [skippedBefore, setSkippedBefore] = useState(0);
+  const [extActivity, setExtActivity] = useState<{ row: number; text: string; waitUntil: number } | null>(null);
   const [checkedNote, setCheckedNote] = useState("");
 
   useEffect(() => {
@@ -1707,6 +1730,9 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
         const seg = segRun.current;
         const done = Number(m.done || 0) + (seg?.offset ?? 0), total = seg?.total ?? Number(m.total || 0);
         setProgress({ completed: done, total, activeProducts: m.current ? [{ key: "ext", title: String(m.current), stage: "search" }] : [] });
+        setExtActivity(state === "running" || state === "stopping"
+          ? { row: Number(m.currentRow || 0), text: state === "stopping" ? "Stopping after the Amazon page that is loading…" : String(m.activity || ""), waitUntil: Number(m.waitUntil || 0) }
+          : null);
         if (seg && state !== "running" && state !== "stopping") {
           segRun.current = null;
           seg.resolve(state);
@@ -1896,7 +1922,7 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
           extAnswered.current = true;
           segRun.current = null;
           setIsRunning(false);
-          setErrorMessage("The Chrome extension did not answer. Reload this page (Ctrl+F5) and press Start search again. If it still does not answer: in chrome://extensions check that Product Finder (1.6.2) is switched on, press its Reload button, then reload this page.");
+          setErrorMessage("The Chrome extension did not answer. Reload this page (Ctrl+F5) and press Start search again. If it still does not answer: in chrome://extensions check that Product Finder (1.6.3) is switched on, press its Reload button, then reload this page.");
           setResults((cur) => cur.map((row) => (row.status === "pending" ? { ...row, status: "error", message: "Not searched: the Chrome extension did not answer." } : row)));
           resolve("error");
         }, 60000); // the extension answers once its Amazon tab has loaded (it gives up itself after 45 s)
@@ -2280,6 +2306,12 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
   const profitableFlags = results.map((r) => r.status === "pending" || productHasProfit(r, supplierCostFor(r, regalCosts, profitSettings), profitSettings));
   // The global filter never hides a product: it sets which matches every product shows (owner, 3 Dec 2026 14:00).
   const visibleResults = results;
+  // Queue: pending products in search order (file order); the one being searched is extActivity.row
+  const queueAheadOf = new Map<number, number>();
+  {
+    let ahead = 0;
+    for (const r of results) if (r.status === "pending" && r.rowNumber !== extActivity?.row) queueAheadOf.set(r.rowNumber, ahead++);
+  }
   const highCount = results.filter((result) => result.status === "high").length;
   const reviewCount = results.filter((result) => result.status === "medium" || result.status === "low").length;
   const notFoundCount = results.filter((result) => result.status === "not-found").length;
@@ -2456,7 +2488,7 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
               <Clock3 size={15} aria-hidden="true" />
               <strong>{progress.completed} of {progress.total}</strong>
               <span className="finder-progress-text">{Math.max(0, progress.total - progress.completed)} left{skippedBefore ? ` · ${skippedBefore} from earlier searches` : ""}</span>
-              <span className="finder-progress-text">{!serverSearch ? (progress.activeProducts[0]?.title ? `Now: ${progress.activeProducts[0].title}` : extStatus) : (activeProgressLabel || "Preparing")}</span>
+              <span className="finder-progress-text">{!serverSearch ? (progress.activeProducts[0]?.title ? `Now: ${progress.activeProducts[0].title}${extActivity?.text ? ` · ${extActivity.text}` : ""}` : extStatus) : (activeProgressLabel || "Preparing")}</span>
               <span className="finder-progress-track"><span style={{ width: `${progress.total ? (progress.completed / progress.total) * 100 : 0}%` }} /></span>
               <button type="button" className="pc-small-btn" onClick={stopSearch}>Stop</button>
             </div>
@@ -2484,6 +2516,10 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
                   savedKeys={savedKeys}
                   onSearchAgain={() => searchAgain(result.rowNumber)}
                   busy={isRunning}
+                  position={resultIndex + 1}
+                  total={visibleResults.length}
+                  activity={isRunning && result.status === "pending" && extActivity && extActivity.row === result.rowNumber ? extActivity : undefined}
+                  queueAhead={queueAheadOf.get(result.rowNumber)}
                   onSetImage={(url) => setResults((cur) => cur.map((row) => (row.ean === result.ean && !row.regalImageUrl ? { ...row, regalImageUrl: url, supplierImageFrom: "link you pasted" } : row)))}
                 />
               ))}
