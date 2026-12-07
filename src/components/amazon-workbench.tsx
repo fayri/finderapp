@@ -748,10 +748,10 @@ function SettingsPopup({ onClose, cfg, onCfg, profit, onProfit, supplierGate, on
 }
 
 function ProfitSettingsBar({ s, onChange, open }: { s: ProfitSettings; onChange: (patch: Partial<ProfitSettings>) => void; open?: boolean }) {
-  const field = (key: "ship" | "misc" | "vatPct" | "dsfPct" | "targetRoi", label: string, step: string) => (
+  const field = (key: "ship" | "misc" | "vatPct" | "dsfPct" | "targetRoi" | "minProfit", label: string, step: string) => (
     <label style={{ display: "grid", gap: "3px", fontSize: "12px", color: "#64748b" }}>
       {label}
-      <input type="number" step={step} min="0" value={s[key]} onChange={(e) => onChange({ [key]: parseFloat(e.target.value) || 0 })}
+      <input type="number" step={step} min="0" value={s[key] ?? (key === "minProfit" ? 0.5 : 0)} onChange={(e) => onChange({ [key]: parseFloat(e.target.value) || 0 })}
         style={{ width: "110px", padding: "5px 7px", border: "1px solid #cbd5e1", borderRadius: "6px", fontSize: "14px" }} />
     </label>
   );
@@ -778,6 +778,7 @@ function ProfitSettingsBar({ s, onChange, open }: { s: ProfitSettings; onChange:
             style={{ width: "110px", padding: "5px 7px", border: "1px solid #cbd5e1", borderRadius: "6px", fontSize: "14px" }} />
         </label>
         {field("targetRoi", "Target ROI % (max buy)", "1")}
+        {field("minProfit", "Profitable from £ net per unit", "0.05")}
         <label style={{ display: "grid", gap: "3px", fontSize: "12px", color: "#64748b" }}>
           Fee category when Amazon shows none
           <select value={s.preset} onChange={(e) => onChange({ preset: e.target.value as FeePreset })} style={{ padding: "5px 7px", fontSize: "14px" }}>
@@ -827,7 +828,7 @@ type ListingDetails = { priceFrom?: string; price?: string; category?: string; i
 // Every listing row is a side-by-side comparison at a glance (photo, title, size, pack, price, profit); a click opens the
 // full comparison table and the profit breakdown. Filter: profitable listings by default, all on request.
 
-export type ListingFilter = "profitable" | "loss" | "all" | "other";
+export type ListingFilter = "profitable" | "low" | "loss" | "all" | "other";
 
 // Size written in an Amazon title for the "Other sizes" tag: "4 count × pack of 2", "4 Washups", "500ml".
 function otherSizeText(title: string): string {
@@ -842,14 +843,19 @@ function otherSizeText(title: string): string {
   return parts.join(" × ");
 }
 
-const isProfitable = (k: ListingProfit) => !!(k.ok && k.calc && k.calc.net > 0);
+// Owner, 7 Dec 2026: Profitable = net profit per unit of at least the "Profitable from" setting (default £0.50). A smaller
+// profit is kept as "Low profit" (worth watching: a shortage can let the price rise), a loss is "Not profitable".
+const minProfitOf = (s: ProfitSettings) => (Number.isFinite(s.minProfit) ? (s.minProfit as number) : 0.5);
+const isProfitable = (k: ListingProfit, min: number) => !!(k.ok && k.calc && k.calc.net >= min - 1e-9);
+const isLowProfit = (k: ListingProfit, min: number) => !!(k.ok && k.calc && k.calc.net > 0 && k.calc.net < min - 1e-9);
 // A listing without a £ price yet shows only under All (owner, 3 Dec 2026 15:14), with its Get price button.
 const needsPrice = (k: ListingProfit) => !Number.isFinite(k.listingPrice);
 const isLoss = (k: ListingProfit) => !!(k.ok && k.calc && k.calc.net <= 0);
-const showUnder = (f: ListingFilter, k: ListingProfit) => (f === "all" ? true : f === "other" ? false : f === "profitable" ? isProfitable(k) : isLoss(k));
+const showUnder = (f: ListingFilter, k: ListingProfit, min: number) =>
+  f === "all" ? true : f === "other" ? false : f === "profitable" ? isProfitable(k, min) : f === "low" ? isLowProfit(k, min) : isLoss(k);
 
 export function productHasProfit(result: AmazonMatchRow, sup: SupplierCost, s: ProfitSettings): boolean {
-  return brandAndSizeMatches(result).some((c) => isProfitable(listingProfit(result, c, sup, s)));
+  return brandAndSizeMatches(result).some((c) => isProfitable(listingProfit(result, c, sup, s), minProfitOf(s)));
 }
 
 // Size as written in the Amazon title ("4 x 120ml", "500ml", "Pack of 6"), for the side-by-side chips.
@@ -1032,10 +1038,12 @@ function ProductCard({
   const matches = brandAndSizeMatches(result);
   const others: OtherSizeListing[] = result.otherSizes ?? [];
   const profits = matches.map((c) => listingProfit(result, c, sup, profit));
-  const profitableCount = profits.filter(isProfitable).length;
+  const minProfit = minProfitOf(profit);
+  const profitableCount = profits.filter((k) => isProfitable(k, minProfit)).length;
+  const lowCount = profits.filter((k) => isLowProfit(k, minProfit)).length;
   const priceless = profits.filter(needsPrice).length;
   const lossCount = profits.filter(isLoss).length;
-  const shown = matches.map((c, i) => [c, profits[i]] as const).filter(([, k]) => showUnder(filter, k));
+  const shown = matches.map((c, i) => [c, profits[i]] as const).filter(([, k]) => showUnder(filter, k, minProfit));
   const [zoom, setZoom] = useState<AmazonSearchCandidate | null>(null);
   const selected = new Set(result.selectedCandidateKeys ?? []);
   const shownKeys = shown.map(([c]) => candidateKeyOf(c));
@@ -1071,6 +1079,7 @@ function ProductCard({
             {matches.length || others.length ? (
               <div className="pc-seg" role="group" aria-label="Matches shown for this product" title="This product only">
                 <button type="button" aria-pressed={filter === "profitable"} onClick={() => setFilter("profitable")}>Profitable ({profitableCount})</button>
+                <button type="button" aria-pressed={filter === "low"} onClick={() => setFilter("low")} title={`Profit above £0 but under ${gbp(minProfit)} per unit: kept to watch (a shortage can let the price rise)`}>Low profit ({lowCount})</button>
                 <button type="button" aria-pressed={filter === "loss"} onClick={() => setFilter("loss")}>Not profitable ({lossCount})</button>
                 <button type="button" aria-pressed={filter === "all"} onClick={() => setFilter("all")}>All ({matches.length}{priceless ? `, ${priceless} no price` : ""})</button>
                 {others.length ? (
@@ -1150,8 +1159,8 @@ function ProductCard({
                   <div className="pc-profit" onClick={(e) => { if (!c) e.stopPropagation(); }}>
                     {c ? (
                       <>
-                        <strong className={c.net > 0 ? "pc-good" : "pc-bad"}>{gbp(c.net)}</strong>
-                        <span>{c.net > 0 ? "profit" : "loss"}{k.mode === "unit" ? " per unit" : ""}</span>
+                        <strong className={c.net >= minProfit - 1e-9 ? "pc-good" : c.net > 0 ? "pc-low" : "pc-bad"}>{gbp(c.net)}</strong>
+                        <span>{c.net >= minProfit - 1e-9 ? "profit" : c.net > 0 ? "low profit" : "loss"}{k.mode === "unit" ? " per unit" : ""}</span>
                         <span>margin {pc(c.margin)} · ROI {pc(c.roi)}</span>
                       </>
                     ) : (
@@ -2491,7 +2500,7 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
                 <button type="button" aria-pressed={listingFilter === "profitable"} onClick={() => setListingFilter("profitable")}>Profitable</button>
                 <button type="button" aria-pressed={listingFilter === "all"} onClick={() => setListingFilter("all")}>All</button>
               </div>
-              <span className="side-muted">{results.filter((r, i) => r.status !== "pending" && profitableFlags[i]).length} of {results.length} products have a profitable match</span>
+              <span className="side-muted">{results.filter((r, i) => r.status !== "pending" && profitableFlags[i]).length} of {results.length} products have a profitable match ({gbp(minProfitOf(profitSettings))}+ per unit)</span>
               <strong className="side-label">Google Sheet</strong>
               <SheetSaver rows={() => sheetRowsFor(results, source, profitSettings, regalCosts, regalSheet)} savedKeys={savedKeys} onSaved={markSaved}
                 cfg={sheetCfg} onOpenSettings={() => setSettingsOpen(true)} />
