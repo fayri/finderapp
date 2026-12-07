@@ -1922,7 +1922,7 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
           extAnswered.current = true;
           segRun.current = null;
           setIsRunning(false);
-          setErrorMessage("The Chrome extension did not answer. Reload this page (Ctrl+F5) and press Start search again. If it still does not answer: in chrome://extensions check that Product Finder (1.6.3) is switched on, press its Reload button, then reload this page.");
+          setErrorMessage("The Chrome extension did not answer. Reload this page (Ctrl+F5) and press Start search again. If it still does not answer: in chrome://extensions check that Product Finder (1.6.4) is switched on, press its Reload button, then reload this page.");
           setResults((cur) => cur.map((row) => (row.status === "pending" ? { ...row, status: "error", message: "Not searched: the Chrome extension did not answer." } : row)));
           resolve("error");
         }, 60000); // the extension answers once its Amazon tab has loaded (it gives up itself after 45 s)
