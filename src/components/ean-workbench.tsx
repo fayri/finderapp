@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { ArrowRight, Clock3, ShieldCheck, Sparkles } from "lucide-react";
 import { ResultsPanel } from "@/components/results-panel";
@@ -8,7 +8,29 @@ import { ToolNavigation } from "@/components/tool-navigation";
 import { UploadPanel } from "@/components/upload-panel";
 import { downloadCsv, downloadXlsx, normalizeEan, parseSpreadsheet } from "@/lib/spreadsheet";
 import type { LookupProgress, LookupResult, ParsedSource, ProductResult } from "@/lib/types";
-import { LOOKUP_BATCH_SIZE } from "@/lib/types";
+import { loadRegalSheet, resultFromSheet, sheetRowFor, type RegalSheetIndex } from "@/lib/regal-sheet";
+
+const SHEET_PARALLEL = 4; // price-sheet EANs: only their photo is loaded, a few at a time
+
+// EANs looked up before (kept in Neon on the server): one request for the whole file, no Regal search.
+async function savedLookups(eans: string[]): Promise<LookupResult[]> {
+  const out: LookupResult[] = [];
+  for (let i = 0; i < eans.length; i += 2000) {
+    try {
+      const r = await fetch("/api/lookup/cached", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "get", eans: eans.slice(i, i + 2000) }) });
+      const d = (await r.json()) as { ok?: boolean; results?: LookupResult[] };
+      if (d.ok && d.results) out.push(...d.results);
+    } catch { /* not available: those EANs are looked up as before */ }
+  }
+  return out;
+}
+
+function keepLookups(results: LookupResult[]): void {
+  if (!results.length) return;
+  void fetch("/api/lookup/cached", { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action: "put", results }) }).catch(() => {});
+}
 
 const emptyProgress: LookupProgress = {
   completed: 0,
@@ -140,9 +162,13 @@ export function EanWorkbench({ buildVersion }: { buildVersion: string }) {
   const [results, setResults] = useState<ProductResult[]>([]);
   const [progress, setProgress] = useState<LookupProgress>(emptyProgress);
   const controllerRef = useRef<AbortController | null>(null);
+  const [sheet, setSheet] = useState<RegalSheetIndex>(new Map());
+  const [prepNote, setPrepNote] = useState("");
+  useEffect(() => { void loadRegalSheet().then(setSheet); }, []);
 
   async function handleFile(file: File) {
     setErrorMessage("");
+    setPrepNote("");
     setResults([]);
     setHasRun(false);
     setSource(null);
@@ -194,9 +220,33 @@ export function EanWorkbench({ buildVersion }: { buildVersion: string }) {
     setResults(makeRows(currentSource, resultsByEan, true));
 
     try {
-      for (let index = 0; index < eans.length; index += 1) {
+      // 1) EANs in the Regal price sheet: built from the sheet, only the photo is loaded (no catalogue search)
+      const fromSheet = eans.filter((e) => sheetRowFor(sheet, e));
+      const toSearch = eans.filter((e) => !sheetRowFor(sheet, e));
+      let done = 0, pendingSave: LookupResult[] = [];
+      const queue = [...fromSheet];
+      const worker = async () => {
+        while (queue.length && !controller.signal.aborted) {
+          const ean = queue.shift() as string;
+          const result = await resultFromSheet(ean, sheetRowFor(sheet, ean)!, controller.signal);
+          if (controller.signal.aborted) return;
+          resultsByEan.set(ean, result);
+          pendingSave.push(result);
+          done += 1;
+          if (pendingSave.length >= 100) { keepLookups(pendingSave); pendingSave = []; }
+          if (done % 10 === 0 || done === fromSheet.length) {
+            setResults(makeRows(currentSource, resultsByEan, true));
+            setProgress({ completed: done, total: eans.length, currentEan: "", cooldownSeconds: 0 });
+          }
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(SHEET_PARALLEL, fromSheet.length) }, worker));
+      keepLookups(pendingSave);
+      // 2) EANs not in the sheet: searched on regalsales.co.uk at its 10-second pace
+      for (let i = 0; i < toSearch.length; i += 1) {
         if (controller.signal.aborted) break;
-        const ean = eans[index];
+        const ean = toSearch[i];
+        const index = done + i;
         setProgress({ completed: index, total: eans.length, currentEan: ean, cooldownSeconds: 0 });
 
         try {
@@ -253,7 +303,19 @@ export function EanWorkbench({ buildVersion }: { buildVersion: string }) {
       return;
     }
 
-    await runLookupBatch(source, validEans, new Map());
+    // EANs looked up before are shown straight away and never searched again (owner, 7 Dec 2026)
+    setPrepNote("Checking which EANs were looked up before…");
+    const resultsByEan = new Map<string, LookupResult>();
+    for (const r of await savedLookups(validEans)) resultsByEan.set(r.ean, r);
+    const todo = validEans.filter((e) => !resultsByEan.has(e));
+    const inSheet = todo.filter((e) => sheetRowFor(sheet, e)).length;
+    setPrepNote(`${resultsByEan.size.toLocaleString()} EAN(s) looked up before (not checked again) · ${inSheet.toLocaleString()} found in the Regal price sheet (photo only, no search) · ${(todo.length - inSheet).toLocaleString()} to search on regalsales.co.uk.`);
+    if (!todo.length) {
+      setHasRun(true);
+      setResults(makeRows(source, resultsByEan, false));
+      return;
+    }
+    await runLookupBatch(source, todo, resultsByEan);
   }
 
   async function retryLookupErrors() {
@@ -291,6 +353,9 @@ export function EanWorkbench({ buildVersion }: { buildVersion: string }) {
 
   const uniqueEanCount = source
     ? new Set(source.rows.map((row) => normalizeEan(row[source.eanColumnIndex] ?? "")).filter(Boolean)).size
+    : 0;
+  const sheetEanCount = source
+    ? new Set(source.rows.map((row) => normalizeEan(row[source.eanColumnIndex] ?? "")).filter((e): e is string => !!e && !!sheetRowFor(sheet, e))).size
     : 0;
   const retryableErrorCount = new Set(
     results
@@ -361,7 +426,7 @@ export function EanWorkbench({ buildVersion }: { buildVersion: string }) {
           <div className="crawl-note">
             <Clock3 size={17} aria-hidden="true" />
             <span>
-              Regal Sales requests a 10-second gap between searches. Pacing is per app instance; if its catalogue blocks server lookups, use the Regal search link. Any size of file: it is checked in batches of {LOOKUP_BATCH_SIZE} EANs one after another, so keep this page open until it finishes. Rows whose EAN Regal does not have are left out of the downloads.
+              EANs looked up before are never searched again (they are kept in the database). EANs in the Regal price sheet need no search: their page and photo come from the sheet&apos;s product number. Only the rest are searched on regalsales.co.uk, one every 10 seconds as its robots.txt asks. If the page closes, start again with the same file: nothing already found is searched again. Rows whose EAN Regal does not have are left out of the downloads.
             </span>
           </div>
           <button
@@ -376,9 +441,10 @@ export function EanWorkbench({ buildVersion }: { buildVersion: string }) {
         </div>
         {source && uniqueEanCount > 0 ? (
           <p className="run-estimate">
-            {uniqueEanCount.toLocaleString()} unique {uniqueEanCount === 1 ? "EAN" : "EANs"} · {Math.ceil(uniqueEanCount / LOOKUP_BATCH_SIZE)} {Math.ceil(uniqueEanCount / LOOKUP_BATCH_SIZE) === 1 ? "batch" : "batches"} of up to {LOOKUP_BATCH_SIZE} · about {formatDuration(Math.max(0, uniqueEanCount - 1) * 10)} at Regal&apos;s 10-second pace (faster for EANs checked before).
+            {uniqueEanCount.toLocaleString()} unique {uniqueEanCount === 1 ? "EAN" : "EANs"} · {sheetEanCount.toLocaleString()} in the Regal price sheet (no search) · {(uniqueEanCount - sheetEanCount).toLocaleString()} to search, about {formatDuration(Math.max(0, uniqueEanCount - sheetEanCount) * 10)} at most (less for EANs looked up before).
           </p>
         ) : null}
+        {prepNote ? <p className="run-estimate" role="status">{prepNote}</p> : null}
 
         <div className="section-divider" />
         <ResultsPanel
