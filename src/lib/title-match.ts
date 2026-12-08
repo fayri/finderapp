@@ -38,7 +38,7 @@ export const dictionaryReady = () => !!dictionary && dictionary.size > 0;
 const SIZE_TOKEN = /\b\d+(?:[.,]\d+)?\s*(?:ml|cl|l|ltr|g|kg|mg|oz|pk|pack|pcs?|ply|sht|sheets?|'s|s|x\d+)\b|\bco:\w+|\bpm\s?\d+(?:\.\d+)?|[®^™]/gi;
 const STOP = new Set(["the", "and", "for", "with", "pack", "of", "new", "in", "on", "to", "from", "by", "or", "per", "each", "orig"]);
 // Codes the supplier adds that never appear on Amazon.
-const CODES = new Set(["wsl", "bpr", "temu", "fsc", "sht", "ply", "pmp", "pm", "co", "rrp", "lit", "uk"]);
+const CODES = new Set(["wsl", "bpr", "temu", "fsc", "sht", "ply", "pmp", "pm", "co", "rrp", "lit", "uk", "mega", "value", "bonus", "promo", "offer"]);  // pack labels too (MEGA VALUE)
 // Everyday product words that say what the thing is, not which variant: never a sign of another variant.
 const GENERIC = new Set([
   "toilet", "roll", "rolls", "bath", "wash", "body", "hand", "shower", "gel", "liquid", "spray", "cleaner", "cleaning", "multipack",

@@ -867,6 +867,7 @@ type SellerInfo = { brand: string; soldBy: string; offers: number };
 // Every listing row is a side-by-side comparison at a glance (photo, title, size, pack, price, profit); a click opens the
 // full comparison table and the profit breakdown. Filter: profitable listings by default, all on request.
 
+export type ListingSort = "profit" | "match";
 export type ListingFilter = "profitable" | "low" | "loss" | "all" | "other" | "variant";
 
 // Size written in an Amazon title for the "Other sizes" tag: "4 count × pack of 2", "4 Washups", "500ml".
@@ -923,12 +924,15 @@ function OtherSizeRow({ o, result, sup, profit, onAdd, match, packCount }: {
       <div className="pc-info">
         <div className="pc-row-title">{match ? <HighlightedTitle title={o.title} m={match} /> : o.title}</div>
         <div className="pc-chips">
-          {match ? <TitleChips m={match} /> : <span className="pc-chip warn"><b>Size</b> {amazonSize || "not in title — check by eye"} · yours is {result.size || "?"}</span>}
+          {match ? null : <span className="pc-chip warn"><b>Size</b> {amazonSize || "not in title — check by eye"} · yours is {result.size || "?"}</span>}
           <span className="pc-chip"><b>Price</b> {o.price || "—"}</span>
           <span className="pc-chip"><b>Title words</b> {Math.round((o.titleHit || 0) * 100)}%</span>
           {o.bought ? <span className="pc-chip ok" title="Amazon's own label on the search page"><b>Sales</b> {o.bought}</span> : null}
         </div>
-        <AsinChip asin={o.asin} url={o.url || `https://www.amazon.co.uk/dp/${o.asin}`} />
+        <div className="pc-asin-line">
+          <AsinChip asin={o.asin} url={o.url || `https://www.amazon.co.uk/dp/${o.asin}`} />
+          {match ? <TitleChips m={match} /> : null}
+        </div>
         {onAdd ? (
           <div className="pc-other-calc">
             <label>Your units ({result.size || "supplier unit"}) in this listing
@@ -1143,7 +1147,7 @@ function Countdown({ until }: { until: number }) {
 
 function ProductCard({
   result, profit, sup, onToggle, onToggleAll, onOverride, onFetchDetails, extensionReady, savedKeys, defaultFilter, onSetImage, onSearchAgain, busy,
-  position, total, activity, queueAhead, onAddOther, onRemoveAdded,
+  position, total, activity, queueAhead, onAddOther, onRemoveAdded, listingSort = "profit", onListingSort,
 }: {
   result: AmazonMatchRow; profit: ProfitSettings; sup: SupplierCost; savedKeys?: Set<string>; defaultFilter: ListingFilter;
   onToggle: (key: string) => void; onToggleAll: (keys: string[], select: boolean) => void;
@@ -1151,6 +1155,7 @@ function ProductCard({
   onFetchDetails: (asins: string[]) => Promise<void>; extensionReady: boolean; onSetImage?: (url: string) => void;
   onSearchAgain?: () => void; busy?: boolean;
   onAddOther?: (o: OtherSizeListing, units: number, price: number) => void; onRemoveAdded?: (asin: string) => void;
+  listingSort?: ListingSort; onListingSort?: (v: ListingSort) => void;
   position?: number; total?: number; // "57 of 848" on every product (owner, 7 Dec 2026)
   activity?: { text: string; waitUntil: number }; // this product is being searched: what is happening now
   queueAhead?: number; // still waiting: products to be searched before this one
@@ -1168,7 +1173,10 @@ function ProductCard({
   const lowCount = profits.filter((k) => isLowProfit(k, minProfit)).length;
   const priceless = profits.filter(needsPrice).length;
   const lossCount = profits.filter(isLoss).length;
-  const shown = matches.map((c, i) => [c, profits[i]] as const).filter(([, k]) => showUnder(filter, k, minProfit));
+  const netOf = (k: ListingProfit) => (k.calc ? k.calc.net : -Infinity);
+  const shown = matches.map((c, i) => [c, profits[i], i] as const).filter(([, k]) => showUnder(filter, k, minProfit))
+    .sort((a, b) => (listingSort === "profit" ? netOf(b[1]) - netOf(a[1]) : 0) || a[2] - b[2])
+    .map(([c, k]) => [c, k] as const);
   const [zoom, setZoom] = useState<AmazonSearchCandidate | null>(null);
   const selected = new Set(result.selectedCandidateKeys ?? []);
   const shownKeys = shown.map(([c]) => candidateKeyOf(c));
@@ -1215,7 +1223,15 @@ function ProductCard({
               <button type="button" className="pc-small-btn" disabled={noPrice.every((a) => fetching.has(a))} onClick={() => fetchDetails(noPrice)}>Get missing prices ({noPrice.length})</button>
             ) : null}
             {shown.length ? (
+              <>
+              <label className="pc-sort" title="Order of the listings below (applies to every product)">Sort
+                <select value={listingSort} onChange={(e) => onListingSort?.(e.target.value === "match" ? "match" : "profit")}>
+                  <option value="profit">Most profit first</option>
+                  <option value="match">Best title match first</option>
+                </select>
+              </label>
               <label className="pc-selectall"><input type="checkbox" checked={allSelected} onChange={() => onToggleAll(shownKeys, !allSelected)} /> Select all shown</label>
+              </>
             ) : null}
           </div>
         </header>
@@ -1278,7 +1294,6 @@ function ProductCard({
                   <div className="pc-info">
                     <div className="pc-row-title">{dictionaryReady() ? <HighlightedTitle title={title} m={titleMatchOf(result, candidate)} /> : title}</div>
                     <div className="pc-chips">
-                      {dictionaryReady() && !candidate.addedByYou ? <TitleChips m={titleMatchOf(result, candidate)} /> : null}
                       <span className="pc-chip"><b>Size</b> {amazonSizeText(title)}</span>
                       <span className={`pc-chip ${k.mode === "same" ? "ok" : "warn"}`}><b>Pack</b> {k.amazonPack}{k.mode === "same" ? " · same" : ` · supplier ${sup.pack}`}</span>
                       <span className="pc-chip"><b>Price</b> {Number.isFinite(k.listingPrice) ? gbp(k.listingPrice) : "—"}{candidate.buyBox && candidate.buyBox !== candidate.price ? <small> Buy Box {candidate.buyBox}</small> : null}</span>
@@ -1287,7 +1302,10 @@ function ProductCard({
                       {candidate.addedByYou ? <span className="pc-chip warn" title="You moved this listing from Other sizes">Added by you
                         {onRemoveAdded ? <> · <button type="button" className="pc-linkbtn" onClick={(e) => { e.stopPropagation(); onRemoveAdded(candidate.asin); }}>move back</button></> : null}</span> : null}
                     </div>
-                    <div onClick={(e) => e.stopPropagation()}><AsinChip asin={candidate.asin} url={url} /></div>
+                    <div className="pc-asin-line" onClick={(e) => e.stopPropagation()}>
+                      <AsinChip asin={candidate.asin} url={url} />
+                      {dictionaryReady() && !candidate.addedByYou ? <TitleChips m={titleMatchOf(result, candidate)} /> : null}
+                    </div>
                   </div>
                   <div className="pc-profit" onClick={(e) => { if (!c) e.stopPropagation(); }}>
                     {c ? (
@@ -1811,14 +1829,14 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
   const [regalSheet, setRegalSheet] = useState<RegalSheet | null>(null);
   // Default: only products (and listings) that make a profit (owner, 3 Dec 2026); "All" shows everything.
   const [listingFilter, setListingFilter] = useState<ListingFilter>("profitable");
-  // Sort the products (owner, 8 Dec 2026): file order or most profitable first (best net profit of its matches).
-  const [sortBy, setSortBy] = useState<"file" | "profit">("file");
+  // Sort the listings inside each product (owner, 8 Dec 2026): most profitable first, or best title match first.
+  const [sortBy, setSortBy] = useState<ListingSort>("profit");
   useEffect(() => {
     let saved = "";
     try { saved = localStorage.getItem("finder.sortBy") || ""; } catch { /* ignore */ }
     // remembered choice, read once after the first render (localStorage is not available on the server)
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    if (saved === "profit") setSortBy("profit");
+    if (saved === "match") setSortBy("match");
   }, []);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const segRun = useRef<{ offset: number; total: number; resolve: (state: string) => void } | null>(null);
@@ -2635,16 +2653,8 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
   const profitableFlags = results.map((r) => r.status === "pending" || productHasProfit(r, supplierCostFor(r, regalCosts, profitSettings), profitSettings));
   // The global filter never hides a product: it sets which matches every product shows (owner, 3 Dec 2026 14:00).
   const filePosition = new Map(results.map((r, i) => [r.rowNumber, i + 1]));
-  const bestNet = (r: AmazonMatchRow): number => {
-    if (r.status === "pending") return -Infinity;
-    const sup = supplierCostFor(r, regalCosts, profitSettings);
-    let best = -Infinity;
-    for (const c of brandAndSizeMatches(r)) { const k = listingProfit(r, c, sup, profitSettings); if (k.calc && k.calc.net > best) best = k.calc.net; }
-    return best;
-  };
-  const visibleResults = sortBy === "profit"
-    ? results.map((r) => [r, bestNet(r)] as const).sort((a, b) => (b[1] - a[1]) || ((filePosition.get(a[0].rowNumber) ?? 0) - (filePosition.get(b[0].rowNumber) ?? 0))).map(([r]) => r)
-    : results;
+  const visibleResults = results;
+  const changeSort = (v: ListingSort) => { setSortBy(v); try { localStorage.setItem("finder.sortBy", v); } catch { /* ignore */ } };
   // Queue: pending products in search order (file order); the one being searched is extActivity.row
   const queueAheadOf = new Map<number, number>();
   {
@@ -2839,12 +2849,6 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
                 <h1>Results</h1>
                 <span>{results.length} {results.length === 1 ? "product" : "products"}{uploadedFile ? ` · ${uploadedFile.name}` : source ? ` · ${source.fileName}` : ""}</span>
                 <span>{results.filter((r) => r.status !== "pending").length} searched · {notFoundCount} without a match · {selectedTotal} ticked</span>
-                <label className="finder-sort">Sort
-                  <select value={sortBy} onChange={(e) => { const v = e.target.value === "profit" ? "profit" : "file"; setSortBy(v); try { localStorage.setItem("finder.sortBy", v); } catch { /* ignore */ } }}>
-                    <option value="file">File order</option>
-                    <option value="profit">Most profitable first</option>
-                  </select>
-                </label>
               </div>
               <div className="amazon-results-list">
               {visibleResults.map((result, resultIndex) => (
@@ -2860,6 +2864,7 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
                   onToggleAll={(keys, select) => setSelected(result.rowNumber, keys, select)}
                   onOverride={(key, patch) => setListingOverride(result.rowNumber, key, patch)}
                   onAddOther={(o, units, price) => addOtherAsMatch(result.rowNumber, o, units, price)}
+                  listingSort={sortBy} onListingSort={changeSort}
                   onRemoveAdded={(asin) => removeAddedMatch(result.rowNumber, asin)}
                   savedKeys={savedKeys}
                   onSearchAgain={() => searchAgain(result.rowNumber)}
