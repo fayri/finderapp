@@ -4,7 +4,18 @@
 import type { AmazonSearchCandidate } from "@/lib/amazon-types";
 
 export const AMAZON_BRAND = /\b(amazon\s*basics|amazonbasics|amazon\s+brand|by\s+amazon|amazon\s+essentials|amazon\s+elements|amazon\s+aware|solimo|presto!|mama\s+bear|happy\s+belly|wickedly\s+prime|pinzon)\b/i;
-const compact = (s: string | undefined) => (s || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+const plain = (s: string | undefined) => (s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+const compact = (s: string | undefined) => plain(s).replace(/[^a-z0-9]/g, "");
+const wordsOf = (s: string | undefined) => plain(s).split(/[^a-z0-9]+/).filter(Boolean);
+// "Morning Fresh" -> ["morning", "morningfresh"]: the brand written together, word by word from the start
+const leading = (s: string | undefined) => { const out: string[] = []; let acc = ""; for (const w of wordsOf(s)) out.push(acc += w); return out; };
+/** Same brand on whole words (owner, 8 Dec 2026: "Morni" on a Morning Fresh listing is NOT Morning Fresh). */
+export function sameBrand(pageBrand: string | undefined, supplierBrand: string | undefined): boolean {
+  const a = leading(pageBrand), b = leading(supplierBrand);
+  if (!a.length || !b.length) return false;
+  const bs = new Set(b);
+  return a.some((x) => bs.has(x));
+}
 const NO_BRAND = /^(generic|unbranded|nobrand|unknown|na|none)$/;
 // Brands the owner buys (first words of the supplier list's titles, e.g. CUSSONS, CAREX, ZOFLORA) and the big makers
 // whose stores Amazon shows as the brand ("Visit the PZ Cussons Store" on a Carex listing). A listing whose Amazon
@@ -27,10 +38,9 @@ export function setKnownBrands(titles: string[], brands: string[] = []) {
   knownBrands = k;
 }
 function knownBrand(pageBrand: string): boolean {
-  const whole = compact(pageBrand);
-  if (knownBrands.has(whole)) return true;
-  const parts = (pageBrand || "").toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 3);
-  return parts.some((w) => knownBrands.has(w) || MAKERS.includes(w)) || MAKERS.some((m) => whole.includes(m));
+  if (leading(pageBrand).some((x) => knownBrands.has(x))) return true;
+  const parts = wordsOf(pageBrand).filter((w) => w.length >= 3);
+  return parts.some((w) => knownBrands.has(w) || MAKERS.includes(w)) || leading(pageBrand).some((x) => MAKERS.includes(x));
 }
 
 export function privateLabelReason(c: AmazonSearchCandidate, supplierBrand: string): string {
@@ -40,7 +50,7 @@ export function privateLabelReason(c: AmazonSearchCandidate, supplierBrand: stri
   const b = compact(supplierBrand), pb = compact(c.brandOnPage), sb = compact(c.soldBy);
   if (pb && NO_BRAND.test(pb)) return `Listed as "${c.brandOnPage}" (a seller's own listing)`;
   // Another brand on the page that is not one of the supplier list's brands or a big maker: the seller's own listing.
-  if (pb && b && !pb.includes(b) && !b.includes(pb) && !knownBrand(c.brandOnPage || "")) return `Seller's own brand on Amazon ("${c.brandOnPage}")`;
-  if (c.offers === 1 && sb && !sb.includes("amazon") && b && (sb.includes(b) || b.includes(sb))) return `Only the brand owner sells it (${c.soldBy})`;
+  if (pb && b && !sameBrand(c.brandOnPage, supplierBrand) && !knownBrand(c.brandOnPage || "")) return `Seller's own brand on Amazon ("${c.brandOnPage}")`;
+  if (c.offers === 1 && sb && !sb.includes("amazon") && b && (sameBrand(c.soldBy, supplierBrand) || sameBrand(supplierBrand, c.soldBy) || sb.startsWith(b))) return `Only the brand owner sells it (${c.soldBy})`;
   return "";
 }
