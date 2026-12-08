@@ -35,7 +35,21 @@ function finderRun(PRODUCTS, BRANDS, OPTS) {
     const category = bsr ? bsr[1].trim() : breadcrumb;
     const img = doc.querySelector("#landingImage, #imgTagWrapperId img");
     const image = img ? img.getAttribute("data-old-hires") || img.getAttribute("src") || "" : "";
-    return { price, category, breadcrumb, image };
+    // Who sells it (owner, 8 Dec 2026: private-label listings are skipped): brand on the page, the Buy Box seller and
+    // how many new offers there are.
+    const by = doc.querySelector("#bylineInfo");
+    let brand = by ? by.textContent.replace(/\s+/g, " ").trim().replace(/^Visit the\s+/i, "").replace(/\s+Store$/i, "").replace(/^Brand:\s*/i, "").trim() : "";
+    if (!brand) {
+      const row = [...doc.querySelectorAll("#productOverview_feature_div tr, #poExpander tr")].find((tr) => /^\s*Brand\s*$/i.test((tr.querySelector("td, th") || {}).textContent || ""));
+      if (row) brand = ((row.querySelectorAll("td")[1] || {}).textContent || "").replace(/\s+/g, " ").trim();
+    }
+    const soldEl = doc.querySelector("#sellerProfileTriggerId") || doc.querySelector('[offer-display-feature-name="desktop-merchant-info"] .offer-display-feature-text-message')
+      || doc.querySelector("#merchantInfo") || doc.querySelector("#merchant-info");
+    const soldBy = soldEl ? soldEl.textContent.replace(/\s+/g, " ").trim().replace(/^(Sold|Dispatched) by\s*/i, "").replace(/\s+and (Fulfilled|Dispatched) by.*$/i, "").replace(/\.$/, "").slice(0, 80) : "";
+    const pageText = ((doc.body && doc.body.textContent) || "").replace(/\s+/g, " ");
+    const nOffers = pageText.match(/New \((\d+)\) from/i) || pageText.match(/Other sellers on Amazon\s*\(?(\d+)/i) || pageText.match(/(\d+)\s+(?:new\s+)?offers? from/i);
+    const offers = nOffers ? +nOffers[1] : soldBy ? 1 : 0;
+    return { price, category, breadcrumb, image, brand: brand.slice(0, 80), soldBy, offers, sellerChecked: true };
   }
   if (window.__finder && window.__finder.state === "running") return "already running";
 
@@ -216,11 +230,14 @@ function finderRun(PRODUCTS, BRANDS, OPTS) {
   const lowestOf = (...prices) => prices.filter((x) => num(x) > 0).sort((a, b) => num(a) - num(b))[0] || "";
 
   // ---------- Amazon pages ----------
+  // Amazon's own brands are private label: never listed (owner, 8 Dec 2026).
+  const AMAZON_BRAND = /\b(amazon\s*basics|amazonbasics|amazon\s+brand|by\s+amazon|amazon\s+essentials|amazon\s+elements|amazon\s+aware|solimo|presto!|mama\s+bear|happy\s+belly|wickedly\s+prime|pinzon)\b/i;
   function readCards(doc) {
     const out = [];
     for (const el of doc.querySelectorAll('[data-component-type="s-search-result"][data-asin]')) {
       const asin = el.getAttribute("data-asin");
       if (!/^[A-Z0-9]{10}$/.test(asin || "")) continue;
+      if (AMAZON_BRAND.test((el.querySelector("h2") || {}).textContent || "")) continue;
       // Many cards have two headings: the brand ("Cushelle") and the product line. Read them all, not just the first.
       const heads = [...el.querySelectorAll("h2")].map((h) => (h.getAttribute("aria-label") || h.textContent || "").trim()).filter(Boolean);
       const title = [...new Set(heads)].join(" ").replace(/^Sponsored Ad - /, "").replace(/\s+/g, " ").trim();
@@ -350,6 +367,7 @@ function finderRun(PRODUCTS, BRANDS, OPTS) {
       if (!c.price) { c.price = d.price; c.priceSource = d.price ? (d.priceFrom || "product page") : "no £ price on the product page or other buying options"; }
       if (d.category) { c.category = d.category; c.categorySource = d.category === d.breadcrumb ? "product page breadcrumb" : "Best Sellers Rank"; c.breadcrumb = d.breadcrumb; }
       if (d.image) c.imageLarge = d.image;
+      if (d.sellerChecked) { c.brandOnPage = d.brand; c.soldBy = d.soldBy; c.offers = d.offers; c.sellerChecked = true; }
     }
     // Listings of one product share its category: the closest match's category is used for the others.
     const cat = (list.find((c) => c.category) || {}).category || "";
@@ -437,7 +455,21 @@ async function finderDetails(asins) {
     const category = bsr ? bsr[1].trim() : breadcrumb;
     const img = doc.querySelector("#landingImage, #imgTagWrapperId img");
     const image = img ? img.getAttribute("data-old-hires") || img.getAttribute("src") || "" : "";
-    return { price, category, breadcrumb, image };
+    // Who sells it (owner, 8 Dec 2026: private-label listings are skipped): brand on the page, the Buy Box seller and
+    // how many new offers there are.
+    const by = doc.querySelector("#bylineInfo");
+    let brand = by ? by.textContent.replace(/\s+/g, " ").trim().replace(/^Visit the\s+/i, "").replace(/\s+Store$/i, "").replace(/^Brand:\s*/i, "").trim() : "";
+    if (!brand) {
+      const row = [...doc.querySelectorAll("#productOverview_feature_div tr, #poExpander tr")].find((tr) => /^\s*Brand\s*$/i.test((tr.querySelector("td, th") || {}).textContent || ""));
+      if (row) brand = ((row.querySelectorAll("td")[1] || {}).textContent || "").replace(/\s+/g, " ").trim();
+    }
+    const soldEl = doc.querySelector("#sellerProfileTriggerId") || doc.querySelector('[offer-display-feature-name="desktop-merchant-info"] .offer-display-feature-text-message')
+      || doc.querySelector("#merchantInfo") || doc.querySelector("#merchant-info");
+    const soldBy = soldEl ? soldEl.textContent.replace(/\s+/g, " ").trim().replace(/^(Sold|Dispatched) by\s*/i, "").replace(/\s+and (Fulfilled|Dispatched) by.*$/i, "").replace(/\.$/, "").slice(0, 80) : "";
+    const pageText = ((doc.body && doc.body.textContent) || "").replace(/\s+/g, " ");
+    const nOffers = pageText.match(/New \((\d+)\) from/i) || pageText.match(/Other sellers on Amazon\s*\(?(\d+)/i) || pageText.match(/(\d+)\s+(?:new\s+)?offers? from/i);
+    const offers = nOffers ? +nOffers[1] : soldBy ? 1 : 0;
+    return { price, category, breadcrumb, image, brand: brand.slice(0, 80), soldBy, offers, sellerChecked: true };
   }
   const out = {};
   for (const [i, asin] of asins.entries()) {
