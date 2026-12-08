@@ -20,6 +20,7 @@ export type AmazonVisualVerdict = "strong" | "possible" | "different" | "uncerta
 
 export interface AmazonSearchCandidate {
   asin: string;
+  addedByYou?: boolean; // moved from "Other sizes" into the matches by the owner after checking it by eye
   bought?: string; // Amazon's "100+ bought in past month" label, when the search card shows it
   title: string;
   imageUrl: string;

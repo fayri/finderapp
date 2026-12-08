@@ -834,6 +834,64 @@ type ListingDetails = { priceFrom?: string; price?: string; category?: string; i
 export type ListingFilter = "profitable" | "low" | "loss" | "all" | "other";
 
 // Size written in an Amazon title for the "Other sizes" tag: "4 count × pack of 2", "4 Washups", "500ml".
+// How many of the supplier's units one "other size" listing holds, as a first guess the owner can change
+// (owner, 8 Dec 2026: LUX 80g soap, supplier unit = 3pk, Amazon "80 g, 12-Pack" = 4 supplier units).
+function piecesInTitle(title: string): number {
+  const t = (title || "").toLowerCase();
+  const m = t.match(/pack of (\d+)/) || t.match(/(\d+)\s*[- ]?\s*(?:pack|pk|count|ct|pcs|pieces|bars|rolls)\b/) || t.match(/\bx\s*(\d+)\b/) || t.match(/(\d+)\s*x\s*\d/);
+  return m ? +m[1] : 1;
+}
+function guessUnits(title: string, supplierSize: string): number {
+  const m = piecesInTitle(title);
+  const n = +((/(pk|pack|count|ct|pcs|pieces|x)\b/i.test(supplierSize || "") ? (supplierSize.match(/\d+/) || [""])[0] : "") || 0);
+  return n > 1 && m >= n && m % n === 0 ? m / n : m;
+}
+
+function OtherSizeRow({ o, result, sup, profit, onAdd }: {
+  o: OtherSizeListing; result: AmazonMatchRow; sup: SupplierCost; profit: ProfitSettings;
+  onAdd?: (o: OtherSizeListing, units: number, price: number) => void;
+}) {
+  const [units, setUnits] = useState<number>(() => guessUnits(o.title, result.size));
+  const [price, setPrice] = useState<number>(() => parsePounds(o.price));
+  const amazonSize = otherSizeText(o.title);
+  const trial: AmazonSearchCandidate = { asin: o.asin, title: o.title, amazonTitle: o.title, imageUrl: o.image, productUrl: o.url, price: o.price,
+    tier: "high", reason: "", titleScore: o.titleHit, eanMatch: false, sizeMatch: true, brandMatch: true, packCount: units, searchedBy: "other size" };
+  const k = listingProfit({ ...result, overrides: { [o.asin]: { units, price: price > 0 ? price : undefined } } }, trial, sup, profit);
+  const c = k.calc;
+  const min = minProfitOf(profit);
+  return (
+    <div className="pc-row pc-other-row">
+      <PhotoBox src={o.image} alt={`Amazon photo: ${o.title}`} size={72} />
+      <div className="pc-info">
+        <div className="pc-row-title">{o.title}</div>
+        <div className="pc-chips">
+          <span className="pc-chip warn"><b>Size</b> {amazonSize || "not in title — check by eye"} · yours is {result.size || "?"}</span>
+          <span className="pc-chip"><b>Price</b> {o.price || "—"}</span>
+          <span className="pc-chip"><b>Title words</b> {Math.round((o.titleHit || 0) * 100)}%</span>
+          {o.bought ? <span className="pc-chip ok" title="Amazon's own label on the search page"><b>Sales</b> {o.bought}</span> : null}
+        </div>
+        <AsinChip asin={o.asin} url={o.url || `https://www.amazon.co.uk/dp/${o.asin}`} />
+        {onAdd ? (
+          <div className="pc-other-calc">
+            <label>Your units ({result.size || "supplier unit"}) in this listing
+              <input type="number" min="1" step="1" value={units || ""} onChange={(e) => setUnits(parseInt(e.target.value, 10) || 0)} />
+            </label>
+            <label>Selling price £
+              <input type="number" min="0" step="0.01" value={Number.isFinite(price) && price > 0 ? price : ""} onChange={(e) => setPrice(parseFloat(e.target.value) || NaN)} />
+            </label>
+            <span className={c ? (c.net >= min - 1e-9 ? "pc-good" : c.net > 0 ? "pc-low" : "pc-bad") : "pc-muted"}>
+              {c ? <>{gbp(c.net)} {c.net >= min - 1e-9 ? "profit" : c.net > 0 ? "low profit" : "loss"}{k.mode === "unit" ? " per unit" : ""} · ROI {pc(c.roi)}</> : "Enter the units and a price"}
+            </span>
+            <button type="button" className="pc-small-btn" disabled={!c || units < 1}
+              title="Move this listing into the matches (selected), with these units and price, so it can go to the sheet"
+              onClick={() => onAdd(o, units, price)}>Add as a match</button>
+          </div>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
 function otherSizeText(title: string): string {
   const t = title || "";
   const count = t.match(/\b(\d+)\s*(?:count|ct|pk|pack|pcs|pieces|'s)\b/i) || t.match(/\b(\d+)\s+(?!x\b)([a-z-]{3,}s)\b/i);
@@ -1027,13 +1085,14 @@ function Countdown({ until }: { until: number }) {
 
 function ProductCard({
   result, profit, sup, onToggle, onToggleAll, onOverride, onFetchDetails, extensionReady, savedKeys, defaultFilter, onSetImage, onSearchAgain, busy,
-  position, total, activity, queueAhead,
+  position, total, activity, queueAhead, onAddOther, onRemoveAdded,
 }: {
   result: AmazonMatchRow; profit: ProfitSettings; sup: SupplierCost; savedKeys?: Set<string>; defaultFilter: ListingFilter;
   onToggle: (key: string) => void; onToggleAll: (keys: string[], select: boolean) => void;
   onOverride: (key: string, patch: { price?: number; units?: number; preset?: FeePreset }) => void;
   onFetchDetails: (asins: string[]) => Promise<void>; extensionReady: boolean; onSetImage?: (url: string) => void;
   onSearchAgain?: () => void; busy?: boolean;
+  onAddOther?: (o: OtherSizeListing, units: number, price: number) => void; onRemoveAdded?: (asin: string) => void;
   position?: number; total?: number; // "57 of 848" on every product (owner, 7 Dec 2026)
   activity?: { text: string; waitUntil: number }; // this product is being searched: what is happening now
   queueAhead?: number; // still waiting: products to be searched before this one
@@ -1102,29 +1161,15 @@ function ProductCard({
         <div className="pc-scroll">
           {filter === "other" ? (
             <div className="pc-other">
-              <p className="pc-other-note">Same brand and most of your title words, but another count or size. Not counted as matches; no profit worked out. Check by eye.</p>
+              <p className="pc-other-note">Same brand and most of your title words, but another count or size. Not counted as matches. If one is the same product, enter how many of your units it holds and the price, then “Add as a match”: it moves to the matches, selected, ready for the sheet.</p>
               {!others.length ? (
                 <p className="pc-empty">No other sizes found in the Amazon searches for this product.{extensionReady && onSearchAgain ? " Products searched before extension 1.6.6 only looked at the searches with your size: “Search again” also searches without it." : ""}{" "}
                   <a href={`https://www.amazon.co.uk/s?k=${encodeURIComponent(`${result.brand || brandFromTitle(result.title)} ${result.title}`.replace(/\s+/g, " ").trim())}`} target="_blank" rel="noreferrer">Search Amazon without the size <ExternalLink size={11} aria-hidden="true" /></a></p>
               ) : null}
-              {others.map((o) => {
-                const amazonSize = otherSizeText(o.title);
-                return (
-                  <div key={o.asin} className="pc-row pc-other-row">
-                    <PhotoBox src={o.image} alt={`Amazon photo: ${o.title}`} size={72} />
-                    <div className="pc-info">
-                      <div className="pc-row-title">{o.title}</div>
-                      <div className="pc-chips">
-                        <span className="pc-chip warn"><b>Size</b> {amazonSize || "not in title — check by eye"} · yours is {result.size || "?"}</span>
-                        <span className="pc-chip"><b>Price</b> {o.price || "—"}</span>
-                        <span className="pc-chip"><b>Title words</b> {Math.round((o.titleHit || 0) * 100)}%</span>
-                        {o.bought ? <span className="pc-chip ok" title="Amazon's own label on the search page"><b>Sales</b> {o.bought}</span> : null}
-                      </div>
-                      <AsinChip asin={o.asin} url={o.url || `https://www.amazon.co.uk/dp/${o.asin}`} />
-                    </div>
-                  </div>
-                );
-              })}
+              {others.map((o) => (
+                <OtherSizeRow key={o.asin} o={o} result={result} sup={sup} profit={profit}
+                  onAdd={onAddOther ? (x, units, price) => { onAddOther(x, units, price); setFilter("all"); } : undefined} />
+              ))}
             </div>
           ) : null}
           {!pending && !matches.length && filter !== "other" ? (
@@ -1163,6 +1208,8 @@ function ProductCard({
                       <span className="pc-chip"><b>Price</b> {Number.isFinite(k.listingPrice) ? gbp(k.listingPrice) : "—"}{candidate.buyBox && candidate.buyBox !== candidate.price ? <small> Buy Box {candidate.buyBox}</small> : null}</span>
                       <span className="pc-chip"><b>Fee</b> {feeShort(k.preset)}</span>
                       {candidate.bought ? <span className="pc-chip ok" title="Amazon's own label on the search page"><b>Sales</b> {candidate.bought}</span> : null}
+                      {candidate.addedByYou ? <span className="pc-chip warn" title="You moved this listing from Other sizes">Added by you
+                        {onRemoveAdded ? <> · <button type="button" className="pc-linkbtn" onClick={(e) => { e.stopPropagation(); onRemoveAdded(candidate.asin); }}>move back</button></> : null}</span> : null}
                     </div>
                     <div onClick={(e) => e.stopPropagation()}><AsinChip asin={candidate.asin} url={url} /></div>
                   </div>
@@ -1779,7 +1826,9 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
           const byKey = new Map<string, AmazonMatchRow>();
           for (const r of rows) { const src = current.find((row) => row.rowNumber === r.rowNumber); if (src) byKey.set(src.key, r); }
           return current.map((row) => {
-            const r = byKey.get(row.key);
+            let r = byKey.get(row.key);
+            const added = r ? row.candidates.filter((c) => c.addedByYou && !r!.candidates.some((x) => x.asin === c.asin)) : [];
+            if (r && added.length) r = { ...r, candidates: [...r.candidates, ...added], otherSizes: (r.otherSizes ?? []).filter((o) => !added.some((c) => c.asin === o.asin)) };
             return r ? { ...r, rowNumber: row.rowNumber, key: row.key, cost: row.cost, costIsUnit: row.costIsUnit, weightKg: row.weightKg, supplierSite: row.supplierSite, supplierImageFrom: row.supplierImageFrom, regalImageUrl: row.regalImageUrl || r.regalImageUrl, selectedCandidateKeys: row.selectedCandidateKeys, overrides: row.overrides } : row;
           });
         });
@@ -2299,6 +2348,42 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
     }));
   }
 
+  // "Other sizes" listing checked by eye and added to the matches (owner, 8 Dec 2026): it gets the normal profit
+  // working (units of the supplier's product in the listing + price) and is selected, ready for the sheet.
+  function addOtherAsMatch(rowNumber: number, o: OtherSizeListing, units: number, price: number) {
+    setResults((current) => current.map((result) => {
+      if (result.rowNumber !== rowNumber) return result;
+      const candidate: AmazonSearchCandidate = {
+        asin: o.asin, title: o.title, amazonTitle: o.title, imageUrl: o.image, productUrl: o.url || `https://www.amazon.co.uk/dp/${o.asin}`, price: o.price,
+        tier: "high", reason: "Added by you from Other sizes", titleScore: o.titleHit, eanMatch: false, brandMatch: true, sizeMatch: true,
+        amazonPackCount: units, packCount: units, titleHit: o.titleHit, searchedBy: "added by you (other size)", bought: o.bought, addedByYou: true,
+      };
+      const key = candidateKeyOf(candidate);
+      return {
+        ...result,
+        candidates: [...result.candidates.filter((c) => c.asin !== o.asin), candidate],
+        otherSizes: (result.otherSizes ?? []).filter((x) => x.asin !== o.asin),
+        overrides: { ...(result.overrides ?? {}), [key]: { ...(result.overrides?.[key] ?? {}), units, price: price > 0 ? price : undefined } },
+        selectedCandidateKeys: [...new Set([...(result.selectedCandidateKeys ?? []), key])],
+      };
+    }));
+  }
+
+  function removeAddedMatch(rowNumber: number, asin: string) {
+    setResults((current) => current.map((result) => {
+      if (result.rowNumber !== rowNumber) return result;
+      const c = result.candidates.find((x) => x.asin === asin && x.addedByYou);
+      if (!c) return result;
+      const back: OtherSizeListing = { asin, title: c.title, url: c.productUrl, image: c.imageUrl, price: c.price, titleHit: c.titleHit ?? 0, bought: c.bought };
+      return {
+        ...result,
+        candidates: result.candidates.filter((x) => x !== c),
+        otherSizes: [back, ...(result.otherSizes ?? [])],
+        selectedCandidateKeys: (result.selectedCandidateKeys ?? []).filter((k) => k !== candidateKeyOf(c)),
+      };
+    }));
+  }
+
   function toggleSelected(rowNumber: number, key: string) {
     setResults((current) =>
       current.map((result) => {
@@ -2574,6 +2659,8 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
                   onToggle={(key) => toggleSelected(result.rowNumber, key)}
                   onToggleAll={(keys, select) => setSelected(result.rowNumber, keys, select)}
                   onOverride={(key, patch) => setListingOverride(result.rowNumber, key, patch)}
+                  onAddOther={(o, units, price) => addOtherAsMatch(result.rowNumber, o, units, price)}
+                  onRemoveAdded={(asin) => removeAddedMatch(result.rowNumber, asin)}
                   savedKeys={savedKeys}
                   onSearchAgain={() => searchAgain(result.rowNumber)}
                   busy={isRunning}
