@@ -924,12 +924,15 @@ function OtherSizeRow({ o, result, sup, profit, onAdd, match, packCount }: {
       <div className="pc-info">
         <div className="pc-row-title">{match ? <HighlightedTitle title={o.title} m={match} /> : o.title}</div>
         <div className="pc-chips">
-          {match ? <TitleChips m={match} /> : <span className="pc-chip warn"><b>Size</b> {amazonSize || "not in title — check by eye"} · yours is {result.size || "?"}</span>}
+          {match ? null : <span className="pc-chip warn"><b>Size</b> {amazonSize || "not in title — check by eye"} · yours is {result.size || "?"}</span>}
           <span className="pc-chip"><b>Price</b> {o.price || "—"}</span>
           <span className="pc-chip"><b>Title words</b> {Math.round((o.titleHit || 0) * 100)}%</span>
           {o.bought ? <span className="pc-chip ok" title="Amazon's own label on the search page"><b>Sales</b> {o.bought}</span> : null}
         </div>
-        <AsinChip asin={o.asin} url={o.url || `https://www.amazon.co.uk/dp/${o.asin}`} />
+        <div className="pc-asin-line">
+          <AsinChip asin={o.asin} url={o.url || `https://www.amazon.co.uk/dp/${o.asin}`} />
+          {match ? <TitleChips m={match} /> : null}
+        </div>
         {onAdd ? (
           <div className="pc-other-calc">
             <label>Your units ({result.size || "supplier unit"}) in this listing
@@ -1291,7 +1294,6 @@ function ProductCard({
                   <div className="pc-info">
                     <div className="pc-row-title">{dictionaryReady() ? <HighlightedTitle title={title} m={titleMatchOf(result, candidate)} /> : title}</div>
                     <div className="pc-chips">
-                      {dictionaryReady() && !candidate.addedByYou ? <TitleChips m={titleMatchOf(result, candidate)} /> : null}
                       <span className="pc-chip"><b>Size</b> {amazonSizeText(title)}</span>
                       <span className={`pc-chip ${k.mode === "same" ? "ok" : "warn"}`}><b>Pack</b> {k.amazonPack}{k.mode === "same" ? " · same" : ` · supplier ${sup.pack}`}</span>
                       <span className="pc-chip"><b>Price</b> {Number.isFinite(k.listingPrice) ? gbp(k.listingPrice) : "—"}{candidate.buyBox && candidate.buyBox !== candidate.price ? <small> Buy Box {candidate.buyBox}</small> : null}</span>
@@ -1300,7 +1302,10 @@ function ProductCard({
                       {candidate.addedByYou ? <span className="pc-chip warn" title="You moved this listing from Other sizes">Added by you
                         {onRemoveAdded ? <> · <button type="button" className="pc-linkbtn" onClick={(e) => { e.stopPropagation(); onRemoveAdded(candidate.asin); }}>move back</button></> : null}</span> : null}
                     </div>
-                    <div onClick={(e) => e.stopPropagation()}><AsinChip asin={candidate.asin} url={url} /></div>
+                    <div className="pc-asin-line" onClick={(e) => e.stopPropagation()}>
+                      <AsinChip asin={candidate.asin} url={url} />
+                      {dictionaryReady() && !candidate.addedByYou ? <TitleChips m={titleMatchOf(result, candidate)} /> : null}
+                    </div>
                   </div>
                   <div className="pc-profit" onClick={(e) => { if (!c) e.stopPropagation(); }}>
                     {c ? (

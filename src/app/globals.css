@@ -2658,3 +2658,6 @@ a.row-note { display: inline-flex; align-items: center; gap: 2px; font-size: 11p
 .pc-private-note { margin: 6px 0 2px; font-size: 12px; }
 .pc-sort { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: #475569; }
 .pc-sort select { padding: 4px 8px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 13px; background: #fff; }
+/* ASIN row: copy / links, then the title-word chips at the end of the line (owner, 8 Dec 2026) */
+.pc-asin-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 4px; }
+.pc-asin-line .pc-chip { font-size: 12px; padding: 2px 8px; }
