@@ -42,7 +42,7 @@ import { verifyAmazonCandidates, updateAmazonTitleMatch } from "@/lib/amazon-vis
 import { normalizeEan, parseSpreadsheet } from "@/lib/spreadsheet";
 import { checkedKey, lookupChecked, markChecked } from "@/lib/checked";
 import { buildVariantIndex, dictionaryReady, highlightParts, loadDictionary, matchTitle, type TitleMatch, type VariantIndex } from "@/lib/title-match";
-import { AMAZON_BRAND, privateLabelReason } from "@/lib/private-label";
+import { AMAZON_BRAND, privateLabelReason, setKnownBrands } from "@/lib/private-label";
 import { buildAmazonProductSearchQuery, buildAmazonSearchUrl } from "@/lib/amazon-search-url";
 import Image from "next/image";
 import { CircleHelp, ImageOff, LoaderCircle, RotateCw, ChevronDown, ChevronUp, BadgeCheck, ShieldAlert, SearchX } from "lucide-react";
@@ -1878,6 +1878,8 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [sheetTitles, titlesKey, titleTick]);
   if (variantIndex !== vIndex) setVariantIndex(vIndex);
+  const brandsKey = results.map((r) => r.brand || "").join("\n");
+  React.useMemo(() => setKnownBrands([...sheetTitles, ...titlesKey.split("\n")], brandsKey.split("\n")), [sheetTitles, titlesKey, brandsKey]);
   // Private label: who sells the profitable listings (product page, saved in Neon for 30 days)
   const [sellerNote, setSellerNote] = useState("");
   const sellerTried = useRef<Set<string>>(new Set());
