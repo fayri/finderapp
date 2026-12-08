@@ -350,7 +350,7 @@ function ImageFrame({ src, alt, label, width = 120, height = 120 }: { src: strin
 
 type AgentCandidate = { asin: string; title: string; url: string; image: string; price: string; priceSource?: string;
   titleHit?: number; packCount?: number; searchedBy: string; fromMoreResults?: boolean; sponsored?: boolean;
-  category?: string; categorySource?: string; imageLarge?: string; buyBox?: string };
+  category?: string; categorySource?: string; imageLarge?: string; buyBox?: string; bought?: string };
 type AgentResult = { row: number; title: string; size: string; pack: string; ean: string; image: string; brand: string;
   status: string; message: string; sizeChecked?: boolean; candidates: AgentCandidate[]; otherSizes?: OtherSizeListing[];
   searches: Array<{ stage: string; query: string; pages: number; amazonNoResults: boolean; listings: number; brandAndSizeMatches: number }> };
@@ -365,7 +365,7 @@ function agentResultsToRows(data: unknown): AmazonMatchRow[] {
       tier: (c.titleHit ?? 0) >= 0.66 ? "high" : "low", reason: "", titleScore: c.titleHit ?? 0, eanMatch: false,
       brandMatch: true, sizeMatch: true, amazonPackCount: c.packCount, searchedBy: `agent:${c.searchedBy}`,
       fromMoreResults: c.fromMoreResults, titleHit: c.titleHit, priceSource: c.priceSource, packCount: c.packCount,
-      category: c.category, categorySource: c.categorySource, imageLarge: c.imageLarge, buyBox: c.buyBox,
+      category: c.category, categorySource: c.categorySource, imageLarge: c.imageLarge, buyBox: c.buyBox, bought: c.bought || undefined,
     }));
     const used = (r.searches ?? []).filter((s) => s.brandAndSizeMatches > 0).map((s) => `agent:${s.stage}`);
     return {
@@ -817,6 +817,9 @@ function AsinChip({ asin, url }: { asin: string; url: string }) {
       <a href={url} target="_blank" rel="noreferrer" style={{ display: "inline-flex", alignItems: "center", gap: "3px", fontSize: "12px", color: "#2563eb" }}>
         Product page <ExternalLink size={11} aria-hidden="true" />
       </a>
+      <a href={`https://keepa.com/#!product/2-${asin}`} target="_blank" rel="noreferrer" title="Keepa's free Amazon UK price history chart for this listing" style={{ display: "inline-flex", alignItems: "center", gap: "3px", fontSize: "12px", color: "#2563eb" }}>
+        Price history <ExternalLink size={11} aria-hidden="true" />
+      </a>
     </span>
   );
 }
@@ -1115,6 +1118,7 @@ function ProductCard({
                         <span className="pc-chip warn"><b>Size</b> {amazonSize || "not in title — check by eye"} · yours is {result.size || "?"}</span>
                         <span className="pc-chip"><b>Price</b> {o.price || "—"}</span>
                         <span className="pc-chip"><b>Title words</b> {Math.round((o.titleHit || 0) * 100)}%</span>
+                        {o.bought ? <span className="pc-chip ok" title="Amazon's own label on the search page"><b>Sales</b> {o.bought}</span> : null}
                       </div>
                       <AsinChip asin={o.asin} url={o.url || `https://www.amazon.co.uk/dp/${o.asin}`} />
                     </div>
@@ -1158,6 +1162,7 @@ function ProductCard({
                       <span className={`pc-chip ${k.mode === "same" ? "ok" : "warn"}`}><b>Pack</b> {k.amazonPack}{k.mode === "same" ? " · same" : ` · supplier ${sup.pack}`}</span>
                       <span className="pc-chip"><b>Price</b> {Number.isFinite(k.listingPrice) ? gbp(k.listingPrice) : "—"}{candidate.buyBox && candidate.buyBox !== candidate.price ? <small> Buy Box {candidate.buyBox}</small> : null}</span>
                       <span className="pc-chip"><b>Fee</b> {feeShort(k.preset)}</span>
+                      {candidate.bought ? <span className="pc-chip ok" title="Amazon's own label on the search page"><b>Sales</b> {candidate.bought}</span> : null}
                     </div>
                     <div onClick={(e) => e.stopPropagation()}><AsinChip asin={candidate.asin} url={url} /></div>
                   </div>
@@ -1978,7 +1983,7 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
           extAnswered.current = true;
           segRun.current = null;
           setIsRunning(false);
-          setErrorMessage("The Chrome extension did not answer. Reload this page (Ctrl+F5) and press Start search again. If it still does not answer: in chrome://extensions check that Product Finder (1.6.6) is switched on, press its Reload button, then reload this page.");
+          setErrorMessage("The Chrome extension did not answer. Reload this page (Ctrl+F5) and press Start search again. If it still does not answer: in chrome://extensions check that Product Finder (1.6.7) is switched on, press its Reload button, then reload this page.");
           setResults((cur) => cur.map((row) => (row.status === "pending" ? { ...row, status: "error", message: "Not searched: the Chrome extension did not answer." } : row)));
           resolve("error");
         }, 60000); // the extension answers once its Amazon tab has loaded (it gives up itself after 45 s)
