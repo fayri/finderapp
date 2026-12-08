@@ -1811,6 +1811,9 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
   const [regalSheet, setRegalSheet] = useState<RegalSheet | null>(null);
   // Default: only products (and listings) that make a profit (owner, 3 Dec 2026); "All" shows everything.
   const [listingFilter, setListingFilter] = useState<ListingFilter>("profitable");
+  // Sort the products (owner, 8 Dec 2026): file order or most profitable first (best net profit of its matches).
+  const [sortBy, setSortBy] = useState<"file" | "profit">("file");
+  useEffect(() => { try { if (localStorage.getItem("finder.sortBy") === "profit") setSortBy("profit"); } catch { /* ignore */ } }, []);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const segRun = useRef<{ offset: number; total: number; resolve: (state: string) => void } | null>(null);
   const [singleOpen, setSingleOpen] = useState(false);
@@ -2625,7 +2628,17 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
   const selectedTotal = results.reduce((sum, result) => sum + selectedListings(result).length, 0);
   const profitableFlags = results.map((r) => r.status === "pending" || productHasProfit(r, supplierCostFor(r, regalCosts, profitSettings), profitSettings));
   // The global filter never hides a product: it sets which matches every product shows (owner, 3 Dec 2026 14:00).
-  const visibleResults = results;
+  const filePosition = new Map(results.map((r, i) => [r.rowNumber, i + 1]));
+  const bestNet = (r: AmazonMatchRow): number => {
+    if (r.status === "pending") return -Infinity;
+    const sup = supplierCostFor(r, regalCosts, profitSettings);
+    let best = -Infinity;
+    for (const c of brandAndSizeMatches(r)) { const k = listingProfit(r, c, sup, profitSettings); if (k.calc && k.calc.net > best) best = k.calc.net; }
+    return best;
+  };
+  const visibleResults = sortBy === "profit"
+    ? results.map((r) => [r, bestNet(r)] as const).sort((a, b) => (b[1] - a[1]) || ((filePosition.get(a[0].rowNumber) ?? 0) - (filePosition.get(b[0].rowNumber) ?? 0))).map(([r]) => r)
+    : results;
   // Queue: pending products in search order (file order); the one being searched is extActivity.row
   const queueAheadOf = new Map<number, number>();
   {
@@ -2820,11 +2833,17 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
                 <h1>Results</h1>
                 <span>{results.length} {results.length === 1 ? "product" : "products"}{uploadedFile ? ` · ${uploadedFile.name}` : source ? ` · ${source.fileName}` : ""}</span>
                 <span>{results.filter((r) => r.status !== "pending").length} searched · {notFoundCount} without a match · {selectedTotal} ticked</span>
+                <label className="finder-sort">Sort
+                  <select value={sortBy} onChange={(e) => { const v = e.target.value === "profit" ? "profit" : "file"; setSortBy(v); try { localStorage.setItem("finder.sortBy", v); } catch { /* ignore */ } }}>
+                    <option value="file">File order</option>
+                    <option value="profit">Most profitable first</option>
+                  </select>
+                </label>
               </div>
               <div className="amazon-results-list">
               {visibleResults.map((result, resultIndex) => (
                 <ProductCard
-                  key={`${result.key}-${resultIndex}-${listingFilter}`}
+                  key={`${result.key}-${result.rowNumber}-${listingFilter}`}
                   result={result}
                   profit={profitSettings}
                   sup={supplierCostFor(result, regalCosts, profitSettings)}
@@ -2839,7 +2858,7 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
                   savedKeys={savedKeys}
                   onSearchAgain={() => searchAgain(result.rowNumber)}
                   busy={isRunning}
-                  position={resultIndex + 1}
+                  position={filePosition.get(result.rowNumber) ?? resultIndex + 1}
                   total={visibleResults.length}
                   activity={isRunning && result.status === "pending" && extActivity && extActivity.row === result.rowNumber ? extActivity : undefined}
                   queueAhead={queueAheadOf.get(result.rowNumber)}
