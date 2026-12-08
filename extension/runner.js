@@ -230,7 +230,9 @@ function finderRun(PRODUCTS, BRANDS, OPTS) {
       // "More buying choices £13.99 (2 new offers)".
       const more = el.textContent.replace(/\s+/g, " ").match(/More buying choices\s*£\s?([\d,]+\.\d{2})/i);
       const img = el.querySelector("img.s-image");
-      out.push({ asin, title, url: `https://www.amazon.co.uk/dp/${asin}`, image: img ? img.getAttribute("src") : "",
+      // Amazon's own sales label on the card ("100+ bought in past month"), free sales signal (owner, 8 Dec 2026).
+      const sold = el.textContent.replace(/\s+/g, " ").match(/(\d[\d,.]*\s*[KkMm]?\+?)\s*bought in (?:the )?past (month|week)/i);
+      out.push({ bought: sold ? `${sold[1].replace(/\s/g, "")} bought in past ${sold[2].toLowerCase()}` : "", asin, title, url: `https://www.amazon.co.uk/dp/${asin}`, image: img ? img.getAttribute("src") : "",
         buyBox: pounds(priceEl ? priceEl.textContent : ""), lowestNew: more ? `£${more[1]}` : "",
         price: lowestOf(pounds(priceEl ? priceEl.textContent : ""), more ? `£${more[1]}` : ""), sponsored: /sponsored/i.test(el.textContent.slice(0, 200)) });
     }
@@ -303,7 +305,7 @@ function finderRun(PRODUCTS, BRANDS, OPTS) {
         c.titleHit = titleHit(words, c.title);
         if (c.titleHit < MIN_TITLE_HIT) continue;
         if (!sizeMatches(sz, c.title) && !countSizeLoose(sz, c.title, c.titleHit)) {
-          if (c.titleHit >= 0.5 && !others.has(c.asin)) others.set(c.asin, { asin: c.asin, title: c.title.slice(0, 200), url: c.url, image: c.image, price: c.price, titleHit: c.titleHit });
+          if (c.titleHit >= 0.5 && !others.has(c.asin)) others.set(c.asin, { asin: c.asin, title: c.title.slice(0, 200), url: c.url, image: c.image, price: c.price, titleHit: c.titleHit, bought: c.bought });
           continue;
         }
         kept++;
@@ -326,7 +328,7 @@ function finderRun(PRODUCTS, BRANDS, OPTS) {
         c.titleHit = titleHit(words, c.title);
         if (c.titleHit < MIN_TITLE_HIT) continue;
         if (!sizeMatches(sz, c.title) && !countSizeLoose(sz, c.title, c.titleHit)) {
-          if (c.titleHit >= 0.5 && !others.has(c.asin)) others.set(c.asin, { asin: c.asin, title: c.title.slice(0, 200), url: c.url, image: c.image, price: c.price, titleHit: c.titleHit });
+          if (c.titleHit >= 0.5 && !others.has(c.asin)) others.set(c.asin, { asin: c.asin, title: c.title.slice(0, 200), url: c.url, image: c.image, price: c.price, titleHit: c.titleHit, bought: c.bought });
           continue;
         }
         kept++;

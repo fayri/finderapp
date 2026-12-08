@@ -20,6 +20,7 @@ export type AmazonVisualVerdict = "strong" | "possible" | "different" | "uncerta
 
 export interface AmazonSearchCandidate {
   asin: string;
+  bought?: string; // Amazon's "100+ bought in past month" label, when the search card shows it
   title: string;
   imageUrl: string;
   productUrl: string;
@@ -117,4 +118,5 @@ export interface OtherSizeListing {
   image: string;
   price: string;
   titleHit: number;
+  bought?: string; // Amazon's "100+ bought in past month" label, when the search card shows it
 }
