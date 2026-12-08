@@ -1813,7 +1813,13 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
   const [listingFilter, setListingFilter] = useState<ListingFilter>("profitable");
   // Sort the products (owner, 8 Dec 2026): file order or most profitable first (best net profit of its matches).
   const [sortBy, setSortBy] = useState<"file" | "profit">("file");
-  useEffect(() => { try { if (localStorage.getItem("finder.sortBy") === "profit") setSortBy("profit"); } catch { /* ignore */ } }, []);
+  useEffect(() => {
+    let saved = "";
+    try { saved = localStorage.getItem("finder.sortBy") || ""; } catch { /* ignore */ }
+    // remembered choice, read once after the first render (localStorage is not available on the server)
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    if (saved === "profit") setSortBy("profit");
+  }, []);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const segRun = useRef<{ offset: number; total: number; resolve: (state: string) => void } | null>(null);
   const [singleOpen, setSingleOpen] = useState(false);
