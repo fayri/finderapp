@@ -41,6 +41,8 @@ import { getApiErrorMessage } from "@/lib/amazon-api-errors";
 import { verifyAmazonCandidates, updateAmazonTitleMatch } from "@/lib/amazon-visual-matching";
 import { normalizeEan, parseSpreadsheet } from "@/lib/spreadsheet";
 import { checkedKey, lookupChecked, markChecked } from "@/lib/checked";
+import { SavedFiles } from "@/components/saved-files";
+import { loadFile, reportProgress, saveFile, type SavedFile } from "@/lib/saved-files";
 import { brandInTitle, buildVariantIndex, dictionaryReady, highlightParts, importantWords, loadDictionary, matchTitle, type TitleMatch, type VariantIndex } from "@/lib/title-match";
 import { supplierUnit, unitCheck } from "@/lib/unit-size";
 import { AMAZON_BRAND, brandVerdict, defaultlyKept, otherPageBrand, privateLabelReason, setBrandVerdicts, setKnownBrands } from "@/lib/private-label";
@@ -1866,6 +1868,16 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
   const [errorMessage, setErrorMessage] = useState("");
   const [uploadedFile, setUploadedFile] = useState<File | null>(null);
   const [results, setResults] = useState<AmazonMatchRow[]>([]);
+  // Saved uploads (owner, 9 Dec 2026): the file is kept so it can be opened again instead of uploaded again
+  const [fileId, setFileId] = useState("");
+  const [filesTick, setFilesTick] = useState(0);
+  // How far the open saved file has been searched (shown in the Uploaded files list)
+  useEffect(() => {
+    if (!fileId || !results.length) return;
+    const searched = results.filter((r) => r.status !== "pending").length;
+    const t = window.setTimeout(() => reportProgress(fileId, searched, results.length), 4000);
+    return () => window.clearTimeout(t);
+  }, [fileId, results]);
   const imageTried = useRef(new Set<string>());
   const [regalSheet, setRegalSheet] = useState<RegalSheet | null>(null);
   // Default: only products (and listings) that make a profit (owner, 3 Dec 2026); "All" shows everything.
@@ -2067,6 +2079,7 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
       setSource(parsed);
       setMapping(initialMapping(parsed));
       setUploadedFile(file);
+      void saveFile("amazon", parsed).then((id) => { setFileId(id); setFilesTick((t) => t + 1); });
     } catch (error) {
       setErrorMessage(error instanceof Error ? error.message : "This file could not be read.");
     } finally {
@@ -2075,12 +2088,28 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
     }
   }
 
+  async function openSavedFile(f: SavedFile) {
+    setErrorMessage("");
+    setResults([]);
+    setHasRun(false);
+    setIsParsing(true);
+    try {
+      const parsed = await loadFile(f.id);
+      if (!parsed) { setErrorMessage("That file could not be opened."); return; }
+      setSource(parsed);
+      setMapping(initialMapping(parsed));
+      setUploadedFile(null);
+      setFileId(f.id);
+    } finally { setIsParsing(false); }
+  }
+
   function clearFile() {
     controllerRef.current?.abort();
     setIsRunning(false);
     setSource(null);
     setMapping(null);
     setUploadedFile(null);
+    setFileId("");
     setResults([]);
     setHasRun(false);
     setErrorMessage("");
@@ -2828,6 +2857,7 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
                   <span className="upload-format-note">.xlsx or .csv · up to 5 MB</span>
                 </div>
               )}
+            <SavedFiles page="amazon" refreshKey={filesTick} activeId={fileId} onOpen={(f) => void openSavedFile(f)} disabled={isRunning || isParsing} />
             {source && mapping ? (
               <details className="side-sub">
                 <summary>Columns ({source.rows.length} rows)</summary>
@@ -2913,7 +2943,7 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
               <strong className="side-label">Google Sheet</strong>
               <SheetSaver rows={() => sheetRowsFor(results, source, profitSettings, regalCosts, regalSheet)} savedKeys={savedKeys} onSaved={markSaved}
                 cfg={sheetCfg} onOpenSettings={() => setSettingsOpen(true)} />
-              <button type="button" className="secondary-button export-button side-wide" onClick={() => downloadSelected(results, uploadedFile?.name ?? "amazon-matches", profitSettings, regalCosts)} disabled={!selectedTotal}>
+              <button type="button" className="secondary-button export-button side-wide" onClick={() => downloadSelected(results, uploadedFile?.name ?? source?.fileName ?? "amazon-matches", profitSettings, regalCosts)} disabled={!selectedTotal}>
                 <Download size={15} aria-hidden="true" /> Download ticked ({selectedTotal})
               </button>
             </section>
@@ -2927,10 +2957,10 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
             {singleOpen ? <AmazonSingleItemTest onRun={runSingleItem} disabled={isRunning} extensionReady={!!extVersion || serverSearch} /> : null}
             {hasRun ? (
               <>
-                <button type="button" className="text-button side-linkbtn" onClick={() => downloadResults(results, uploadedFile?.name ?? "amazon-matches")} disabled={!results.length}>
+                <button type="button" className="text-button side-linkbtn" onClick={() => downloadResults(results, uploadedFile?.name ?? source?.fileName ?? "amazon-matches")} disabled={!results.length}>
                   Download all results (CSV)
                 </button>
-                <button type="button" className="text-button side-linkbtn" onClick={() => downloadSupplierPhotos(results, uploadedFile?.name ?? "supplier")}>
+                <button type="button" className="text-button side-linkbtn" onClick={() => downloadSupplierPhotos(results, uploadedFile?.name ?? source?.fileName ?? "supplier")}>
                   Supplier file with photos ({results.filter((r) => r.supplierImageFrom).length} found)
                 </button>
               </>
