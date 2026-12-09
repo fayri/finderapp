@@ -1244,7 +1244,7 @@ function ProductCard({
             {!pending && waitingBrand ? <span className="pc-saved-at" title="Not counted until the brand on its Amazon page is checked">{waitingBrand} waiting for brand check</span> : null}
             {result.savedAt ? <span className="pc-saved-at" title="Shown from an earlier search; Amazon was not searched again">Searched {new Date(result.savedAt).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}</span> : null}
             {!pending && onSearchAgain && extensionReady ? (
-              <button type="button" className="pc-small-btn" onClick={onSearchAgain} disabled={busy} title="Search Amazon again for this product (fresh prices)">Search again</button>
+              <button type="button" className="pc-small-btn" onClick={onSearchAgain} title={busy ? "Pauses the file search, searches this product first; resume the file afterwards" : "Search Amazon again for this product (fresh prices)"}>Search again</button>
             ) : null}
           </div>
           <div className="pc-head-tools">
@@ -2165,8 +2165,27 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
   const serverSearch = process.env.NEXT_PUBLIC_SERVER_SEARCH === "1";
 
   // "Search again" on one product (owner, 5 Dec 2026): fresh Amazon results for it; the saved result is replaced.
+  // While the file is being searched (owner, 9 Dec 2026): stop it, search this product first, then offer to resume.
+  const againAfterStop = useRef<number | null>(null);
+  const [canResume, setCanResume] = useState(false);
+  useEffect(() => {
+    if (isRunning || againAfterStop.current == null) return;
+    const row = againAfterStop.current;
+    againAfterStop.current = null;
+    searchAgain(row);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isRunning]);
+
   function searchAgain(rowNumber: number) {
-    if (isRunning || serverSearch) return;
+    if (serverSearch) return;
+    if (isRunning) {
+      if (againAfterStop.current != null) return;
+      againAfterStop.current = rowNumber;
+      setCanResume(true);
+      setExtStatus("Pausing the file search to search this product first…");
+      stopSearch();
+      return;
+    }
     if (!extVersion) { setErrorMessage("Install the Product Finder Chrome extension to search, then reload this page."); return; }
     const p = checkRun.current.get(rowNumber);
     const row = results.find((r) => r.rowNumber === rowNumber);
@@ -2917,8 +2936,9 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
             {isRunning ? (
               <button type="button" className="secondary-button side-wide" onClick={stopSearch}>Stop</button>
             ) : (
-              <button type="button" className="primary-button start-button side-wide" onClick={() => startMatching()} disabled={!source || isParsing || queueSize === 0}>
-                Start search{source && queueSize > 0 ? ` (${queueSize})` : ""} <ArrowRight size={17} />
+              <button type="button" className="primary-button start-button side-wide" onClick={() => { setCanResume(false); void startMatching(); }} disabled={!source || isParsing || queueSize === 0}
+                title={canResume ? "Carry on with the file: products already searched are shown from the saved results, only the rest are searched" : undefined}>
+                {canResume ? `Resume search (${results.filter((r) => r.status === "pending" || /not searched/i.test(r.message || "")).length} left)` : `Start search${source && queueSize > 0 ? ` (${queueSize})` : ""}`} <ArrowRight size={17} />
               </button>
             )}
             {!extVersion && !serverSearch ? <p className="side-muted warn-text">Install the Product Finder Chrome extension, then reload this page.</p> : null}
