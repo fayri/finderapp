@@ -1,0 +1,47 @@
+// Unit size inside the supplier title (owner, 9 Dec 2026): "LUX SOAP BAR - AQUA SPARKLE (80g)" with size "3pk" is ONE
+// 80 g soap, 3 to an item. An Amazon listing of the same product shows 80g ("80g x 3", "3 x 80 g", "Pack of 2, 3 x
+// 80g") or the total (240g); "3 x 200g" or "150g" is another size. Sheets work the same way ("100sht" = 100 sheets a
+// roll; "560 sheets total" for 8 rolls of 70 is another size).
+type Kind = "wt" | "vol" | "sht";
+export interface Measure { kind: Kind; value: number }
+
+const UNITS: Record<string, [Kind, number]> = {
+  g: ["wt", 1], gm: ["wt", 1], gram: ["wt", 1], grams: ["wt", 1], kg: ["wt", 1000], oz: ["wt", 28.35],
+  ml: ["vol", 1], cl: ["vol", 10], l: ["vol", 1000], ltr: ["vol", 1000], litre: ["vol", 1000], litres: ["vol", 1000], liter: ["vol", 1000],
+  sht: ["sht", 1], shts: ["sht", 1], sheet: ["sht", 1], sheets: ["sht", 1],
+};
+const RE = /(\d+(?:[.,]\d+)?)\s*(kg|gm|grams?|g|oz|ml|cl|ltr|litres?|liter|l|shts?|sheets?)\b/gi;
+
+export function measures(text: string): Measure[] {
+  const out: Measure[] = [];
+  for (const m of (text || "").matchAll(RE)) {
+    const u = UNITS[m[2].toLowerCase()];
+    if (u) out.push({ kind: u[0], value: parseFloat(m[1].replace(",", ".")) * u[1] });
+  }
+  return out;
+}
+
+const countOf = (size: string) => { const m = (size || "").match(/^\s*(\d+)\s*(?:'?s|pk|pack|pcs?|x)?\s*$/i); return m ? +m[1] : 0; };
+
+/** The supplier's unit measure, only when the size is a count ("3pk") and the title names a weight/volume/sheets. */
+export function supplierUnit(title: string, size: string): Measure | null {
+  if (!countOf(size) || measures(size).length) return null;
+  const ms = measures(title);
+  return ms.length ? ms[0] : null;
+}
+
+const near = (a: number, b: number) => Math.abs(a - b) <= b * 0.05;
+
+/** "ok": the listing shows the unit (or a whole multiple of it as a total); "other": it shows only other sizes of
+ *  that kind; "unknown": no size of that kind in the title (check by eye). */
+export function unitCheck(unit: Measure | null, supplierSize: string, amazonTitle: string): "ok" | "other" | "unknown" {
+  if (!unit) return "ok";
+  const ms = measures(amazonTitle).filter((m) => m.kind === unit.kind);
+  if (!ms.length) return "unknown";
+  const per = Math.max(1, countOf(supplierSize));
+  for (const m of ms) {
+    if (near(m.value, unit.value)) return "ok";
+    for (let n = 1; n <= 24; n++) if (near(m.value, unit.value * per * n)) return "ok"; // totals: 240g for 3 x 80g
+  }
+  return "other";
+}

@@ -14,6 +14,9 @@ export type TitleLabel = "all" | "missing" | "mixed" | "variant";
 
 export interface TitleMatch {
   label: TitleLabel;
+  important: string[]; // the words that decide a close match for this product (see importantWords)
+  missingImportant: string[];
+  giftSet: boolean; // a gift set / box / hamper while the supplier's product is not
   found: string[]; // supplier words seen in the Amazon title (lower case, as in the supplier title)
   hits: string[]; // the Amazon title words they matched (for highlighting)
   missing: string[];
@@ -114,7 +117,40 @@ export function buildVariantIndex(titles: string[]): VariantIndex {
   return byBrand;
 }
 
-export function matchTitle(supplierTitle: string, brand: string, amazonTitle: string, variants?: VariantIndex): TitleMatch {
+/** Brand on whole words among the first words of the Amazon title (owner, 9 Dec 2026: "Luxury Italian ... Soap" is not
+ *  LUX). Words written together count ("Super Bright" = SUPERBRIGHT, "L'Oreal" = L'OREAL); "Regina's" = REGINA. */
+export function brandInTitle(brand: string, amazonTitle: string): boolean {
+  const want = lettersOnly(brand);
+  if (!want) return true;
+  const ws = (amazonTitle || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/['’]s\b/gi, "").split(/\s+/).slice(0, 6)
+    .map(lettersOnly).filter(Boolean);
+  for (let i = 0; i < ws.length; i++) {
+    let acc = "";
+    for (let j = i; j < Math.min(ws.length, i + 4); j++) { acc += ws[j]; if (acc === want) return true; if (acc.length >= want.length) break; }
+  }
+  return false;
+}
+
+/** Words that decide a close match (owner, 9 Dec 2026): supplier title words that only SOME of the Amazon results have
+ *  ("aqua", "sparkle" in 2 of 15 LUX results). Words in nearly every result (soap, bar) or in none decide nothing. */
+export function importantWords(supplierTitle: string, brand: string, amazonTitles: string[]): string[] {
+  if (amazonTitles.length < 3) return [];
+  const brandWords = new Set(words(brand || (supplierTitle || "").split(/\s+/)[0] || ""));
+  const out: string[] = [];
+  for (const w of new Set(words(supplierTitle))) {
+    const kind = kindOf(w, brandWords);
+    if (kind === "skip" || (kind === "short" && w.length < 4)) continue;
+    let n = 0;
+    for (const t of amazonTitles) if (findWord(w, kind, words(t), lettersOnly(t))) n++;
+    const share = n / amazonTitles.length;
+    if (n > 0 && share <= 0.6) out.push(w);
+  }
+  return out;
+}
+
+const GIFT = /\bgift\s*(?:set|box|pack|hamper)s?\b|\bhampers?\b/i;
+
+export function matchTitle(supplierTitle: string, brand: string, amazonTitle: string, variants?: VariantIndex, important: string[] = []): TitleMatch {
   const brandWords = new Set(words(brand || (supplierTitle || "").split(/\s+/)[0] || ""));
   const supplierWords = [...new Set(words(supplierTitle))];
   const amazonWords = words(amazonTitle);
@@ -137,8 +173,14 @@ export function matchTitle(supplierTitle: string, brand: string, amazonTitle: st
     if (own.every((w) => findWord(w, kindOf(w, brandWords), amazonWords, amazonCompact))) own.forEach((w) => other.add(w));
   }
   const otherVariant = [...other];
-  const label: TitleLabel = !missing.length ? (otherVariant.length ? "mixed" : "all") : otherVariant.length ? "variant" : "missing";
-  return { label, found, hits, missing, otherVariant };
+  const missingImportant = important.filter((w) => missing.includes(w));
+  const giftSet = GIFT.test(amazonTitle || "") && !GIFT.test(supplierTitle || "");
+  let label: TitleLabel = !missing.length ? (otherVariant.length ? "mixed" : "all") : otherVariant.length ? "variant" : "missing";
+  // None of the deciding words (LUX "Radiant Glow Rose" for AQUA SPARKLE): another variant.
+  if (important.length && missingImportant.length === important.length) label = "variant";
+  // A gift set counts only when it has every word of the supplier's title (owner, 9 Dec 2026).
+  if (giftSet && missing.length) label = "variant";
+  return { label, found, hits, missing, otherVariant, important, missingImportant, giftSet };
 }
 
 /** Split an Amazon title into parts, marking the words that matched the supplier's title (for bold highlighting). */
