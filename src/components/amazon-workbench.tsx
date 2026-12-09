@@ -922,7 +922,7 @@ function TitleChips({ m }: { m: TitleMatch }) {
       {m.missing.length ? <span className="pc-chip bad" title="Words of your title not in this listing"><b>Missing</b> {m.missing.join(", ")}</span> : null}
       {m.important.length && !m.missingImportant.length ? <span className="pc-chip ok" title={`Has the words that only some results have: ${m.important.join(", ")}`}>Close match</span> : null}
       {m.giftSet ? <span className="pc-chip warn" title="Gift set / box / hamper while your product is not">Gift set</span> : null}
-      {m.ply ? <span className="pc-chip bad" title="Another ply / layer count is another product">{m.ply}</span> : null}
+      {m.specs.map((x) => <span key={x} className="pc-chip bad" title="Another spec of the product (ply, in-1, SPF, size, bio / non-bio, soft / medium ...)">{x}</span>)}
       {m.otherVariant.length ? <span className="pc-chip bad" title="Words of another product of this brand in your supplier list"><b>Other variant</b> {m.otherVariant.join(", ")}</span> : null}
     </>
   );

@@ -1,3 +1,4 @@
+import { specConflicts } from "@/lib/specs";
 // Supplier title words vs an Amazon title (owner, 8 Dec 2026): every real word of the supplier's title should be in the
 // Amazon listing, and a listing that names ANOTHER variant of the same brand (Foxy "Pure Soft" for the supplier's
 // "Love the Bee", Zoflora "Country Garden" for "Lemon Zing") is a different product.
@@ -17,7 +18,7 @@ export interface TitleMatch {
   important: string[]; // the words that decide a close match for this product (see importantWords)
   missingImportant: string[];
   giftSet: boolean; // a gift set / box / hamper while the supplier's product is not
-  ply: string; // "3-ply · yours is 2-ply" when the listing names another ply / layer count
+  specs: string[]; // specs that disagree: "3-ply · yours is 2-ply", "bio · yours is non-bio" (lib/specs)
   found: string[]; // supplier words seen in the Amazon title (lower case, as in the supplier title)
   hits: string[]; // the Amazon title words they matched (for highlighting)
   missing: string[];
@@ -191,11 +192,10 @@ export function matchTitle(supplierTitle: string, brand: string, amazonTitle: st
   if (important.length && missingImportant.length === important.length) label = "variant";
   // A gift set counts only when it has every word of the supplier's title (owner, 9 Dec 2026).
   if (giftSet && missing.length) label = "variant";
-  // Another ply / layer count is another product (3-ply Thirst Pockets Mini for 2ply Thirst Pockets).
-  const sp = plyOf(supplierTitle), ap = plyOf(amazonTitle);
-  const ply = sp && ap && sp !== ap ? `${ap}-ply · yours is ${sp}-ply` : "";
-  if (ply) label = "variant";
-  return { label, found, hits, missing, otherVariant, important, missingImportant, giftSet, ply };
+  // Another spec (ply, 2in1, SPF, size, bio / non-bio, soft / medium ...) is another product.
+  const specs = specConflicts(supplierTitle, amazonTitle);
+  if (specs.length) label = "variant";
+  return { label, found, hits, missing, otherVariant, important, missingImportant, giftSet, specs };
 }
 
 /** Split an Amazon title into parts, marking the words that matched the supplier's title (for bold highlighting). */
