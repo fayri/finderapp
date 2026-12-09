@@ -1375,8 +1375,9 @@ function ProductCard({
                       <AsinChip asin={candidate.asin} url={url} />
                       {candidate.sellerChecked ? <span className="pc-chip ok" title={`Brand on the Amazon page${candidate.soldBy ? ` · sold by ${candidate.soldBy}` : ""}`}><b>Brand</b> {candidate.brandOnPage || "—"}</span>
                         : candidate.addedByYou ? null
-                        : <span className="pc-chip warn" title="The brand under the title on the Amazon page is read after the search (extension 1.6.8+). Until then this listing is not counted or sent to the sheet.">Brand not checked
-                          {onConfirmBrand ? <> · <button type="button" className="pc-linkbtn" onClick={(e) => { e.stopPropagation(); onConfirmBrand(candidate.asin); }} title={`I checked the Amazon page: the brand is ${brandOf(result)}`}>it is {brandOf(result)}</button></> : null}</span>}
+                        : <span className="pc-chip warn" title="The brand under the title on the Amazon page is read automatically after the search. Until then this listing is not counted or sent to the sheet.">
+                          {fetching.has(candidate.asin) ? "Reading brand from the Amazon page…" : candidate.sellerError ? `Brand not read: ${candidate.sellerError}` : "Brand not checked yet"}
+                          {extensionReady && !fetching.has(candidate.asin) ? <> · <button type="button" className="pc-linkbtn" onClick={(e) => { e.stopPropagation(); void fetchDetails([candidate.asin]); }} title="Read the brand from this listing's Amazon page now">check now</button></> : null}</span>}
                       {unitStatus(result, candidate) === "unknown" ? <span className="pc-chip warn" title={`Your unit is ${unitOf(result)?.value}${unitOf(result)?.kind === "wt" ? "g" : unitOf(result)?.kind === "vol" ? "ml" : " sheets"}; this title shows none: check by eye`}>Unit size not in title</span> : null}
                       {dictionaryReady() && !candidate.addedByYou ? <TitleChips m={titleMatchOf(result, candidate)} /> : null}
                     </div>
@@ -2573,13 +2574,20 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
       if (!result.candidates.some((c) => info[c.asin])) return result;
       const candidates = result.candidates.map((c) => {
         const d = info[c.asin];
-        return d ? { ...c, brandOnPage: d.brand, soldBy: d.soldBy, offers: d.offers, sellerChecked: true } : c;
+        return d ? { ...c, brandOnPage: d.brand, soldBy: d.soldBy, offers: d.offers, sellerChecked: true, sellerError: undefined } : c;
       });
       return { ...result, candidates };
     }));
   }
 
   function saveSellerInfo(details: Record<string, ListingDetails>) {
+    // Why a brand could not be read, shown on the listing (owner, 9 Dec 2026: "brand name must be there")
+    const failed = Object.fromEntries(Object.entries(details).filter(([, d]) => d && !d.sellerChecked)
+      .map(([asin, d]) => [asin, d.error ? d.error : `the extension did not return it (v${extVersion}: install 1.6.9)`]));
+    if (Object.keys(failed).length) {
+      setResults((current) => current.map((r) => (r.candidates.some((c) => failed[c.asin])
+        ? { ...r, candidates: r.candidates.map((c) => (failed[c.asin] ? { ...c, sellerError: String(failed[c.asin]).slice(0, 120) } : c)) } : r)));
+    }
     const items = Object.entries(details).filter(([, d]) => d && d.sellerChecked)
       .map(([asin, d]) => ({ asin, brand: d.brand || "", soldBy: d.soldBy || "", offers: d.offers || 0 }));
     if (!items.length) return;
@@ -2600,8 +2608,9 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
       const sup = supplierCostFor(r, regalCosts, profitSettings);
       for (const c of brandAndSizeMatches(r)) {
         if (!c.asin || c.sellerChecked || sellerTried.current.has(c.asin)) continue;
+        // Every match gets its brand read (owner, 9 Dec 2026): the ones that make money first
         const k = listingProfit(r, c, sup, profitSettings);
-        if (k.calc && k.calc.net > 0) todo.push(c.asin);
+        if (k.calc && k.calc.net > 0) todo.unshift(c.asin); else todo.push(c.asin);
       }
     }
     const asins = [...new Set(todo)];
