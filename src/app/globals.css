@@ -2661,3 +2661,14 @@ a.row-note { display: inline-flex; align-items: center; gap: 2px; font-size: 11p
 /* ASIN row: copy / links, then the title-word chips at the end of the line (owner, 8 Dec 2026) */
 .pc-asin-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 4px; }
 .pc-asin-line .pc-chip { font-size: 12px; padding: 2px 8px; }
+/* Uploaded files list (owner, 9 Dec 2026) */
+.saved-files { margin: 10px 0; font-size: 13px; }
+.saved-files summary { cursor: pointer; font-weight: 700; margin-bottom: 6px; }
+.saved-files ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.saved-files li { display: flex; justify-content: space-between; gap: 8px; align-items: center; padding: 8px 10px; border: 1px solid #e2e8f0; border-radius: 8px; background: #fff; }
+.saved-files li.is-active { border-color: #2563eb; background: #eff6ff; }
+.saved-files .sf-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.saved-files .sf-main strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.saved-files .sf-meta { color: #64748b; font-size: 12px; }
+.saved-files .sf-other { color: #b45309; font-style: normal; }
+.saved-files .sf-actions { display: flex; gap: 6px; align-items: center; flex-shrink: 0; }

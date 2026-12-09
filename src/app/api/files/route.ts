@@ -1,0 +1,91 @@
+// Uploaded files, kept so a list is not uploaded again and again (owner, 9 Dec 2026). Shared by everyone using the
+// app; "uploaded on another computer" is told by a random id kept in each browser (no logins).
+//   GET ?page=amazon|regal       -> {ok, files:[{id, name, rows, uploadedAt, browserId, scannedAt, searched, total}]}
+//   GET ?id=...                  -> {ok, source}   (the parsed file: headers + rows)
+//   POST {action:"save", page, browserId, source} -> {ok, id, existing}
+//   POST {action:"progress", id, searched, total}  -> {ok}
+//   POST {action:"hide", id}                       -> {ok}   (leaves the list; its search results stay saved)
+import { createHash, randomUUID } from "node:crypto";
+import { neon } from "@neondatabase/serverless";
+
+export const maxDuration = 30;
+const dbUrl = () => (process.env.DATABASE_URL || "").trim();
+let ready: Promise<unknown> | null = null;
+function sql() {
+  const q = neon(dbUrl());
+  if (!ready) {
+    ready = q`create table if not exists uploaded_files (
+      id text primary key, page text not null, name text not null default '', hash text not null,
+      row_count integer not null default 0, browser_id text not null default '', uploaded_at timestamptz not null default now(),
+      scanned_at timestamptz, searched integer not null default 0, total integer not null default 0,
+      hidden boolean not null default false, source jsonb not null
+    )`.then(() => q`create index if not exists uploaded_files_page on uploaded_files (page, hidden, uploaded_at desc)`)
+      .catch((e) => { ready = null; throw e; });
+  }
+  return { q, ready };
+}
+const page = (p: unknown) => (p === "regal" ? "regal" : "amazon");
+const str = (v: unknown, max: number) => String(v ?? "").slice(0, max);
+
+type Row = { id: string; name: string; row_count: number; browser_id: string; uploaded_at: string | Date; scanned_at: string | Date | null; searched: number; total: number };
+const toFile = (r: Row) => ({ id: r.id, name: r.name, rows: r.row_count, browserId: r.browser_id, uploadedAt: new Date(r.uploaded_at).getTime(),
+  scannedAt: r.scanned_at ? new Date(r.scanned_at).getTime() : 0, searched: r.searched, total: r.total });
+
+export async function GET(req: Request) {
+  if (!dbUrl()) return Response.json({ ok: false, files: [], error: "No database" });
+  const url = new URL(req.url);
+  try {
+    const { q, ready: init } = sql();
+    await init;
+    const id = url.searchParams.get("id");
+    if (id) {
+      const rows = (await q`select source from uploaded_files where id = ${str(id, 64)}`) as Array<{ source: unknown }>;
+      return rows.length ? Response.json({ ok: true, source: rows[0].source }) : Response.json({ ok: false, error: "Not found" }, { status: 404 });
+    }
+    const rows = (await q`select id, name, row_count, browser_id, uploaded_at, scanned_at, searched, total from uploaded_files
+      where page = ${page(url.searchParams.get("page"))} and hidden = false order by greatest(uploaded_at, coalesce(scanned_at, uploaded_at)) desc limit 100`) as Row[];
+    return Response.json({ ok: true, files: rows.map(toFile) });
+  } catch (e) {
+    return Response.json({ ok: false, files: [], error: String((e as Error)?.message || e).slice(0, 300) });
+  }
+}
+
+export async function POST(req: Request) {
+  if (!dbUrl()) return Response.json({ ok: false, error: "No database" });
+  let b: Record<string, unknown>;
+  try { b = await req.json(); } catch { return Response.json({ ok: false, error: "Bad request." }, { status: 400 }); }
+  try {
+    const { q, ready: init } = sql();
+    await init;
+    if (b.action === "save") {
+      const src = b.source as { fileName?: unknown; fileKind?: unknown; headers?: unknown; rows?: unknown; eanColumnIndex?: unknown; headerRowNumber?: unknown };
+      if (!src || !Array.isArray(src.rows) || !Array.isArray(src.headers)) return Response.json({ ok: false, error: "Bad file." }, { status: 400 });
+      const rows = (src.rows as unknown[][]).slice(0, 25000).map((r) => (Array.isArray(r) ? r.slice(0, 60).map((c) => str(c, 500)) : []));
+      const source = { fileName: str(src.fileName, 200), fileKind: str(src.fileKind, 10), headers: (src.headers as unknown[]).slice(0, 60).map((h) => str(h, 200)),
+        rows, eanColumnIndex: Number(src.eanColumnIndex) || 0, headerRowNumber: src.headerRowNumber == null ? null : Number(src.headerRowNumber) };
+      const json = JSON.stringify(source);
+      const hash = createHash("sha256").update(page(b.page) + "|" + JSON.stringify([source.headers, rows])).digest("hex");
+      const found = (await q`select id from uploaded_files where page = ${page(b.page)} and hash = ${hash} limit 1`) as Array<{ id: string }>;
+      if (found.length) {
+        await q`update uploaded_files set hidden = false, name = ${source.fileName} where id = ${found[0].id}`;
+        return Response.json({ ok: true, id: found[0].id, existing: true });
+      }
+      const id = randomUUID();
+      await q`insert into uploaded_files (id, page, name, hash, row_count, browser_id, total, source)
+        values (${id}, ${page(b.page)}, ${source.fileName}, ${hash}, ${rows.length}, ${str(b.browserId, 64)}, ${rows.length}, ${json}::jsonb)`;
+      return Response.json({ ok: true, id, existing: false });
+    }
+    if (b.action === "progress") {
+      await q`update uploaded_files set scanned_at = now(), searched = ${Math.max(0, Number(b.searched) || 0)}, total = ${Math.max(0, Number(b.total) || 0)}
+        where id = ${str(b.id, 64)}`;
+      return Response.json({ ok: true });
+    }
+    if (b.action === "hide") {
+      await q`update uploaded_files set hidden = true where id = ${str(b.id, 64)}`;
+      return Response.json({ ok: true });
+    }
+    return Response.json({ ok: false, error: "Unknown action." }, { status: 400 });
+  } catch (e) {
+    return Response.json({ ok: false, error: String((e as Error)?.message || e).slice(0, 300) });
+  }
+}

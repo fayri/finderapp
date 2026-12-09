@@ -6,6 +6,8 @@ import { ArrowRight, Clock3, ShieldCheck, Sparkles } from "lucide-react";
 import { ResultsPanel } from "@/components/results-panel";
 import { ToolNavigation } from "@/components/tool-navigation";
 import { UploadPanel } from "@/components/upload-panel";
+import { SavedFiles } from "@/components/saved-files";
+import { loadFile, reportProgress, saveFile, type SavedFile } from "@/lib/saved-files";
 import { downloadCsv, downloadNotFoundCsv, downloadXlsx, normalizeEan, parseSpreadsheet } from "@/lib/spreadsheet";
 import type { LookupProgress, LookupResult, ParsedSource, ProductResult } from "@/lib/types";
 import { loadRegalSheet, resultFromSheet, sheetRowFor, type RegalSheetIndex } from "@/lib/regal-sheet";
@@ -160,6 +162,15 @@ export function EanWorkbench({ buildVersion }: { buildVersion: string }) {
   const [hasRun, setHasRun] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
   const [results, setResults] = useState<ProductResult[]>([]);
+  // Saved uploads (owner, 9 Dec 2026): kept so a list is opened again instead of uploaded again
+  const [fileId, setFileId] = useState("");
+  const [filesTick, setFilesTick] = useState(0);
+  useEffect(() => {
+    if (!fileId || !results.length) return;
+    const searched = results.filter((r) => r.status !== "pending").length;
+    const t = window.setTimeout(() => reportProgress(fileId, searched, results.length), 4000);
+    return () => window.clearTimeout(t);
+  }, [fileId, results]);
   const [progress, setProgress] = useState<LookupProgress>(emptyProgress);
   const controllerRef = useRef<AbortController | null>(null);
   const [sheet, setSheet] = useState<RegalSheetIndex>(new Map());
@@ -179,6 +190,7 @@ export function EanWorkbench({ buildVersion }: { buildVersion: string }) {
       const parsed = await parseSpreadsheet(file);
       setSource(parsed);
       setUploadedFile(file);
+      void saveFile("regal", parsed).then((id) => { setFileId(id); setFilesTick((t) => t + 1); });
     } catch (error) {
       setErrorMessage(error instanceof Error ? error.message : "This file could not be read.");
     } finally {
@@ -186,11 +198,28 @@ export function EanWorkbench({ buildVersion }: { buildVersion: string }) {
     }
   }
 
+  async function openSavedFile(f: SavedFile) {
+    setErrorMessage("");
+    setPrepNote("");
+    setResults([]);
+    setHasRun(false);
+    setProgress(emptyProgress);
+    setIsParsing(true);
+    try {
+      const parsed = await loadFile(f.id);
+      if (!parsed) { setErrorMessage("That file could not be opened."); return; }
+      setSource(parsed);
+      setUploadedFile(null);
+      setFileId(f.id);
+    } finally { setIsParsing(false); }
+  }
+
   function clearFile() {
     controllerRef.current?.abort();
     setIsRunning(false);
     setSource(null);
     setUploadedFile(null);
+    setFileId("");
     setResults([]);
     setHasRun(false);
     setErrorMessage("");
@@ -411,6 +440,7 @@ export function EanWorkbench({ buildVersion }: { buildVersion: string }) {
           </div>
         </div>
 
+        <SavedFiles page="regal" refreshKey={filesTick} activeId={fileId} onOpen={(f) => void openSavedFile(f)} disabled={isRunning || isParsing} />
         <UploadPanel
           source={source}
           isParsing={isParsing}
@@ -456,10 +486,10 @@ export function EanWorkbench({ buildVersion }: { buildVersion: string }) {
           progress={progress}
           onCancel={() => controllerRef.current?.abort()}
           onRetryErrors={retryLookupErrors}
-          onDownloadCsv={() => downloadCsv(results, uploadedFile?.name)}
+          onDownloadCsv={() => downloadCsv(results, uploadedFile?.name ?? source?.fileName)}
           onDownloadXlsx={handleDownloadXlsx}
-          onDownloadPart={(part) => downloadCsv(results, uploadedFile?.name, part)}
-          onDownloadMissing={() => downloadNotFoundCsv(results, uploadedFile?.name)}
+          onDownloadPart={(part) => downloadCsv(results, uploadedFile?.name ?? source?.fileName, part)}
+          onDownloadMissing={() => downloadNotFoundCsv(results, uploadedFile?.name ?? source?.fileName)}
         />
       </section>
 
