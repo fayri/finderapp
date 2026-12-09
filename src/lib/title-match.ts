@@ -1,3 +1,4 @@
+import { specConflicts } from "@/lib/specs";
 // Supplier title words vs an Amazon title (owner, 8 Dec 2026): every real word of the supplier's title should be in the
 // Amazon listing, and a listing that names ANOTHER variant of the same brand (Foxy "Pure Soft" for the supplier's
 // "Love the Bee", Zoflora "Country Garden" for "Lemon Zing") is a different product.
@@ -17,6 +18,7 @@ export interface TitleMatch {
   important: string[]; // the words that decide a close match for this product (see importantWords)
   missingImportant: string[];
   giftSet: boolean; // a gift set / box / hamper while the supplier's product is not
+  specs: string[]; // specs that disagree: "3-ply · yours is 2-ply", "bio · yours is non-bio" (lib/specs)
   found: string[]; // supplier words seen in the Amazon title (lower case, as in the supplier title)
   hits: string[]; // the Amazon title words they matched (for highlighting)
   missing: string[];
@@ -148,6 +150,16 @@ export function importantWords(supplierTitle: string, brand: string, amazonTitle
   return out;
 }
 
+// Ply / layers (owner, 9 Dec 2026): "2ply", "2-ply", "2 Ply", "Two Ply", "2-Layer", "Triple Layered", "3 Layers of"
+const NUM: Record<string, number> = { one: 1, single: 1, two: 2, double: 2, twin: 2, three: 3, triple: 3, four: 4, quad: 4, five: 5 };
+export function plyOf(text: string): number | null {
+  const t = (text || "").toLowerCase();
+  const m = t.match(/\b(\d)\s*-?\s*(?:ply|layers?|layered)\b/) || t.match(/\b(one|single|two|double|three|triple|four|quad|five)\s*-?\s*(?:ply|layers?|layered)\b/)
+    || t.match(/\b(\d)\s+layers?\s+of\b/);
+  if (!m) return null;
+  return /\d/.test(m[1]) ? +m[1] : NUM[m[1]] ?? null;
+}
+
 const GIFT = /\bgift\s*(?:set|box|pack|hamper)s?\b|\bhampers?\b/i;
 
 export function matchTitle(supplierTitle: string, brand: string, amazonTitle: string, variants?: VariantIndex, important: string[] = []): TitleMatch {
@@ -180,7 +192,10 @@ export function matchTitle(supplierTitle: string, brand: string, amazonTitle: st
   if (important.length && missingImportant.length === important.length) label = "variant";
   // A gift set counts only when it has every word of the supplier's title (owner, 9 Dec 2026).
   if (giftSet && missing.length) label = "variant";
-  return { label, found, hits, missing, otherVariant, important, missingImportant, giftSet };
+  // Another spec (ply, 2in1, SPF, size, bio / non-bio, soft / medium ...) is another product.
+  const specs = specConflicts(supplierTitle, amazonTitle);
+  if (specs.length) label = "variant";
+  return { label, found, hits, missing, otherVariant, important, missingImportant, giftSet, specs };
 }
 
 /** Split an Amazon title into parts, marking the words that matched the supplier's title (for bold highlighting). */

@@ -21,7 +21,13 @@ export function measures(text: string): Measure[] {
   return out;
 }
 
-const countOf = (size: string) => { const m = (size || "").match(/^\s*(\d+)\s*(?:'?s|pk|pack|pcs?|x)?\s*$/i); return m ? +m[1] : 0; };
+// Count sizes: "3pk", "6", and words the supplier uses for rolls ("TWIN" = 2, owner, 9 Dec 2026)
+const WORD_COUNT: Record<string, number> = { single: 1, twin: 2, double: 2, duo: 2, triple: 3, trio: 3, quad: 4 };
+const countOf = (size: string) => {
+  const w = WORD_COUNT[(size || "").trim().toLowerCase().replace(/\s*pack$/, "")];
+  if (w) return w;
+  const m = (size || "").match(/^\s*(\d+)\s*(?:'?s|pk|pack|pcs?|x)?\s*$/i); return m ? +m[1] : 0;
+};
 
 /** The supplier's unit measure, only when the size is a count ("3pk") and the title names a weight/volume/sheets. */
 export function supplierUnit(title: string, size: string): Measure | null {
