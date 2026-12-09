@@ -215,9 +215,15 @@ function finderRun(PRODUCTS, BRANDS, OPTS) {
   }
   // The brand must be among the first 5 words of the Amazon title (where Amazon puts it), written as one word or
   // several ("Superbright" = "Super Bright"). A brand word late in the title ("... Super Bright LED") does not count.
+  // On whole words (owner, 9 Dec 2026: "Luxury Italian ... Soap" is not LUX); words written together still count.
   function brandMatches(brand, title) {
-    const head = compact((title || "").split(/\s+/).slice(0, 5).join(" "));
-    return head.includes(compact(brand));
+    const want = compact(brand);
+    const ws = (title || "").replace(/['’]s\b/gi, "").split(/\s+/).slice(0, 6).map(compact).filter(Boolean);
+    for (let i = 0; i < ws.length; i++) {
+      let acc = "";
+      for (let j = i; j < Math.min(ws.length, i + 4); j++) { acc += ws[j]; if (acc === want) return true; if (acc.length >= want.length) break; }
+    }
+    return false;
   }
   function packCount(title) {
     const t = (title || "").toLowerCase();

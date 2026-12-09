@@ -43,14 +43,33 @@ function knownBrand(pageBrand: string): boolean {
   return parts.some((w) => knownBrands.has(w) || MAKERS.includes(w)) || leading(pageBrand).some((x) => MAKERS.includes(x));
 }
 
+// The owner's decisions on page brands (Brand check panel): "allow" = same company, "block" = private label.
+let verdicts = new Map<string, "allow" | "block">();
+export function setBrandVerdicts(list: Array<{ pageBrand: string; supplierBrand: string; verdict: string }>) {
+  const m = new Map<string, "allow" | "block">();
+  for (const r of list) if (r.verdict === "allow" || r.verdict === "block") m.set(`${compact(r.supplierBrand)}|${compact(r.pageBrand)}`, r.verdict);
+  verdicts = m;
+}
+export function brandVerdict(pageBrand: string | undefined, supplierBrand: string): "allow" | "block" | "" {
+  return verdicts.get(`${compact(supplierBrand)}|${compact(pageBrand)}`) ?? "";
+}
+/** Page brand that is not the supplier's brand: shown in the Brand check panel for the owner to decide. */
+export function otherPageBrand(c: AmazonSearchCandidate, supplierBrand: string): string {
+  if (!c.sellerChecked || !c.brandOnPage || NO_BRAND.test(compact(c.brandOnPage))) return "";
+  return sameBrand(c.brandOnPage, supplierBrand) ? "" : c.brandOnPage;
+}
+export const defaultlyKept = (pageBrand: string) => knownBrand(pageBrand);
+
 export function privateLabelReason(c: AmazonSearchCandidate, supplierBrand: string): string {
   const title = c.amazonTitle || c.title || "";
   if (AMAZON_BRAND.test(title) || AMAZON_BRAND.test(c.brandOnPage || "")) return "Amazon's own brand";
   if (!c.sellerChecked) return "";
   const b = compact(supplierBrand), pb = compact(c.brandOnPage), sb = compact(c.soldBy);
   if (pb && NO_BRAND.test(pb)) return `Listed as "${c.brandOnPage}" (a seller's own listing)`;
+  const v = pb && b && !sameBrand(c.brandOnPage, supplierBrand) ? brandVerdict(c.brandOnPage, supplierBrand) : "";
+  if (v === "block") return `You marked "${c.brandOnPage}" as private label`;
   // Another brand on the page that is not one of the supplier list's brands or a big maker: the seller's own listing.
-  if (pb && b && !sameBrand(c.brandOnPage, supplierBrand) && !knownBrand(c.brandOnPage || "")) return `Seller's own brand on Amazon ("${c.brandOnPage}")`;
+  if (pb && b && v !== "allow" && !sameBrand(c.brandOnPage, supplierBrand) && !knownBrand(c.brandOnPage || "")) return `Seller's own brand on Amazon ("${c.brandOnPage}")`;
   if (c.offers === 1 && sb && !sb.includes("amazon") && b && (sameBrand(c.soldBy, supplierBrand) || sameBrand(supplierBrand, c.soldBy) || sb.startsWith(b))) return `Only the brand owner sells it (${c.soldBy})`;
   return "";
 }

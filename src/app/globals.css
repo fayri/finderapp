@@ -2672,3 +2672,8 @@ a.row-note { display: inline-flex; align-items: center; gap: 2px; font-size: 11p
 .saved-files .sf-meta { color: #64748b; font-size: 12px; }
 .saved-files .sf-other { color: #b45309; font-style: normal; }
 .saved-files .sf-actions { display: flex; gap: 6px; align-items: center; flex-shrink: 0; }
+/* Brand check panel (owner, 9 Dec 2026) */
+.side-brands { margin-top: 10px; font-size: 13px; }
+.side-brands summary { cursor: pointer; font-weight: 700; }
+.side-brand-row { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px; padding: 6px 0; border-top: 1px solid #e2e8f0; }
+.side-brand-row .pc-small-btn { margin-left: 4px; }
