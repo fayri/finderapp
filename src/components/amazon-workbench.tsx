@@ -41,8 +41,9 @@ import { getApiErrorMessage } from "@/lib/amazon-api-errors";
 import { verifyAmazonCandidates, updateAmazonTitleMatch } from "@/lib/amazon-visual-matching";
 import { normalizeEan, parseSpreadsheet } from "@/lib/spreadsheet";
 import { checkedKey, lookupChecked, markChecked } from "@/lib/checked";
-import { buildVariantIndex, dictionaryReady, highlightParts, loadDictionary, matchTitle, type TitleMatch, type VariantIndex } from "@/lib/title-match";
-import { AMAZON_BRAND, privateLabelReason, setKnownBrands } from "@/lib/private-label";
+import { brandInTitle, buildVariantIndex, dictionaryReady, highlightParts, importantWords, loadDictionary, matchTitle, type TitleMatch, type VariantIndex } from "@/lib/title-match";
+import { supplierUnit, unitCheck } from "@/lib/unit-size";
+import { AMAZON_BRAND, brandVerdict, defaultlyKept, otherPageBrand, privateLabelReason, setBrandVerdicts, setKnownBrands } from "@/lib/private-label";
 import { buildAmazonProductSearchQuery, buildAmazonSearchUrl } from "@/lib/amazon-search-url";
 import Image from "next/image";
 import { CircleHelp, ImageOff, LoaderCircle, RotateCw, ChevronDown, ChevronUp, BadgeCheck, ShieldAlert, SearchX } from "lucide-react";
@@ -392,18 +393,42 @@ const candidateKeyOf = (candidate: AmazonSearchCandidate) => candidate.asin || c
 let variantIndex: VariantIndex | undefined;
 const titleCache = new Map<string, TitleMatch>();
 function setVariantIndex(v: VariantIndex) { variantIndex = v; titleCache.clear(); }
+const importantCache = new Map<string, string[]>();
+function importantOf(result: AmazonMatchRow): string[] {
+  const titles = [...result.candidates.map((c) => c.amazonTitle || c.title), ...(result.otherSizes ?? []).map((o) => o.title)];
+  const key = `${result.title}|${result.brand}|${titles.length}|${titles[0] ?? ""}`;
+  let w = importantCache.get(key);
+  if (!w) { w = dictionaryReady() ? importantWords(result.title, result.brand || "", titles) : []; importantCache.set(key, w); }
+  return w;
+}
 function titleMatchOf(result: AmazonMatchRow, c: AmazonSearchCandidate): TitleMatch {
-  const key = `${result.title}|${result.brand}|${c.asin}|${c.amazonTitle || c.title}`;
+  const important = importantOf(result);
+  const key = `${result.title}|${result.brand}|${c.asin}|${c.amazonTitle || c.title}|${important.join(",")}`;
   let m = titleCache.get(key);
-  if (!m) { m = matchTitle(result.title, result.brand || "", c.amazonTitle || c.title, variantIndex); titleCache.set(key, m); }
+  if (!m) { m = matchTitle(result.title, result.brand || "", c.amazonTitle || c.title, variantIndex, important); titleCache.set(key, m); }
   return m;
 }
+const brandOf = (result: AmazonMatchRow) => result.brand || brandFromTitle(result.title);
+// Unit size in the supplier title ("(80g)" with size 3pk): listings showing another weight are other sizes.
+const unitOf = (result: AmazonMatchRow) => supplierUnit(result.title, result.size || "");
+const unitStatus = (result: AmazonMatchRow, c: AmazonSearchCandidate) => unitCheck(unitOf(result), result.size || "", c.amazonTitle || c.title);
+// Brand on page read and not private label, or the listing added / confirmed by the owner (owner, 9 Dec 2026: a
+// listing is not counted as profitable, nor ticked for the sheet, until its brand is confirmed).
+const brandConfirmed = (c: AmazonSearchCandidate) => !!(c.sellerChecked || c.addedByYou);
 const LABEL_ORDER: Record<string, number> = { all: 0, mixed: 1, missing: 2, variant: 3 };
 
 function allBrandAndSize(result: AmazonMatchRow): AmazonSearchCandidate[] {
   const options = result.candidates.length ? result.candidates : result.bestCandidate ? [result.bestCandidate] : [];
   // Private-label listings are removed completely (owner, 8 Dec 2026).
-  return options.filter((option) => option.brandMatch === true && option.sizeMatch === true && !privateLabelReason(option, result.brand || brandFromTitle(result.title)));
+  return options.filter((option) => option.brandMatch === true && option.sizeMatch === true && brandInTitle(brandOf(result), option.amazonTitle || option.title)
+    && (option.addedByYou || unitStatus(result, option) !== "other") && !privateLabelReason(option, brandOf(result)));
+}
+// Listings with the right brand but another unit size ("3 x 200g" for 80g soap): shown under Other sizes.
+function unitSizeOthers(result: AmazonMatchRow): OtherSizeListing[] {
+  if (!unitOf(result)) return [];
+  return result.candidates.filter((c) => !c.addedByYou && c.brandMatch && brandInTitle(brandOf(result), c.amazonTitle || c.title)
+    && unitStatus(result, c) === "other" && !privateLabelReason(c, brandOf(result)))
+    .map((c) => ({ asin: c.asin, title: c.amazonTitle || c.title, url: c.productUrl, image: c.imageUrl, price: c.price, titleHit: c.titleHit ?? 0, bought: c.bought }));
 }
 // Matches: right brand and size, not another variant of the brand (those are under "Other variants"), best words first.
 function brandAndSizeMatches(result: AmazonMatchRow): AmazonSearchCandidate[] {
@@ -419,12 +444,12 @@ function otherVariants(result: AmazonMatchRow): AmazonSearchCandidate[] {
 }
 function privateCount(result: AmazonMatchRow): number {
   const options = result.candidates.length ? result.candidates : [];
-  return options.filter((o) => o.brandMatch && o.sizeMatch && privateLabelReason(o, result.brand || brandFromTitle(result.title))).length;
+  return options.filter((o) => o.brandMatch && o.sizeMatch && privateLabelReason(o, brandOf(result))).length;
 }
 
 function selectedListings(result: AmazonMatchRow): AmazonSearchCandidate[] {
   const keys = new Set(result.selectedCandidateKeys ?? []);
-  return brandAndSizeMatches(result).filter((candidate) => keys.has(candidateKeyOf(candidate)));
+  return brandAndSizeMatches(result).filter((candidate) => keys.has(candidateKeyOf(candidate)) && brandConfirmed(candidate));
 }
 
 const optionLabels: Record<string, string> = {
@@ -862,6 +887,11 @@ function AsinChip({ asin, url }: { asin: string; url: string }) {
 type ListingDetails = { priceFrom?: string; price?: string; category?: string; image?: string; error?: string;
   brand?: string; soldBy?: string; offers?: number; sellerChecked?: boolean };
 type SellerInfo = { brand: string; soldBy: string; offers: number };
+const versionAtLeast = (v: string, min: string) => {
+  const a = v.split(".").map((x) => parseInt(x, 10) || 0), b = min.split(".").map((x) => parseInt(x, 10) || 0);
+  for (let i = 0; i < 3; i++) { if ((a[i] ?? 0) !== (b[i] ?? 0)) return (a[i] ?? 0) > (b[i] ?? 0); }
+  return true;
+};
 
 // ---------- Product card (owner, 3 Dec 2026 12:20): supplier fixed on the left, Amazon listings scroll on the right ----------
 // Every listing row is a side-by-side comparison at a glance (photo, title, size, pack, price, profit); a click opens the
@@ -887,6 +917,8 @@ function TitleChips({ m }: { m: TitleMatch }) {
     <>
       <span className={`pc-chip ${cls}`} title={tip}>{text}</span>
       {m.missing.length ? <span className="pc-chip bad" title="Words of your title not in this listing"><b>Missing</b> {m.missing.join(", ")}</span> : null}
+      {m.important.length && !m.missingImportant.length ? <span className="pc-chip ok" title={`Has the words that only some results have: ${m.important.join(", ")}`}>Close match</span> : null}
+      {m.giftSet ? <span className="pc-chip warn" title="Gift set / box / hamper while your product is not">Gift set</span> : null}
       {m.otherVariant.length ? <span className="pc-chip bad" title="Words of another product of this brand in your supplier list"><b>Other variant</b> {m.otherVariant.join(", ")}</span> : null}
     </>
   );
@@ -978,7 +1010,7 @@ const showUnder = (f: ListingFilter, k: ListingProfit, min: number) =>
   f === "all" ? true : f === "other" || f === "variant" ? false : f === "profitable" ? isProfitable(k, min) : f === "low" ? isLowProfit(k, min) : isLoss(k);
 
 export function productHasProfit(result: AmazonMatchRow, sup: SupplierCost, s: ProfitSettings): boolean {
-  return brandAndSizeMatches(result).some((c) => isProfitable(listingProfit(result, c, sup, s), minProfitOf(s)));
+  return brandAndSizeMatches(result).some((c) => brandConfirmed(c) && isProfitable(listingProfit(result, c, sup, s), minProfitOf(s)));
 }
 
 // Size as written in the Amazon title ("4 x 120ml", "500ml", "Pack of 6"), for the side-by-side chips.
@@ -1147,7 +1179,7 @@ function Countdown({ until }: { until: number }) {
 
 function ProductCard({
   result, profit, sup, onToggle, onToggleAll, onOverride, onFetchDetails, extensionReady, savedKeys, defaultFilter, onSetImage, onSearchAgain, busy,
-  position, total, activity, queueAhead, onAddOther, onRemoveAdded, listingSort = "profit", onListingSort,
+  position, total, activity, queueAhead, onAddOther, onRemoveAdded, listingSort = "profit", onListingSort, onConfirmBrand,
 }: {
   result: AmazonMatchRow; profit: ProfitSettings; sup: SupplierCost; savedKeys?: Set<string>; defaultFilter: ListingFilter;
   onToggle: (key: string) => void; onToggleAll: (keys: string[], select: boolean) => void;
@@ -1155,7 +1187,7 @@ function ProductCard({
   onFetchDetails: (asins: string[]) => Promise<void>; extensionReady: boolean; onSetImage?: (url: string) => void;
   onSearchAgain?: () => void; busy?: boolean;
   onAddOther?: (o: OtherSizeListing, units: number, price: number) => void; onRemoveAdded?: (asin: string) => void;
-  listingSort?: ListingSort; onListingSort?: (v: ListingSort) => void;
+  listingSort?: ListingSort; onListingSort?: (v: ListingSort) => void; onConfirmBrand?: (asin: string) => void;
   position?: number; total?: number; // "57 of 848" on every product (owner, 7 Dec 2026)
   activity?: { text: string; waitUntil: number }; // this product is being searched: what is happening now
   queueAhead?: number; // still waiting: products to be searched before this one
@@ -1164,12 +1196,14 @@ function ProductCard({
   const [filter, setFilter] = useState<ListingFilter>(defaultFilter);
   const [fetching, setFetching] = useState<Set<string>>(new Set());
   const matches = brandAndSizeMatches(result);
-  const others: OtherSizeListing[] = (result.otherSizes ?? []).filter((o) => !AMAZON_BRAND.test(o.title));
+  const others: OtherSizeListing[] = [...unitSizeOthers(result), ...(result.otherSizes ?? [])]
+    .filter((o, i, all) => !AMAZON_BRAND.test(o.title) && brandInTitle(brandOf(result), o.title) && all.findIndex((x) => x.asin === o.asin) === i);
   const variants = otherVariants(result);
   const removedPrivate = privateCount(result);
   const profits = matches.map((c) => listingProfit(result, c, sup, profit));
   const minProfit = minProfitOf(profit);
-  const profitableCount = profits.filter((k) => isProfitable(k, minProfit)).length;
+  const profitableCount = profits.filter((k, i) => isProfitable(k, minProfit) && brandConfirmed(matches[i])).length;
+  const waitingBrand = profits.filter((k, i) => k.calc && k.calc.net > 0 && !brandConfirmed(matches[i])).length;
   const lowCount = profits.filter((k) => isLowProfit(k, minProfit)).length;
   const priceless = profits.filter(needsPrice).length;
   const lossCount = profits.filter(isLoss).length;
@@ -1203,6 +1237,7 @@ function ProductCard({
               </span>
             ) : null}
             {!pending && matches.length ? <span className={profitableCount ? "pc-good" : "pc-bad"}>{profitableCount} profitable</span> : null}
+            {!pending && waitingBrand ? <span className="pc-saved-at" title="Not counted until the brand on its Amazon page is checked">{waitingBrand} waiting for brand check</span> : null}
             {result.savedAt ? <span className="pc-saved-at" title="Shown from an earlier search; Amazon was not searched again">Searched {new Date(result.savedAt).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}</span> : null}
             {!pending && onSearchAgain && extensionReady ? (
               <button type="button" className="pc-small-btn" onClick={onSearchAgain} disabled={busy} title="Search Amazon again for this product (fresh prices)">Search again</button>
@@ -1284,7 +1319,8 @@ function ProductCard({
                 <div className="pc-row" onClick={() => setOpen(isOpen ? null : key)} role="button" tabIndex={0} aria-expanded={isOpen}
                   onKeyDown={(e) => { if (e.key === "Enter") setOpen(isOpen ? null : key); }}>
                   <div className="pc-check" onClick={(e) => e.stopPropagation()}>
-                    <input type="checkbox" aria-label={`Select ${title}`} checked={isSel} onChange={() => onToggle(key)} />
+                    <input type="checkbox" aria-label={`Select ${title}`} checked={isSel && brandConfirmed(candidate)} disabled={!brandConfirmed(candidate)}
+                      title={brandConfirmed(candidate) ? "" : "Brand not checked yet: can't be sent to the sheet"} onChange={() => onToggle(key)} />
                     {saved ? <span className="pc-saved" title="Already added to the Google Sheet from this browser">Saved</span> : null}
                   </div>
                   <div onClick={(e) => { e.stopPropagation(); setZoom(candidate); }} title="Compare the photos large" className="pc-zoomable">
@@ -1304,6 +1340,11 @@ function ProductCard({
                     </div>
                     <div className="pc-asin-line" onClick={(e) => e.stopPropagation()}>
                       <AsinChip asin={candidate.asin} url={url} />
+                      {candidate.sellerChecked ? <span className="pc-chip ok" title={`Brand on the Amazon page${candidate.soldBy ? ` · sold by ${candidate.soldBy}` : ""}`}><b>Brand</b> {candidate.brandOnPage || "—"}</span>
+                        : candidate.addedByYou ? null
+                        : <span className="pc-chip warn" title="The brand under the title on the Amazon page is read after the search (extension 1.6.8+). Until then this listing is not counted or sent to the sheet.">Brand not checked
+                          {onConfirmBrand ? <> · <button type="button" className="pc-linkbtn" onClick={(e) => { e.stopPropagation(); onConfirmBrand(candidate.asin); }} title={`I checked the Amazon page: the brand is ${brandOf(result)}`}>it is {brandOf(result)}</button></> : null}</span>}
+                      {unitStatus(result, candidate) === "unknown" ? <span className="pc-chip warn" title={`Your unit is ${unitOf(result)?.value}${unitOf(result)?.kind === "wt" ? "g" : unitOf(result)?.kind === "vol" ? "ml" : " sheets"}; this title shows none: check by eye`}>Unit size not in title</span> : null}
                       {dictionaryReady() && !candidate.addedByYou ? <TitleChips m={titleMatchOf(result, candidate)} /> : null}
                     </div>
                   </div>
@@ -1910,6 +1951,18 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
   // Private label: who sells the profitable listings (product page, saved in Neon for 30 days)
   const [sellerNote, setSellerNote] = useState("");
   const sellerTried = useRef<Set<string>>(new Set());
+  const sellerAttempts = useRef<Map<string, number>>(new Map());
+  // Brand check panel: page brands that are not the supplier's brand, for the owner to decide (saved in Neon, shared)
+  const [brandReviews, setBrandReviews] = useState<Array<{ pageBrand: string; supplierBrand: string; verdict: string; decidedAt?: number }>>([]);
+  useEffect(() => {
+    fetch("/api/brand-reviews").then((r) => r.json()).then((j) => { if (j && Array.isArray(j.reviews)) setBrandReviews(j.reviews); }).catch(() => {});
+  }, []);
+  setBrandVerdicts(brandReviews);
+  function reviewBrand(pageBrand: string, supplierBrand: string, verdict: "allow" | "block" | "clear") {
+    setBrandReviews((cur) => [...cur.filter((r) => !(r.pageBrand.toLowerCase() === pageBrand.toLowerCase() && r.supplierBrand.toLowerCase() === supplierBrand.toLowerCase())),
+      ...(verdict === "clear" ? [] : [{ pageBrand, supplierBrand, verdict, decidedAt: Date.now() }])]);
+    fetch("/api/brand-reviews", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ pageBrand, supplierBrand, verdict }) }).catch(() => {});
+  }
   const sellerBusy = useRef(false);
   const runningRef = useRef(false);
 
@@ -2159,7 +2212,7 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
           extAnswered.current = true;
           segRun.current = null;
           setIsRunning(false);
-          setErrorMessage("The Chrome extension did not answer. Reload this page (Ctrl+F5) and press Start search again. If it still does not answer: in chrome://extensions check that Product Finder (1.6.8) is switched on, press its Reload button, then reload this page.");
+          setErrorMessage("The Chrome extension did not answer. Reload this page (Ctrl+F5) and press Start search again. If it still does not answer: in chrome://extensions check that Product Finder (1.6.9) is switched on, press its Reload button, then reload this page.");
           setResults((cur) => cur.map((row) => (row.status === "pending" ? { ...row, status: "error", message: "Not searched: the Chrome extension did not answer." } : row)));
           resolve("error");
         }, 60000); // the extension answers once its Amazon tab has loaded (it gives up itself after 45 s)
@@ -2479,6 +2532,8 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
   runningRef.current = isRunning;
   useEffect(() => {
     if (isRunning || !extVersion || sellerBusy.current || !dictionaryReady()) return;
+    // Brand / seller reading needs extension 1.6.8 or newer (owner, 9 Dec 2026)
+    if (!versionAtLeast(extVersion, "1.6.8")) return; // too old to read brands: see oldExtension below
     const todo: string[] = [];
     for (const r of results) {
       if (r.status === "pending") continue;
@@ -2506,8 +2561,19 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
         for (let i = 0; i < rest.length; i += 5) {
           if (runningRef.current) { stopped = "Seller check paused while searching; it continues afterwards."; rest.slice(i).forEach((a) => sellerTried.current.delete(a)); break; }
           setSellerNote(`Checking who sells the listings that make money (private label): ${Math.min(i + 5, rest.length)} of ${rest.length}`);
-          const details = await requestDetails(rest.slice(i, i + 5));
+          const chunk = rest.slice(i, i + 5);
+          const details = await requestDetails(chunk);
           saveSellerInfo(details);
+          // Not read (page failed, time-out): try again later instead of leaving the listing unchecked for good.
+          for (const a of chunk) {
+            const n = (sellerAttempts.current.get(a) ?? 0) + 1;
+            sellerAttempts.current.set(a, n);
+            if (n < 3 && (!details[a] || (!details[a].sellerChecked && !/check page/i.test(details[a].error || "")))) sellerTried.current.delete(a);
+          }
+          if (chunk.every((a) => details[a] && !details[a].sellerChecked && !details[a].error)) {
+            stopped = "The Chrome extension did not return the brand: install the latest extension (1.6.9), reload it, then reload this page.";
+            break;
+          }
           if (Object.values(details).some((d) => d && d.error && /check page/i.test(d.error))) {
             stopped = "Amazon showed a check page, so the seller check stopped. Open amazon.co.uk in Chrome, then reload this page to continue.";
             rest.slice(i).forEach((a) => sellerTried.current.delete(a));
@@ -2790,6 +2856,50 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
             {!serverSearch && skippedBefore ? <p className="side-muted">{skippedBefore} product(s) searched before with the same EAN, title, size, pack and brand: saved results shown, not searched again. Use Search again on a product for fresh prices.</p> : null}
             {checkedNote ? <p className="side-muted warn-text">{checkedNote}</p> : null}
             {sellerNote ? <p className="side-muted" role="status">{sellerNote}</p> : null}
+            {extVersion && !versionAtLeast(extVersion, "1.6.8") ? <p className="side-muted warn-text" role="alert">Brands can&apos;t be checked: the Chrome extension is v{extVersion}. Install the latest Product Finder extension (1.6.9), reload it in chrome://extensions, then reload this page. Until then no listing is counted as profitable.</p> : null}
+            {(() => {
+              const seen = new Map<string, { page: string; supplier: string; n: number }>();
+              for (const r of results) {
+                const sb = brandOf(r);
+                for (const c of r.candidates) {
+                  const pb = otherPageBrand(c, sb);
+                  if (!pb) continue;
+                  const k = `${sb.toLowerCase()}|${pb.toLowerCase()}`;
+                  const e = seen.get(k) ?? { page: pb, supplier: sb, n: 0 };
+                  e.n++; seen.set(k, e);
+                }
+              }
+              const all = [...seen.values()];
+              const open = all.filter((e) => !brandVerdict(e.page, e.supplier)).sort((a, b) => b.n - a.n);
+              const decided = all.filter((e) => brandVerdict(e.page, e.supplier));
+              if (!all.length) return null;
+              return (
+                <details className="side-brands" open={open.length > 0}>
+                  <summary>Brand check{open.length ? ` · ${open.length} to review` : ""}</summary>
+                  <p className="side-muted">Brands read under the title on Amazon pages that are not your brand. Private label is left out; a maker&apos;s store (PZ Cussons on Carex) can be kept. Saved for everyone.</p>
+                  {open.map((e) => (
+                    <div key={`${e.supplier}|${e.page}`} className="side-brand-row">
+                      <span><b>{e.page}</b> on {e.n} {e.supplier} listing{e.n === 1 ? "" : "s"} · now {defaultlyKept(e.page) ? "kept" : "left out"}</span>
+                      <span>
+                        <button type="button" className="pc-small-btn" onClick={() => reviewBrand(e.page, e.supplier, "allow")} title={`${e.page} makes ${e.supplier}: keep these listings`}>Same company</button>
+                        <button type="button" className="pc-small-btn" onClick={() => reviewBrand(e.page, e.supplier, "block")} title="A seller's own brand: leave these listings out">Private label</button>
+                      </span>
+                    </div>
+                  ))}
+                  {decided.length ? (
+                    <details>
+                      <summary>Decided ({decided.length})</summary>
+                      {decided.map((e) => (
+                        <div key={`${e.supplier}|${e.page}`} className="side-brand-row">
+                          <span><b>{e.page}</b> for {e.supplier}: {brandVerdict(e.page, e.supplier) === "allow" ? "same company" : "private label"}</span>
+                          <button type="button" className="pc-linkbtn" onClick={() => reviewBrand(e.page, e.supplier, "clear")}>undo</button>
+                        </div>
+                      ))}
+                    </details>
+                  ) : null}
+                </details>
+              );
+            })()}
           </section>
 
           {hasRun ? (
@@ -2865,6 +2975,7 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
                   onOverride={(key, patch) => setListingOverride(result.rowNumber, key, patch)}
                   onAddOther={(o, units, price) => addOtherAsMatch(result.rowNumber, o, units, price)}
                   listingSort={sortBy} onListingSort={changeSort}
+                  onConfirmBrand={(asin) => saveSellerInfo({ [asin]: { sellerChecked: true, brand: brandOf(result), soldBy: "", offers: 0 } })}
                   onRemoveAdded={(asin) => removeAddedMatch(result.rowNumber, asin)}
                   savedKeys={savedKeys}
                   onSearchAgain={() => searchAgain(result.rowNumber)}
