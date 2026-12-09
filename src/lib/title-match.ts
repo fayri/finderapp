@@ -17,6 +17,7 @@ export interface TitleMatch {
   important: string[]; // the words that decide a close match for this product (see importantWords)
   missingImportant: string[];
   giftSet: boolean; // a gift set / box / hamper while the supplier's product is not
+  ply: string; // "3-ply · yours is 2-ply" when the listing names another ply / layer count
   found: string[]; // supplier words seen in the Amazon title (lower case, as in the supplier title)
   hits: string[]; // the Amazon title words they matched (for highlighting)
   missing: string[];
@@ -148,6 +149,16 @@ export function importantWords(supplierTitle: string, brand: string, amazonTitle
   return out;
 }
 
+// Ply / layers (owner, 9 Dec 2026): "2ply", "2-ply", "2 Ply", "Two Ply", "2-Layer", "Triple Layered", "3 Layers of"
+const NUM: Record<string, number> = { one: 1, single: 1, two: 2, double: 2, twin: 2, three: 3, triple: 3, four: 4, quad: 4, five: 5 };
+export function plyOf(text: string): number | null {
+  const t = (text || "").toLowerCase();
+  const m = t.match(/\b(\d)\s*-?\s*(?:ply|layers?|layered)\b/) || t.match(/\b(one|single|two|double|three|triple|four|quad|five)\s*-?\s*(?:ply|layers?|layered)\b/)
+    || t.match(/\b(\d)\s+layers?\s+of\b/);
+  if (!m) return null;
+  return /\d/.test(m[1]) ? +m[1] : NUM[m[1]] ?? null;
+}
+
 const GIFT = /\bgift\s*(?:set|box|pack|hamper)s?\b|\bhampers?\b/i;
 
 export function matchTitle(supplierTitle: string, brand: string, amazonTitle: string, variants?: VariantIndex, important: string[] = []): TitleMatch {
@@ -180,7 +191,11 @@ export function matchTitle(supplierTitle: string, brand: string, amazonTitle: st
   if (important.length && missingImportant.length === important.length) label = "variant";
   // A gift set counts only when it has every word of the supplier's title (owner, 9 Dec 2026).
   if (giftSet && missing.length) label = "variant";
-  return { label, found, hits, missing, otherVariant, important, missingImportant, giftSet };
+  // Another ply / layer count is another product (3-ply Thirst Pockets Mini for 2ply Thirst Pockets).
+  const sp = plyOf(supplierTitle), ap = plyOf(amazonTitle);
+  const ply = sp && ap && sp !== ap ? `${ap}-ply · yours is ${sp}-ply` : "";
+  if (ply) label = "variant";
+  return { label, found, hits, missing, otherVariant, important, missingImportant, giftSet, ply };
 }
 
 /** Split an Amazon title into parts, marking the words that matched the supplier's title (for bold highlighting). */

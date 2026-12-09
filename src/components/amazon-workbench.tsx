@@ -922,6 +922,7 @@ function TitleChips({ m }: { m: TitleMatch }) {
       {m.missing.length ? <span className="pc-chip bad" title="Words of your title not in this listing"><b>Missing</b> {m.missing.join(", ")}</span> : null}
       {m.important.length && !m.missingImportant.length ? <span className="pc-chip ok" title={`Has the words that only some results have: ${m.important.join(", ")}`}>Close match</span> : null}
       {m.giftSet ? <span className="pc-chip warn" title="Gift set / box / hamper while your product is not">Gift set</span> : null}
+      {m.ply ? <span className="pc-chip bad" title="Another ply / layer count is another product">{m.ply}</span> : null}
       {m.otherVariant.length ? <span className="pc-chip bad" title="Words of another product of this brand in your supplier list"><b>Other variant</b> {m.otherVariant.join(", ")}</span> : null}
     </>
   );
@@ -1378,7 +1379,7 @@ function ProductCard({
                         : <span className="pc-chip warn" title="The brand under the title on the Amazon page is read automatically after the search. Until then this listing is not counted or sent to the sheet.">
                           {fetching.has(candidate.asin) ? "Reading brand from the Amazon page…" : candidate.sellerError ? `Brand not read: ${candidate.sellerError}` : "Brand not checked yet"}
                           {extensionReady && !fetching.has(candidate.asin) ? <> · <button type="button" className="pc-linkbtn" onClick={(e) => { e.stopPropagation(); void fetchDetails([candidate.asin]); }} title="Read the brand from this listing's Amazon page now">check now</button></> : null}</span>}
-                      {unitStatus(result, candidate) === "unknown" ? <span className="pc-chip warn" title={`Your unit is ${unitOf(result)?.value}${unitOf(result)?.kind === "wt" ? "g" : unitOf(result)?.kind === "vol" ? "ml" : " sheets"}; this title shows none: check by eye`}>Unit size not in title</span> : null}
+                      {unitStatus(result, candidate) === "unknown" && unitOf(result)?.kind !== "sht" ? <span className="pc-chip warn" title={`Your unit is ${unitOf(result)?.value}${unitOf(result)?.kind === "wt" ? "g" : unitOf(result)?.kind === "vol" ? "ml" : " sheets"}; this title shows none: check by eye`}>Unit size not in title</span> : null}
                       {dictionaryReady() && !candidate.addedByYou ? <TitleChips m={titleMatchOf(result, candidate)} /> : null}
                     </div>
                   </div>
