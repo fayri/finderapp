@@ -59,8 +59,11 @@ export function otherPageBrand(c: AmazonSearchCandidate, supplierBrand: string):
   return sameBrand(c.brandOnPage, supplierBrand) ? "" : c.brandOnPage;
 }
 export const defaultlyKept = (pageBrand: string) => knownBrand(pageBrand);
+/** True when the reason is another brand on the page (kept per brand); otherwise kept per listing. */
+export const brandReason = (reason: string) => reason.startsWith("Brand on Amazon:");
 
 export function privateLabelReason(c: AmazonSearchCandidate, supplierBrand: string): string {
+  if (c.asin && brandVerdict(`asin ${c.asin}`, supplierBrand) === "allow") return ""; // kept by the owner
   const title = c.amazonTitle || c.title || "";
   if (AMAZON_BRAND.test(title) || AMAZON_BRAND.test(c.brandOnPage || "")) return "Amazon's own brand";
   if (!c.sellerChecked) return "";
@@ -68,8 +71,9 @@ export function privateLabelReason(c: AmazonSearchCandidate, supplierBrand: stri
   if (pb && NO_BRAND.test(pb)) return `Listed as "${c.brandOnPage}" (a seller's own listing)`;
   const v = pb && b && !sameBrand(c.brandOnPage, supplierBrand) ? brandVerdict(c.brandOnPage, supplierBrand) : "";
   if (v === "block") return `You marked "${c.brandOnPage}" as private label`;
-  // Another brand on the page that is not one of the supplier list's brands or a big maker: the seller's own listing.
-  if (pb && b && v !== "allow" && !sameBrand(c.brandOnPage, supplierBrand) && !knownBrand(c.brandOnPage || "")) return `Seller's own brand on Amazon ("${c.brandOnPage}")`;
+  // Any other brand on the Amazon page (owner, 9 Dec 2026: no guessing who is a maker) goes to the product's Private
+  // label tab until the owner presses "Keep: same company" for that brand.
+  if (pb && b && v !== "allow" && !sameBrand(c.brandOnPage, supplierBrand)) return `Brand on Amazon: ${c.brandOnPage}${c.soldBy ? ` · sold by ${c.soldBy}` : ""}`;
   if (c.offers === 1 && sb && !sb.includes("amazon") && b && (sameBrand(c.soldBy, supplierBrand) || sameBrand(supplierBrand, c.soldBy) || sb.startsWith(b))) return `Only the brand owner sells it (${c.soldBy})`;
   return "";
 }
