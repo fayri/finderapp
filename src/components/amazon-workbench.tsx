@@ -2228,7 +2228,14 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
     void startMatching(one, map, { skipChecked: false }); // a typed product is always searched
   }
 
-  async function startMatching(srcArg?: ParsedSource, mapArg?: ColumnMapping, opts: { skipChecked?: boolean } = {}) {
+  // Search options (owner, 10 Dec 2026): start at product N, search again products searched before, refresh old results.
+  const [optStartRow, setOptStartRow] = useState("");
+  const [optForce, setOptForce] = useState(false);
+  const [optRefresh, setOptRefresh] = useState(false);
+  const [optRefreshDays, setOptRefreshDays] = useState("7");
+  const runStartedAt = useRef(0);
+
+  async function startMatching(srcArg?: ParsedSource, mapArg?: ColumnMapping, opts: { skipChecked?: boolean; resume?: boolean } = {}) {
     if (!serverSearch) {
       const source = srcArg ?? sourceState, mapping = mapArg ?? mappingState;
       if (!source || !mapping || isRunning) return;
@@ -2236,7 +2243,11 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
         setErrorMessage("Install the Product Finder Chrome extension to search (it runs in your own Chrome with your UK address and £ prices), then reload this page.");
         return;
       }
-      const fileAll = mappedProducts(source, mapping).filter((p) => p.title || p.ean);
+      const startAt = opts.skipChecked === false ? 1 : Math.max(1, parseInt(optStartRow, 10) || 1); // a typed single product ignores it
+      const fileAll = mappedProducts(source, mapping).filter((p) => p.title || p.ean).slice(startAt - 1);
+      if (!opts.resume) runStartedAt.current = Date.now();
+      // "Search again products searched before": saved results count only if made in this run (so Resume carries on)
+      const freshSince = optForce ? runStartedAt.current : optRefresh ? Date.now() - Math.max(0, parseFloat(optRefreshDays) || 0) * 86400000 : 0;
       let all = fileAll;
       const saved = new Map<number, AmazonMatchRow>(); // row -> result saved from an earlier search
       setSkippedBefore(0);
@@ -2249,7 +2260,7 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
         if (look.note) setCheckedNote(`Could not check earlier searches (${look.note}), so every product is searched.`);
         for (const p of fileAll) {
           const hit = look.found.get(checkedKey(p));
-          if (!hit) continue;
+          if (!hit || (freshSince && hit.checkedAt < freshSince)) continue;
           try {
             const [r] = agentResultsToRows([hit.result]);
             if (r) saved.set(p.rowNumber, { ...r, rowNumber: p.rowNumber, key: p.key, cost: p.cost, costIsUnit: p.costIsUnit, weightKg: p.weightKg,
@@ -2807,7 +2818,9 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
   const selectedTotal = results.reduce((sum, result) => sum + selectedListings(result).length, 0);
   const profitableFlags = results.map((r) => r.status === "pending" || productHasProfit(r, supplierCostFor(r, regalCosts, profitSettings), profitSettings));
   // The global filter never hides a product: it sets which matches every product shows (owner, 3 Dec 2026 14:00).
-  const filePosition = new Map(results.map((r, i) => [r.rowNumber, i + 1]));
+  // Position in the whole file (so "Start at product 400" still shows 400 of 813)
+  const fileProducts = products.filter((p) => p.title || p.ean);
+  const filePosition = new Map(fileProducts.length ? fileProducts.map((p, i) => [p.rowNumber, i + 1]) : results.map((r, i) => [r.rowNumber, i + 1]));
   const visibleResults = results;
   const changeSort = (v: ListingSort) => { setSortBy(v); try { localStorage.setItem("finder.sortBy", v); } catch { /* ignore */ } };
   // Queue: pending products in search order (file order); the one being searched is extActivity.row
@@ -2936,10 +2949,22 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
             {isRunning ? (
               <button type="button" className="secondary-button side-wide" onClick={stopSearch}>Stop</button>
             ) : (
-              <button type="button" className="primary-button start-button side-wide" onClick={() => { setCanResume(false); void startMatching(); }} disabled={!source || isParsing || queueSize === 0}
+              <>
+              {source && !canResume ? (
+                <details className="side-sub search-options" open={!!(optStartRow || optForce || optRefresh)}>
+                  <summary>Search options{optStartRow || optForce || optRefresh ? " (on)" : ""}</summary>
+                  <label>Start at product <input type="number" min={1} max={queueSize || undefined} placeholder="1" value={optStartRow} onChange={(e) => setOptStartRow(e.target.value)} /></label>
+                  <label><input type="checkbox" checked={optForce} onChange={(e) => setOptForce(e.target.checked)} /> Search again products searched before (fresh prices)</label>
+                  <label><input type="checkbox" checked={optRefresh} disabled={optForce} onChange={(e) => setOptRefresh(e.target.checked)} /> Refresh results older than
+                    <input type="number" min={0} value={optRefreshDays} disabled={optForce || !optRefresh} onChange={(e) => setOptRefreshDays(e.target.value)} /> days</label>
+                </details>
+              ) : null}
+              <button type="button" className="primary-button start-button side-wide" onClick={() => { const resume = canResume; setCanResume(false); void startMatching(undefined, undefined, { resume }); }} disabled={!source || isParsing || queueSize === 0}
                 title={canResume ? "Carry on with the file: products already searched are shown from the saved results, only the rest are searched" : undefined}>
-                {canResume ? `Resume search (${results.filter((r) => r.status === "pending" || /not searched/i.test(r.message || "")).length} left)` : `Start search${source && queueSize > 0 ? ` (${queueSize})` : ""}`} <ArrowRight size={17} />
+                {canResume ? `Resume search (${results.filter((r) => r.status === "pending" || /not searched/i.test(r.message || "")).length} left)`
+                  : `Start search${source && queueSize > 0 ? ` · products ${Math.min(Math.max(1, parseInt(optStartRow, 10) || 1), fileProducts.length)}–${fileProducts.length}${optForce ? " · all fresh" : optRefresh ? ` · refresh > ${optRefreshDays || 0} days` : ""}` : ""}`} <ArrowRight size={17} />
               </button>
+              </>
             )}
             {!extVersion && !serverSearch ? <p className="side-muted warn-text">Install the Product Finder Chrome extension, then reload this page.</p> : null}
             {errorMessage ? <p className="inline-error" role="alert">{errorMessage}</p> : null}
@@ -3030,7 +3055,7 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
                   onSearchAgain={() => searchAgain(result.rowNumber)}
                   busy={isRunning}
                   position={filePosition.get(result.rowNumber) ?? resultIndex + 1}
-                  total={visibleResults.length}
+                  total={fileProducts.length || visibleResults.length}
                   activity={isRunning && result.status === "pending" && extActivity && extActivity.row === result.rowNumber ? extActivity : undefined}
                   queueAhead={queueAheadOf.get(result.rowNumber)}
                   onSetImage={(url) => setResults((cur) => cur.map((row) => (row.ean === result.ean && !row.regalImageUrl ? { ...row, regalImageUrl: url, supplierImageFrom: "link you pasted" } : row)))}
