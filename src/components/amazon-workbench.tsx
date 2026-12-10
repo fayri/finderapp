@@ -1181,9 +1181,23 @@ function Countdown({ until }: { until: number }) {
   return left > 0 ? <b className="pc-countdown">{left} s</b> : null;
 }
 
+// Seconds since the last word from the Chrome extension (owner, 10 Dec 2026: "don't know if it is working or not").
+// The extension reports every 2 s while it searches, so a long silence means something is stuck.
+function Heartbeat({ at, stopping }: { at: number; stopping: boolean }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const t = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(t);
+  }, []);
+  if (!at) return null;
+  const s = Math.max(0, Math.round((now - at) / 1000));
+  if (s < 15) return <span className="finder-beat ok" title="The Chrome extension reports every 2 seconds">● live</span>;
+  return <span className="finder-beat late" role="alert">No update from the Chrome extension for {s} s{stopping ? "" : " (an Amazon page can take up to 45 s)"}</span>;
+}
+
 function ProductCard({
   result, profit, sup, onToggle, onToggleAll, onOverride, onFetchDetails, extensionReady, savedKeys, defaultFilter, onSetImage, onSearchAgain, busy,
-  position, total, activity, queueAhead, onAddOther, onRemoveAdded, listingSort = "profit", onListingSort, onConfirmBrand, onKeepListing,
+  position, total, activity, queueAhead, queued, onAddOther, onRemoveAdded, listingSort = "profit", onListingSort, onConfirmBrand, onKeepListing,
 }: {
   result: AmazonMatchRow; profit: ProfitSettings; sup: SupplierCost; savedKeys?: Set<string>; defaultFilter: ListingFilter;
   onToggle: (key: string) => void; onToggleAll: (keys: string[], select: boolean) => void;
@@ -1193,7 +1207,8 @@ function ProductCard({
   onAddOther?: (o: OtherSizeListing, units: number, price: number) => void; onRemoveAdded?: (asin: string) => void;
   listingSort?: ListingSort; onListingSort?: (v: ListingSort) => void; onConfirmBrand?: (asin: string) => void; onKeepListing?: (pageBrandOrAsin: string) => void;
   position?: number; total?: number; // "57 of 848" on every product (owner, 7 Dec 2026)
-  activity?: { text: string; waitUntil: number }; // this product is being searched: what is happening now
+  activity?: { text: string; waitUntil: number; step?: number }; // this product is being searched: what is happening now
+  queued?: boolean; // "Search again" pressed while another search runs: searched as soon as it ends
   queueAhead?: number; // still waiting: products to be searched before this one
 }) {
   const [open, setOpen] = useState<string | null>(null);
@@ -1236,15 +1251,17 @@ function ProductCard({
             <strong>{pending ? (activity ? "Searching Amazon now" : "Waiting to be searched") : `${matches.length} Amazon listing${matches.length === 1 ? "" : "s"}`}</strong>
             {pending ? (
               <span className="pc-activity" role="status">
-                {activity ? <>{activity.text || "Starting…"} {activity.waitUntil ? <Countdown until={activity.waitUntil} /> : null}</>
+                {activity ? <>{activity.step ? <b>Step {activity.step}: </b> : null}{activity.text || "Starting…"} {activity.waitUntil ? <Countdown until={activity.waitUntil} /> : null}</>
                   : busy ? (queueAhead ? `${queueAhead} product${queueAhead === 1 ? "" : "s"} before this one` : "Next in line") : (result.message || "Not searched")}
               </span>
             ) : null}
+            {pending && activity ? <span className="pc-working" aria-hidden="true"><span /></span> : null}
             {!pending && matches.length ? <span className={profitableCount ? "pc-good" : "pc-bad"}>{profitableCount} profitable</span> : null}
             {!pending && waitingBrand ? <span className="pc-saved-at" title="Not counted until the brand on its Amazon page is checked">{waitingBrand} waiting for brand check</span> : null}
             {result.savedAt ? <span className="pc-saved-at" title="Shown from an earlier search; Amazon was not searched again">Searched {new Date(result.savedAt).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}</span> : null}
             {!pending && onSearchAgain && extensionReady ? (
-              <button type="button" className="pc-small-btn" onClick={onSearchAgain} title={busy ? "Pauses the file search, searches this product first; resume the file afterwards" : "Search Amazon again for this product (fresh prices)"}>Search again</button>
+              queued ? <span className="pc-queued" role="status">Queued: searched as soon as the running search stops</span>
+              : <button type="button" className="pc-small-btn" onClick={onSearchAgain} title={busy ? "Pauses the file search, searches this product first; resume the file afterwards" : "Search Amazon again for this product (fresh prices)"}>Search again</button>
             ) : null}
           </div>
           <div className="pc-head-tools">
@@ -1972,7 +1989,12 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
   // "Already checked" register (Neon, /api/checked): products of the current run by row, to mark them once searched
   const checkRun = useRef<Map<number, MappedProduct>>(new Map());
   const [skippedBefore, setSkippedBefore] = useState(0);
-  const [extActivity, setExtActivity] = useState<{ row: number; text: string; waitUntil: number } | null>(null);
+  const [extActivity, setExtActivity] = useState<{ row: number; text: string; waitUntil: number; step: number } | null>(null);
+  const [lastNewsAt, setLastNewsAt] = useState(0); // last FINDER_PROGRESS from the extension
+  const [stopAsked, setStopAsked] = useState(false); // Stop pressed; cleared when a search starts
+  const stepOf = useRef({ row: 0, base: 0 }); // Amazon requests made before the current product started
+  const runKind = useRef<"file" | "again">("file");
+  const runId = useRef(0); // each search started; a late Stop timer of an earlier search leaves a new one alone
   const [checkedNote, setCheckedNote] = useState("");
   const pageStarted = useRef(false); // this page sent FINDER_START (progress from other runs is not ours)
   const [orphanRun, setOrphanRun] = useState<{ done: number; total: number; stopping: boolean } | null>(null);
@@ -2070,12 +2092,17 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
           setOrphanRun(state === "running" || state === "stopping" ? { done: Number(m.done || 0), total: Number(m.total || 0), stopping: state === "stopping" } : null);
           return;
         }
+        setLastNewsAt(Date.now());
         if (state !== "running" && state !== "stopping" && !segRun.current) pageStarted.current = false;
         const seg = segRun.current;
         const done = Number(m.done || 0) + (seg?.offset ?? 0), total = seg?.total ?? Number(m.total || 0);
-        setProgress({ completed: done, total, activeProducts: m.current ? [{ key: "ext", title: String(m.current), stage: "search" }] : [] });
-        setExtActivity(state === "running" || state === "stopping"
-          ? { row: Number(m.currentRow || 0), text: state === "stopping" ? "Stopping after the Amazon page that is loading…" : String(m.activity || ""), waitUntil: Number(m.waitUntil || 0) }
+        setProgress((cur) => ({ completed: done, total, activeProducts: m.current ? [{ key: "ext", title: String(m.current), stage: "search" }]
+          : state === "stopping" ? cur.activeProducts : [] }));
+        const row = Number(m.currentRow || 0), requests = Number(m.requests || 0);
+        if (row && row !== stepOf.current.row) stepOf.current = { row, base: requests };
+        setExtActivity((cur) => state === "running" || state === "stopping"
+          ? { row: row || cur?.row || 0, text: state === "stopping" ? "Stopping after the Amazon page that is loading…" : String(m.activity || cur?.text || ""),
+              waitUntil: Number(m.waitUntil || 0), step: row ? Math.max(1, requests - stepOf.current.base) : cur?.step ?? 0 }
           : null);
         if (seg && state !== "running" && state !== "stopping") {
           segRun.current = null;
@@ -2087,6 +2114,7 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
         else if (state === "stopping") { setIsRunning(true); setExtStatus("Stopping: finishing the Amazon page that is loading…"); }
         else if (state === "done") { setIsRunning(false); setExtStatus(`Finished: ${done} products searched${where}.`); }
         else if (state === "stopped") { setIsRunning(false); setExtStatus(`Stopped: ${done} product(s) searched; the rest were not searched. Press Start search to run again.`); }
+        else if (state === "idle") { setIsRunning(false); setExtStatus("Stopped: the Chrome extension had no search running."); }
         if (state !== "running" && state !== "stopping") setResults((current) => current.map((row) => (row.status === "pending" ? { ...row, status: state === "blocked" ? "blocked" : "error", message: "Not searched: the search stopped." } : row)));
         if (state === "blocked") { setIsRunning(false); setExtStatus(""); setErrorMessage(`Amazon showed a check page, so the search stopped after ${done} products. ${String(m.error || "")} Open amazon.co.uk in Chrome, then press Start again.`); }
         else if (state === "error") { setIsRunning(false); setErrorMessage(`The search stopped: ${String(m.error || "unknown error")}`); }
@@ -2175,37 +2203,44 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
 
   // "Search again" on one product (owner, 5 Dec 2026): fresh Amazon results for it; the saved result is replaced.
   // While the file is being searched (owner, 9 Dec 2026): stop it, search this product first, then offer to resume.
-  const againAfterStop = useRef<number | null>(null);
+  // Pressed again while waiting (owner, 10 Dec 2026: "clicking again and again but no response"): every product
+  // pressed is queued, shown as "Queued" on its card, and all are searched together once the running search stops.
+  const [againQueue, setAgainQueue] = useState<number[]>([]);
   const [canResume, setCanResume] = useState(false);
-  useEffect(() => {
-    if (isRunning || againAfterStop.current == null) return;
-    const row = againAfterStop.current;
-    againAfterStop.current = null;
-    searchAgain(row);
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isRunning]);
 
   function searchAgain(rowNumber: number) {
     if (serverSearch) return;
     if (isRunning) {
-      if (againAfterStop.current != null) return;
-      againAfterStop.current = rowNumber;
-      setCanResume(true);
-      setExtStatus("Pausing the file search to search this product first…");
-      stopSearch();
+      setAgainQueue((q) => (q.includes(rowNumber) ? q : [...q, rowNumber]));
+      // a file search is paused for it; another "Search again" just finishes first (it is short)
+      if (runKind.current === "file" && !stopAsked) {
+        setCanResume(true);
+        stopSearch();
+      }
       return;
     }
-    if (!extVersion) { setErrorMessage("Install the Product Finder Chrome extension to search, then reload this page."); return; }
-    const p = checkRun.current.get(rowNumber);
-    const row = results.find((r) => r.rowNumber === rowNumber);
-    if (!p || !row) return;
+    runAgain([rowNumber]);
+  }
+
+  function runAgain(rowNumbers: number[]) {
+    if (!extVersion) { setAgainQueue([]); setErrorMessage("Install the Product Finder Chrome extension to search, then reload this page."); return; }
+    const items = rowNumbers.flatMap((n) => {
+      const p = checkRun.current.get(n), row = results.find((r) => r.rowNumber === n);
+      return p && row ? [{ p, row }] : [];
+    });
+    if (!items.length) { setAgainQueue([]); return; }
+    setAgainQueue([]);
+    const keys = new Set(items.map((i) => i.row.key));
     setErrorMessage("");
-    setResults((cur) => cur.map((r) => (r.key === row.key ? { ...r, status: "pending", message: "Searching again…", savedAt: undefined } : r)));
+    setResults((cur) => cur.map((r) => (keys.has(r.key) ? { ...r, status: "pending", message: "Searching again…", savedAt: undefined } : r)));
     setIsRunning(true);
+    runKind.current = "again";
+    runId.current++;
+    setStopAsked(false);
     gateStop.current = false;
     segRun.current = null;
-    setProgress({ completed: 0, total: 1, activeProducts: [{ key: "again", title: p.title || p.ean, stage: "search" }] });
-    setExtStatus("Searching again in your Chrome…");
+    setProgress({ completed: 0, total: items.length, activeProducts: [{ key: "again", title: items[0].p.title || items[0].p.ean, stage: "search" }] });
+    setExtStatus(items.length > 1 ? `Searching ${items.length} products again in your Chrome…` : "Searching again in your Chrome…");
     extAnswered.current = false;
     window.setTimeout(() => {
       if (extAnswered.current) return;
@@ -2217,14 +2252,38 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
     pageStarted.current = true;
     window.postMessage({
       source: "finder-page", type: "FINDER_START",
-      products: [{ row: p.rowNumber, title: p.title, size: p.size, pack: p.pack, ean: p.ean, image: p.regalImageUrl || row.regalImageUrl, brand: p.brand, cost: p.cost ?? "" }],
+      products: items.map(({ p, row }) => ({ row: p.rowNumber, title: p.title, size: p.size, pack: p.pack, ean: p.ean, image: p.regalImageUrl || row.regalImageUrl, brand: p.brand, cost: p.cost ?? "" })),
     }, window.location.origin);
   }
 
+  useEffect(() => {
+    if (isRunning || !againQueue.length) return;
+    runAgain(againQueue);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isRunning, againQueue]);
+
+  // Stop (owner, 10 Dec 2026): the button says "Stopping…" at once. The extension stops before its next Amazon
+  // request (a few seconds); if it has not said so after 15 s the page asks it, and after 45 s the page stops on
+  // its own side so it is never stuck on "Stopping".
   function stopSearch() {
     controllerRef.current?.abort();
     gateStop.current = true;
-    if (!serverSearch) window.postMessage({ source: "finder-page", type: "FINDER_STOP" }, window.location.origin);
+    if (serverSearch) return;
+    setStopAsked(true);
+    const id = runId.current;
+    window.postMessage({ source: "finder-page", type: "FINDER_STOP" }, window.location.origin);
+    window.setTimeout(() => { if (runningRef.current && runId.current === id) window.postMessage({ source: "finder-page", type: "FINDER_STATUS" }, window.location.origin); }, 15000);
+    window.setTimeout(() => {
+      if (!runningRef.current || runId.current !== id) return;
+      const seg = segRun.current;
+      segRun.current = null;
+      pageStarted.current = false;
+      setIsRunning(false);
+      setExtActivity(null);
+      setExtStatus("Stopped on this page: the Chrome extension did not confirm the stop. If its Amazon tab is still loading pages, reload the extension in chrome://extensions.");
+      setResults((cur) => cur.map((row) => (row.status === "pending" ? { ...row, status: "error", message: "Not searched: the search stopped." } : row)));
+      seg?.resolve("stopped");
+    }, 45000);
   }
 
   // One typed product: made into a one-row file, so it gets the same search, table, profit and sheet saving.
@@ -2297,6 +2356,10 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
       setResults(fileRows);
       setHasRun(true);
       setIsRunning(true);
+      runKind.current = "file";
+      runId.current++;
+      setStopAsked(false);
+      setLastNewsAt(0);
       gateStop.current = false;
       // Regal check only for a product with no photo, right before that product is searched (owner, 3 Dec 2026 15:58:
       // no checking up front). Products with a photo go to the extension in one run; the run pauses only at a product
@@ -2639,7 +2702,7 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
 
   // Private label (owner, 8 Dec 2026): after a search, the product page of every listing that makes money (profitable
   // or low profit) is read once for its brand and sellers; private-label listings are then left out. Saved in Neon.
-  runningRef.current = isRunning;
+  useEffect(() => { runningRef.current = isRunning; }, [isRunning]);
   useEffect(() => {
     if (isRunning || !extVersion || sellerBusy.current || !dictionaryReady()) return;
     // Brand / seller reading needs extension 1.6.8 or newer (owner, 9 Dec 2026)
@@ -2958,7 +3021,7 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
               </details>
             ) : null}
             {isRunning ? (
-              <button type="button" className="secondary-button side-wide" onClick={stopSearch}>Stop</button>
+              <button type="button" className="secondary-button side-wide" onClick={stopSearch} disabled={stopAsked}>{stopAsked ? "Stopping…" : "Stop"}</button>
             ) : (
               <>
               {source && !canResume ? (
@@ -3036,11 +3099,15 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
           {isRunning ? (
             <div className="finder-progress" role="status" aria-live="polite">
               <Clock3 size={15} aria-hidden="true" />
-              <strong>{progress.completed} of {progress.total}</strong>
-              <span className="finder-progress-text">{Math.max(0, progress.total - progress.completed)} left{skippedBefore ? ` · ${skippedBefore} from earlier searches` : ""}</span>
-              <span className="finder-progress-text">{!serverSearch ? (progress.activeProducts[0]?.title ? `Now: ${progress.activeProducts[0].title}${extActivity?.text ? ` · ${extActivity.text}` : ""}` : extStatus) : (activeProgressLabel || "Preparing")}</span>
-              <span className="finder-progress-track"><span style={{ width: `${progress.total ? (progress.completed / progress.total) * 100 : 0}%` }} /></span>
-              <button type="button" className="pc-small-btn" onClick={stopSearch}>Stop</button>
+              <strong>{stopAsked ? "Stopping…" : progress.completed < progress.total ? `Product ${progress.completed + 1} of ${progress.total}` : `${progress.completed} of ${progress.total}`}</strong>
+              <span className="finder-progress-text">{progress.completed} done · {Math.max(0, progress.total - progress.completed)} left{skippedBefore ? ` · ${skippedBefore} from earlier searches` : ""}{againQueue.length ? ` · ${againQueue.length} queued to search again` : ""}</span>
+              <span className="finder-progress-text">{!serverSearch ? (progress.activeProducts[0]?.title ? `Now: ${progress.activeProducts[0].title}${extActivity?.step ? ` · step ${extActivity.step}` : ""}${extActivity?.text ? ` · ${extActivity.text}` : ""}` : extStatus) : (activeProgressLabel || "Preparing")}</span>
+              {!serverSearch ? <Heartbeat at={lastNewsAt} stopping={stopAsked} /> : null}
+              <span className="finder-progress-track" title={`${progress.completed} of ${progress.total} products searched; the striped part is the product being searched now`}>
+                <span style={{ width: `${progress.total ? (progress.completed / progress.total) * 100 : 0}%` }} />
+                {progress.completed < progress.total && !stopAsked ? <span className="finder-progress-now" style={{ width: `${Math.max(4, 100 / Math.max(1, progress.total))}%` }} /> : null}
+              </span>
+              <button type="button" className="pc-small-btn" onClick={stopSearch} disabled={stopAsked}>{stopAsked ? "Stopping…" : "Stop"}</button>
             </div>
           ) : null}
           {hasRun ? (
@@ -3075,6 +3142,7 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
                   total={fileProducts.length || visibleResults.length}
                   activity={isRunning && result.status === "pending" && extActivity && extActivity.row === result.rowNumber ? extActivity : undefined}
                   queueAhead={queueAheadOf.get(result.rowNumber)}
+                  queued={againQueue.includes(result.rowNumber)}
                   onSetImage={(url) => setResults((cur) => cur.map((row) => (row.ean === result.ean && !row.regalImageUrl ? { ...row, regalImageUrl: url, supplierImageFrom: "link you pasted" } : row)))}
                 />
               ))}
