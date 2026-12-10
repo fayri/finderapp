@@ -2640,7 +2640,21 @@ label:focus-visible {
 .finder-progress { position: sticky; top: 53px; z-index: 5; display: flex; align-items: center; gap: 12px; background: #fff; border: 1px solid #bbf7d0; border-radius: 10px; padding: 8px 12px; margin: 0 0 12px; font-size: 13px; color: #334155; box-shadow: 0 2px 8px rgba(15, 23, 42, 0.06); }
 .finder-progress-text { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .finder-progress-track { width: 180px; height: 6px; border-radius: 999px; background: #e2e8f0; overflow: hidden; flex-shrink: 0; }
+.finder-progress-track { display: flex; }
 .finder-progress-track span { display: block; height: 100%; background: #16a34a; }
+/* the product being searched now: a moving stripe, so the bar visibly works between products (owner, 10 Dec 2026) */
+.finder-progress-track .finder-progress-now, .pc-working span {
+  background: repeating-linear-gradient(-45deg, #86efac 0 6px, #22c55e 6px 12px); background-size: 17px 100%;
+  animation: finder-stripes 0.8s linear infinite;
+}
+@keyframes finder-stripes { from { background-position: 0 0; } to { background-position: 17px 0; } }
+.finder-beat { font-size: 11px; white-space: nowrap; flex-shrink: 0; }
+.finder-beat.ok { color: #16a34a; }
+.finder-beat.late { color: #b45309; font-weight: 600; }
+.pc-working { display: block; flex-basis: 100%; height: 4px; border-radius: 999px; background: #dcfce7; overflow: hidden; }
+.pc-working span { display: block; width: 100%; height: 100%; }
+.pc-queued { font-size: 11px; color: #b45309; background: #fffbeb; border: 1px solid #fde68a; border-radius: 6px; padding: 2px 6px; }
+@media (prefers-reduced-motion: reduce) { .finder-progress-track .finder-progress-now, .pc-working span { animation: none; } }
 
 /* Not-on-Regal rows: link to check the EAN on the supplier's site by hand (owner, 7 Dec 2026) */
 a.row-note { display: inline-flex; align-items: center; gap: 2px; font-size: 11px; color: #3b5bdb; text-decoration: underline; }
