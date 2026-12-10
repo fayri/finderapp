@@ -5,6 +5,8 @@
 //   POST {action:"save", page, browserId, source} -> {ok, id, existing}
 //   POST {action:"progress", id, searched, total}  -> {ok}
 //   POST {action:"hide", id}                       -> {ok}   (leaves the list; its search results stay saved)
+//   POST {action:"reviewed", id, position}         -> {ok, position}   (furthest product saved to the Google Sheet;
+//                                                      the page jumps there when the file is loaded, owner 10 Dec 2026)
 import { createHash, randomUUID } from "node:crypto";
 import { neon } from "@neondatabase/serverless";
 
@@ -20,6 +22,8 @@ function sql() {
       scanned_at timestamptz, searched integer not null default 0, total integer not null default 0,
       hidden boolean not null default false, source jsonb not null
     )`.then(() => q`create index if not exists uploaded_files_page on uploaded_files (page, hidden, uploaded_at desc)`)
+      .then(() => q`alter table uploaded_files add column if not exists last_saved_pos integer not null default 0`)
+      .then(() => q`alter table uploaded_files add column if not exists last_saved_at timestamptz`)
       .catch((e) => { ready = null; throw e; });
   }
   return { q, ready };
@@ -27,9 +31,11 @@ function sql() {
 const page = (p: unknown) => (p === "regal" ? "regal" : "amazon");
 const str = (v: unknown, max: number) => String(v ?? "").slice(0, max);
 
-type Row = { id: string; name: string; row_count: number; browser_id: string; uploaded_at: string | Date; scanned_at: string | Date | null; searched: number; total: number };
+type Row = { id: string; name: string; row_count: number; browser_id: string; uploaded_at: string | Date; scanned_at: string | Date | null; searched: number; total: number;
+  last_saved_pos: number; last_saved_at: string | Date | null };
 const toFile = (r: Row) => ({ id: r.id, name: r.name, rows: r.row_count, browserId: r.browser_id, uploadedAt: new Date(r.uploaded_at).getTime(),
-  scannedAt: r.scanned_at ? new Date(r.scanned_at).getTime() : 0, searched: r.searched, total: r.total });
+  scannedAt: r.scanned_at ? new Date(r.scanned_at).getTime() : 0, searched: r.searched, total: r.total,
+  lastSavedPos: r.last_saved_pos || 0, lastSavedAt: r.last_saved_at ? new Date(r.last_saved_at).getTime() : 0 });
 
 export async function GET(req: Request) {
   if (!dbUrl()) return Response.json({ ok: false, files: [], error: "No database" });
@@ -39,10 +45,10 @@ export async function GET(req: Request) {
     await init;
     const id = url.searchParams.get("id");
     if (id) {
-      const rows = (await q`select source from uploaded_files where id = ${str(id, 64)}`) as Array<{ source: unknown }>;
-      return rows.length ? Response.json({ ok: true, source: rows[0].source }) : Response.json({ ok: false, error: "Not found" }, { status: 404 });
+      const rows = (await q`select source, last_saved_pos from uploaded_files where id = ${str(id, 64)}`) as Array<{ source: unknown; last_saved_pos: number }>;
+      return rows.length ? Response.json({ ok: true, source: rows[0].source, lastSavedPos: rows[0].last_saved_pos || 0 }) : Response.json({ ok: false, error: "Not found" }, { status: 404 });
     }
-    const rows = (await q`select id, name, row_count, browser_id, uploaded_at, scanned_at, searched, total from uploaded_files
+    const rows = (await q`select id, name, row_count, browser_id, uploaded_at, scanned_at, searched, total, last_saved_pos, last_saved_at from uploaded_files
       where page = ${page(url.searchParams.get("page"))} and hidden = false order by greatest(uploaded_at, coalesce(scanned_at, uploaded_at)) desc limit 100`) as Row[];
     return Response.json({ ok: true, files: rows.map(toFile) });
   } catch (e) {
@@ -65,10 +71,10 @@ export async function POST(req: Request) {
         rows, eanColumnIndex: Number(src.eanColumnIndex) || 0, headerRowNumber: src.headerRowNumber == null ? null : Number(src.headerRowNumber) };
       const json = JSON.stringify(source);
       const hash = createHash("sha256").update(page(b.page) + "|" + JSON.stringify([source.headers, rows])).digest("hex");
-      const found = (await q`select id from uploaded_files where page = ${page(b.page)} and hash = ${hash} limit 1`) as Array<{ id: string }>;
+      const found = (await q`select id, last_saved_pos from uploaded_files where page = ${page(b.page)} and hash = ${hash} limit 1`) as Array<{ id: string; last_saved_pos: number }>;
       if (found.length) {
         await q`update uploaded_files set hidden = false, name = ${source.fileName} where id = ${found[0].id}`;
-        return Response.json({ ok: true, id: found[0].id, existing: true });
+        return Response.json({ ok: true, id: found[0].id, existing: true, lastSavedPos: found[0].last_saved_pos || 0 });
       }
       const id = randomUUID();
       await q`insert into uploaded_files (id, page, name, hash, row_count, browser_id, total, source)
@@ -79,6 +85,12 @@ export async function POST(req: Request) {
       await q`update uploaded_files set scanned_at = now(), searched = ${Math.max(0, Number(b.searched) || 0)}, total = ${Math.max(0, Number(b.total) || 0)}
         where id = ${str(b.id, 64)}`;
       return Response.json({ ok: true });
+    }
+    if (b.action === "reviewed") {
+      const pos = Math.max(0, Math.floor(Number(b.position) || 0));
+      const rows = (await q`update uploaded_files set last_saved_pos = greatest(last_saved_pos, ${pos}), last_saved_at = now()
+        where id = ${str(b.id, 64)} returning last_saved_pos`) as Array<{ last_saved_pos: number }>;
+      return Response.json({ ok: true, position: rows[0]?.last_saved_pos ?? 0 });
     }
     if (b.action === "hide") {
       await q`update uploaded_files set hidden = true where id = ${str(b.id, 64)}`;

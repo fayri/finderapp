@@ -41,8 +41,9 @@ import { getApiErrorMessage } from "@/lib/amazon-api-errors";
 import { verifyAmazonCandidates, updateAmazonTitleMatch } from "@/lib/amazon-visual-matching";
 import { normalizeEan, parseSpreadsheet } from "@/lib/spreadsheet";
 import { checkedKey, lookupChecked, markChecked } from "@/lib/checked";
+import { lookupAdded, removeAdded, saveAdded, type AddedMatch } from "@/lib/added-matches";
 import { SavedFiles } from "@/components/saved-files";
-import { loadFile, reportProgress, saveFile, type SavedFile } from "@/lib/saved-files";
+import { loadFileInfo, reportProgress, reportReviewed, saveFileInfo, type SavedFile } from "@/lib/saved-files";
 import { brandInTitle, buildVariantIndex, dictionaryReady, highlightParts, importantWords, loadDictionary, matchTitle, type TitleMatch, type VariantIndex } from "@/lib/title-match";
 import { supplierUnit, unitCheck } from "@/lib/unit-size";
 import { AMAZON_BRAND, brandReason, privateLabelReason, setBrandVerdicts, setKnownBrands } from "@/lib/private-label";
@@ -241,6 +242,34 @@ async function readImageLabelText(
     };
   }
 }
+
+// A listing added to the matches by hand ("Add as a match", owner 8 Dec 2026): it gets the normal profit working
+// (units of the supplier's product in the listing + price) and is selected, ready for the sheet. If the row's own
+// search has the listing too (Other sizes, Other variants), its fresh title, photo and price are used.
+function withAdded(result: AmazonMatchRow, o: OtherSizeListing, units: number, price: number): AmazonMatchRow {
+  const fresh = (result.otherSizes ?? []).find((x) => x.asin === o.asin);
+  const freshC = result.candidates.find((c) => c.asin === o.asin && !c.addedByYou);
+  const title = fresh?.title || freshC?.amazonTitle || freshC?.title || o.title;
+  const candidate: AmazonSearchCandidate = {
+    asin: o.asin, title, amazonTitle: title, imageUrl: fresh?.image || freshC?.imageUrl || o.image,
+    productUrl: fresh?.url || freshC?.productUrl || o.url || `https://www.amazon.co.uk/dp/${o.asin}`, price: fresh?.price || freshC?.price || o.price,
+    tier: "high", reason: "Added by you", titleScore: o.titleHit, eanMatch: false, brandMatch: true, sizeMatch: true,
+    amazonPackCount: units, packCount: units, titleHit: o.titleHit, searchedBy: "added by you", bought: fresh?.bought || freshC?.bought || o.bought, addedByYou: true,
+  };
+  const key = candidateKeyOf(candidate);
+  return {
+    ...result,
+    candidates: [...result.candidates.filter((c) => c.asin !== o.asin), candidate],
+    otherSizes: (result.otherSizes ?? []).filter((x) => x.asin !== o.asin),
+    overrides: { ...(result.overrides ?? {}), [key]: { ...(result.overrides?.[key] ?? {}), units, price: price > 0 ? price : undefined } },
+    selectedCandidateKeys: [...new Set([...(result.selectedCandidateKeys ?? []), key])],
+  };
+}
+const applyAdded = (result: AmazonMatchRow, added: AddedMatch[] | undefined) =>
+  (added ?? []).reduce((r, m) => withAdded(r, m.listing, m.units, m.price), result);
+
+// A product with a search result (found or not); "Not searched…" rows are waiting for a search
+const wasSearched = (r: AmazonMatchRow) => r.status !== "pending" && !/^not searched/i.test(r.message || "");
 
 function emptyRow(product: MappedProduct, status: AmazonMatchStatus, message: string): AmazonMatchRow {
   return {
@@ -1242,7 +1271,7 @@ function ProductCard({
     try { await onFetchDetails(asins); } finally { setFetching((f) => { const n = new Set(f); asins.forEach((a) => n.delete(a)); return n; }); }
   }
   return (
-    <article className="pc-card">
+    <article className="pc-card" id={position ? `product-${position}` : undefined}>
       <SupplierPanel result={result} sup={sup} onSetImage={onSetImage} />
       <section className="pc-listings" aria-label={`Amazon listings for ${result.title}`}>
         <header className="pc-head">
@@ -1924,7 +1953,7 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
   // How far the open saved file has been searched (shown in the Uploaded files list)
   useEffect(() => {
     if (!fileId || !results.length) return;
-    const searched = results.filter((r) => r.status !== "pending").length;
+    const searched = results.filter(wasSearched).length;
     const t = window.setTimeout(() => reportProgress(fileId, searched, results.length), 4000);
     return () => window.clearTimeout(t);
   }, [fileId, results]);
@@ -1988,6 +2017,9 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
   const extRun = useRef<{ byRow: Map<number, MappedProduct[]> } | null>(null);
   // "Already checked" register (Neon, /api/checked): products of the current run by row, to mark them once searched
   const checkRun = useRef<Map<number, MappedProduct>>(new Map());
+  // Listings added by hand, by product key (Neon, /api/added-matches): put back in place on every load and search
+  const addedRef = useRef<Map<string, AddedMatch[]>>(new Map());
+  const addedFor = (rowNumber: number) => { const p = checkRun.current.get(rowNumber); return p ? addedRef.current.get(checkedKey(p)) : undefined; };
   const [skippedBefore, setSkippedBefore] = useState(0);
   const [extActivity, setExtActivity] = useState<{ row: number; text: string; waitUntil: number; step: number } | null>(null);
   const [lastNewsAt, setLastNewsAt] = useState(0); // last FINDER_PROGRESS from the extension
@@ -2076,6 +2108,7 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
           for (const r of rows) { const src = current.find((row) => row.rowNumber === r.rowNumber); if (src) byKey.set(src.key, r); }
           return current.map((row) => {
             let r = byKey.get(row.key);
+            if (r) r = applyAdded(r, addedFor(row.rowNumber));
             const added = r ? row.candidates.filter((c) => c.addedByYou && !r!.candidates.some((x) => x.asin === c.asin)) : [];
             if (r && added.length) r = { ...r, candidates: [...r.candidates, ...added], otherSizes: (r.otherSizes ?? []).filter((o) => !added.some((c) => c.asin === o.asin)) };
             return r ? { ...r, rowNumber: row.rowNumber, key: row.key, cost: row.cost, costIsUnit: row.costIsUnit, weightKg: row.weightKg, supplierSite: row.supplierSite, supplierImageFrom: row.supplierImageFrom, regalImageUrl: row.regalImageUrl || r.regalImageUrl, selectedCandidateKeys: row.selectedCandidateKeys, overrides: row.overrides } : row;
@@ -2149,7 +2182,9 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
       setSource(parsed);
       setMapping(initialMapping(parsed));
       setUploadedFile(file);
-      void saveFile("amazon", parsed).then((id) => { setFileId(id); setFilesTick((t) => t + 1); });
+      const map = initialMapping(parsed);
+      const info = saveFileInfo("amazon", parsed).then((r) => { setFileId(r.id); setFilesTick((t) => t + 1); return r.lastSavedPos; });
+      void showSaved(parsed, map, info);
     } catch (error) {
       setErrorMessage(error instanceof Error ? error.message : "This file could not be read.");
     } finally {
@@ -2164,13 +2199,56 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
     setHasRun(false);
     setIsParsing(true);
     try {
-      const parsed = await loadFile(f.id);
-      if (!parsed) { setErrorMessage("That file could not be opened."); return; }
+      const info = await loadFileInfo(f.id);
+      if (!info) { setErrorMessage("That file could not be opened."); return; }
+      const parsed = info.source, map = initialMapping(parsed);
       setSource(parsed);
-      setMapping(initialMapping(parsed));
+      setMapping(map);
       setUploadedFile(null);
       setFileId(f.id);
+      void showSaved(parsed, map, Promise.resolve(info.lastSavedPos));
     } finally { setIsParsing(false); }
+  }
+
+  // Pick up where you left off (owner, 10 Dec 2026): as soon as a file is loaded, products searched before are shown
+  // from their saved results (no need to press Start), Start carries on from the first one not searched, and the page
+  // jumps to the furthest product you saved to the Google Sheet.
+  const [resumeAt, setResumeAt] = useState<{ searched: number; total: number; next: number } | null>(null);
+  const [reviewedPos, setReviewedPos] = useState(0);
+  const loadToken = useRef(0);
+  function savedRowFor(p: MappedProduct, hit: { result: unknown; checkedAt: number }): AmazonMatchRow | null {
+    try {
+      const [r] = agentResultsToRows([hit.result]);
+      return r ? { ...r, rowNumber: p.rowNumber, key: p.key, cost: p.cost, costIsUnit: p.costIsUnit, weightKg: p.weightKg,
+        regalImageUrl: p.regalImageUrl || r.regalImageUrl, savedAt: hit.checkedAt } : null;
+    } catch { return null; } // an unreadable saved result: search the product again
+  }
+  async function showSaved(src: ParsedSource, map: ColumnMapping, lastSaved: Promise<number>) {
+    const token = ++loadToken.current;
+    setResumeAt(null);
+    setReviewedPos(0);
+    const fileAll = mappedProducts(src, map).filter((p) => p.title || p.ean);
+    if (!fileAll.length) return;
+    const [look, pos, added] = await Promise.all([lookupChecked([...new Set(fileAll.map(checkedKey))]), lastSaved, lookupAdded(fileAll)]);
+    if (token !== loadToken.current) return; // another file was loaded meanwhile
+    addedRef.current = added;
+    setReviewedPos(pos);
+    const rows = fileAll.map((p) => {
+      const hit = look.found.get(checkedKey(p));
+      const r = hit && savedRowFor(p, hit);
+      return r ? applyAdded(r, added.get(checkedKey(p))) : { ...emptyRow(p, "error", "Not searched yet."), regalImageUrl: p.regalImageUrl };
+    });
+    const searched = rows.filter(wasSearched).length;
+    if (!searched) return; // a new file: nothing to show before Start
+    checkRun.current = new Map(fileAll.map((p) => [p.rowNumber, p]));
+    setResults(rows);
+    setHasRun(true);
+    const next = rows.findIndex((r) => !wasSearched(r));
+    setResumeAt({ searched, total: rows.length, next: next < 0 ? 0 : next + 1 });
+    if (pos > 0) window.setTimeout(() => jumpTo(pos), 400);
+  }
+  function jumpTo(position: number) {
+    document.getElementById(`product-${position}`)?.scrollIntoView({ behavior: "smooth", block: "start" });
   }
 
   function clearFile() {
@@ -2180,6 +2258,9 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
     setMapping(null);
     setUploadedFile(null);
     setFileId("");
+    setResumeAt(null);
+    setReviewedPos(0);
+    loadToken.current++;
     setResults([]);
     setHasRun(false);
     setErrorMessage("");
@@ -2191,6 +2272,8 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
     if (!mapping) return;
     if (field === "ean" && value === null) return;
     setMapping({ ...mapping, [field]: value });
+    loadToken.current++;
+    setResumeAt(null);
     setResults([]);
     setHasRun(false);
     setErrorMessage("");
@@ -2308,6 +2391,7 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
     if (!serverSearch) {
       const source = srcArg ?? sourceState, mapping = mapArg ?? mappingState;
       if (!source || !mapping || isRunning) return;
+      loadToken.current++; // a saved-results preview still loading must not replace this search
       if (!extVersion) {
         setErrorMessage("Install the Product Finder Chrome extension to search (it runs in your own Chrome with your UK address and £ prices), then reload this page.");
         return;
@@ -2325,16 +2409,14 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
       // saved result is shown instead (owner, 5 Dec 2026), so a dropped connection or a Stop never loses a product.
       if (opts.skipChecked !== false && fileAll.length) {
         setExtStatus("Checking which products were searched before…");
-        const look = await lookupChecked([...new Set(fileAll.map(checkedKey))]);
+        const [look, added] = await Promise.all([lookupChecked([...new Set(fileAll.map(checkedKey))]), lookupAdded(fileAll)]);
+        addedRef.current = added;
         if (look.note) setCheckedNote(`Could not check earlier searches (${look.note}), so every product is searched.`);
         for (const p of fileAll) {
           const hit = look.found.get(checkedKey(p));
           if (!hit || (freshSince && hit.checkedAt < freshSince)) continue;
-          try {
-            const [r] = agentResultsToRows([hit.result]);
-            if (r) saved.set(p.rowNumber, { ...r, rowNumber: p.rowNumber, key: p.key, cost: p.cost, costIsUnit: p.costIsUnit, weightKg: p.weightKg,
-              regalImageUrl: p.regalImageUrl || r.regalImageUrl, savedAt: hit.checkedAt });
-          } catch { /* an unreadable saved result: search the product again */ }
+          const r = savedRowFor(p, hit);
+          if (r) saved.set(p.rowNumber, applyAdded(r, added.get(checkedKey(p))));
         }
         all = fileAll.filter((p) => !saved.has(p.rowNumber));
         setSkippedBefore(uniqueProducts(fileAll).length - uniqueProducts(all).length);
@@ -2357,6 +2439,7 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
       setHasRun(true);
       setIsRunning(true);
       runKind.current = "file";
+      setResumeAt(null);
       runId.current++;
       setStopAsked(false);
       setLastNewsAt(0);
@@ -2789,28 +2872,24 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
     }));
   }
 
-  // "Other sizes" listing checked by eye and added to the matches (owner, 8 Dec 2026): it gets the normal profit
-  // working (units of the supplier's product in the listing + price) and is selected, ready for the sheet.
+  // "Other sizes" / "Other variants" listing checked by eye and added to the matches (owner, 8 Dec 2026); kept in Neon so
+  // it is back in place on the next load of the file (owner, 10 Dec 2026)
   function addOtherAsMatch(rowNumber: number, o: OtherSizeListing, units: number, price: number) {
-    setResults((current) => current.map((result) => {
-      if (result.rowNumber !== rowNumber) return result;
-      const candidate: AmazonSearchCandidate = {
-        asin: o.asin, title: o.title, amazonTitle: o.title, imageUrl: o.image, productUrl: o.url || `https://www.amazon.co.uk/dp/${o.asin}`, price: o.price,
-        tier: "high", reason: "Added by you from Other sizes", titleScore: o.titleHit, eanMatch: false, brandMatch: true, sizeMatch: true,
-        amazonPackCount: units, packCount: units, titleHit: o.titleHit, searchedBy: "added by you (other size)", bought: o.bought, addedByYou: true,
-      };
-      const key = candidateKeyOf(candidate);
-      return {
-        ...result,
-        candidates: [...result.candidates.filter((c) => c.asin !== o.asin), candidate],
-        otherSizes: (result.otherSizes ?? []).filter((x) => x.asin !== o.asin),
-        overrides: { ...(result.overrides ?? {}), [key]: { ...(result.overrides?.[key] ?? {}), units, price: price > 0 ? price : undefined } },
-        selectedCandidateKeys: [...new Set([...(result.selectedCandidateKeys ?? []), key])],
-      };
-    }));
+    setResults((current) => current.map((result) => (result.rowNumber === rowNumber ? withAdded(result, o, units, price) : result)));
+    const p = checkRun.current.get(rowNumber);
+    if (!p) return;
+    const k = checkedKey(p), m: AddedMatch = { asin: o.asin, units, price, listing: o };
+    addedRef.current.set(k, [...(addedRef.current.get(k) ?? []).filter((x) => x.asin !== o.asin), m]);
+    saveAdded(p, m);
   }
 
   function removeAddedMatch(rowNumber: number, asin: string) {
+    const p = checkRun.current.get(rowNumber);
+    if (p) {
+      const k = checkedKey(p);
+      addedRef.current.set(k, (addedRef.current.get(k) ?? []).filter((x) => x.asin !== asin));
+      removeAdded(p, asin);
+    }
     setResults((current) => current.map((result) => {
       if (result.rowNumber !== rowNumber) return result;
       const c = result.candidates.find((x) => x.asin === asin && x.addedByYou);
@@ -2897,6 +2976,18 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
   const filePosition = new Map(fileProducts.length ? fileProducts.map((p, i) => [p.rowNumber, i + 1]) : results.map((r, i) => [r.rowNumber, i + 1]));
   const visibleResults = results;
   const changeSort = (v: ListingSort) => { setSortBy(v); try { localStorage.setItem("finder.sortBy", v); } catch { /* ignore */ } };
+  // Where you left off: the furthest product saved to the Google Sheet, kept with the file in the database
+  function noteReviewed(keys: string[]) {
+    const eans = new Set(keys.map((k) => k.split("|")[0]).filter(Boolean));
+    let pos = 0;
+    for (const r of results) {
+      if (!eans.has(String(r.ean || "").replace(/\D/g, "").replace(/^0+/, ""))) continue;
+      pos = Math.max(pos, filePosition.get(r.rowNumber) ?? 0);
+    }
+    if (!pos || !fileId) return;
+    setReviewedPos((cur) => Math.max(cur, pos));
+    void reportReviewed(fileId, pos).then((p) => setReviewedPos((cur) => Math.max(cur, p)));
+  }
   // Queue: pending products in search order (file order); the one being searched is extActivity.row
   const queueAheadOf = new Map<number, number>();
   {
@@ -3036,6 +3127,7 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
               <button type="button" className="primary-button start-button side-wide" onClick={() => { const resume = canResume; setCanResume(false); void startMatching(undefined, undefined, { resume }); }} disabled={!source || isParsing || queueSize === 0}
                 title={canResume ? "Carry on with the file: products already searched are shown from the saved results, only the rest are searched" : undefined}>
                 {canResume ? `Resume search (${results.filter((r) => r.status === "pending" || /not searched/i.test(r.message || "")).length} left)`
+                  : resumeAt?.next && !optStartRow && !optForce && !optRefresh ? `Start search · carry on from product ${resumeAt.next}`
                   : `Start search${source && queueSize > 0 ? ` · products ${Math.min(Math.max(1, parseInt(optStartRow, 10) || 1), fileProducts.length)}–${fileProducts.length}${optForce ? " · all fresh" : optRefresh ? ` · refresh > ${optRefreshDays || 0} days` : ""}` : ""}`} <ArrowRight size={17} />
               </button>
               </>
@@ -3045,6 +3137,12 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
               <p className="side-muted warn-text" role="status">
                 The Chrome extension is still running a search started before this page was reloaded ({orphanRun.done} of {orphanRun.total}).{" "}
                 {orphanRun.stopping ? "Stopping…" : <button type="button" className="pc-linkbtn" onClick={() => window.postMessage({ source: "finder-page", type: "FINDER_STOP" }, window.location.origin)}>Stop it</button>}
+              </p>
+            ) : null}
+            {resumeAt && !isRunning ? (
+              <p className="side-muted resume-note" role="status">
+                <b>{resumeAt.searched} of {resumeAt.total}</b> products searched before: their saved results are shown.{" "}
+                {resumeAt.next ? <>Start search carries on from product {resumeAt.next}.</> : "Every product has been searched."}
               </p>
             ) : null}
             {errorMessage ? <p className="inline-error" role="alert">{errorMessage}</p> : null}
@@ -3064,7 +3162,7 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
               </div>
               <span className="side-muted">{results.filter((r, i) => r.status !== "pending" && profitableFlags[i]).length} of {results.length} products have a profitable match ({gbp(minProfitOf(profitSettings))}+ per unit)</span>
               <strong className="side-label">Google Sheet</strong>
-              <SheetSaver rows={() => sheetRowsFor(results, source, profitSettings, regalCosts, regalSheet)} savedKeys={savedKeys} onSaved={markSaved}
+              <SheetSaver rows={() => sheetRowsFor(results, source, profitSettings, regalCosts, regalSheet)} savedKeys={savedKeys} onSaved={(keys) => { markSaved(keys); noteReviewed(keys); }}
                 cfg={sheetCfg} onOpenSettings={() => setSettingsOpen(true)} />
               <button type="button" className="secondary-button export-button side-wide" onClick={() => downloadSelected(results, uploadedFile?.name ?? source?.fileName ?? "amazon-matches", profitSettings, regalCosts)} disabled={!selectedTotal}>
                 <Download size={15} aria-hidden="true" /> Download ticked ({selectedTotal})
@@ -3115,7 +3213,12 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
               <div className="finder-main-head">
                 <h1>Results</h1>
                 <span>{results.length} {results.length === 1 ? "product" : "products"}{uploadedFile ? ` · ${uploadedFile.name}` : source ? ` · ${source.fileName}` : ""}</span>
-                <span>{results.filter((r) => r.status !== "pending").length} searched · {notFoundCount} without a match · {selectedTotal} ticked</span>
+                <span>{results.filter(wasSearched).length} searched · {notFoundCount} without a match · {selectedTotal} ticked</span>
+                {reviewedPos ? (
+                  <button type="button" className="pc-small-btn" onClick={() => jumpTo(reviewedPos)} title="The furthest product you saved to the Google Sheet from this file">
+                    Jump to product {reviewedPos} (where you left off)
+                  </button>
+                ) : null}
               </div>
               <div className="amazon-results-list">
               {visibleResults.map((result, resultIndex) => (
