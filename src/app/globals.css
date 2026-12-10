@@ -2677,3 +2677,6 @@ a.row-note { display: inline-flex; align-items: center; gap: 2px; font-size: 11p
 .side-brands summary { cursor: pointer; font-weight: 700; }
 .side-brand-row { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px; padding: 6px 0; border-top: 1px solid #e2e8f0; }
 .side-brand-row .pc-small-btn { margin-left: 4px; }
+/* Search options (owner, 10 Dec 2026) */
+.search-options label { display: flex; align-items: center; gap: 6px; margin: 6px 0; font-size: 13px; }
+.search-options input[type="number"] { width: 72px; padding: 3px 6px; border: 1px solid #cbd5e1; border-radius: 6px; }
