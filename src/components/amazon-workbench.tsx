@@ -41,6 +41,7 @@ import { getApiErrorMessage } from "@/lib/amazon-api-errors";
 import { verifyAmazonCandidates, updateAmazonTitleMatch } from "@/lib/amazon-visual-matching";
 import { normalizeEan, parseSpreadsheet } from "@/lib/spreadsheet";
 import { checkedKey, lookupChecked, markChecked } from "@/lib/checked";
+import { lookupAdded, removeAdded, saveAdded, type AddedMatch } from "@/lib/added-matches";
 import { SavedFiles } from "@/components/saved-files";
 import { loadFileInfo, reportProgress, reportReviewed, saveFileInfo, type SavedFile } from "@/lib/saved-files";
 import { brandInTitle, buildVariantIndex, dictionaryReady, highlightParts, importantWords, loadDictionary, matchTitle, type TitleMatch, type VariantIndex } from "@/lib/title-match";
@@ -241,6 +242,31 @@ async function readImageLabelText(
     };
   }
 }
+
+// A listing added to the matches by hand ("Add as a match", owner 8 Dec 2026): it gets the normal profit working
+// (units of the supplier's product in the listing + price) and is selected, ready for the sheet. If the row's own
+// search has the listing too (Other sizes, Other variants), its fresh title, photo and price are used.
+function withAdded(result: AmazonMatchRow, o: OtherSizeListing, units: number, price: number): AmazonMatchRow {
+  const fresh = (result.otherSizes ?? []).find((x) => x.asin === o.asin);
+  const freshC = result.candidates.find((c) => c.asin === o.asin && !c.addedByYou);
+  const title = fresh?.title || freshC?.amazonTitle || freshC?.title || o.title;
+  const candidate: AmazonSearchCandidate = {
+    asin: o.asin, title, amazonTitle: title, imageUrl: fresh?.image || freshC?.imageUrl || o.image,
+    productUrl: fresh?.url || freshC?.productUrl || o.url || `https://www.amazon.co.uk/dp/${o.asin}`, price: fresh?.price || freshC?.price || o.price,
+    tier: "high", reason: "Added by you", titleScore: o.titleHit, eanMatch: false, brandMatch: true, sizeMatch: true,
+    amazonPackCount: units, packCount: units, titleHit: o.titleHit, searchedBy: "added by you", bought: fresh?.bought || freshC?.bought || o.bought, addedByYou: true,
+  };
+  const key = candidateKeyOf(candidate);
+  return {
+    ...result,
+    candidates: [...result.candidates.filter((c) => c.asin !== o.asin), candidate],
+    otherSizes: (result.otherSizes ?? []).filter((x) => x.asin !== o.asin),
+    overrides: { ...(result.overrides ?? {}), [key]: { ...(result.overrides?.[key] ?? {}), units, price: price > 0 ? price : undefined } },
+    selectedCandidateKeys: [...new Set([...(result.selectedCandidateKeys ?? []), key])],
+  };
+}
+const applyAdded = (result: AmazonMatchRow, added: AddedMatch[] | undefined) =>
+  (added ?? []).reduce((r, m) => withAdded(r, m.listing, m.units, m.price), result);
 
 // A product with a search result (found or not); "Not searched…" rows are waiting for a search
 const wasSearched = (r: AmazonMatchRow) => r.status !== "pending" && !/^not searched/i.test(r.message || "");
@@ -1991,6 +2017,9 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
   const extRun = useRef<{ byRow: Map<number, MappedProduct[]> } | null>(null);
   // "Already checked" register (Neon, /api/checked): products of the current run by row, to mark them once searched
   const checkRun = useRef<Map<number, MappedProduct>>(new Map());
+  // Listings added by hand, by product key (Neon, /api/added-matches): put back in place on every load and search
+  const addedRef = useRef<Map<string, AddedMatch[]>>(new Map());
+  const addedFor = (rowNumber: number) => { const p = checkRun.current.get(rowNumber); return p ? addedRef.current.get(checkedKey(p)) : undefined; };
   const [skippedBefore, setSkippedBefore] = useState(0);
   const [extActivity, setExtActivity] = useState<{ row: number; text: string; waitUntil: number; step: number } | null>(null);
   const [lastNewsAt, setLastNewsAt] = useState(0); // last FINDER_PROGRESS from the extension
@@ -2079,6 +2108,7 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
           for (const r of rows) { const src = current.find((row) => row.rowNumber === r.rowNumber); if (src) byKey.set(src.key, r); }
           return current.map((row) => {
             let r = byKey.get(row.key);
+            if (r) r = applyAdded(r, addedFor(row.rowNumber));
             const added = r ? row.candidates.filter((c) => c.addedByYou && !r!.candidates.some((x) => x.asin === c.asin)) : [];
             if (r && added.length) r = { ...r, candidates: [...r.candidates, ...added], otherSizes: (r.otherSizes ?? []).filter((o) => !added.some((c) => c.asin === o.asin)) };
             return r ? { ...r, rowNumber: row.rowNumber, key: row.key, cost: row.cost, costIsUnit: row.costIsUnit, weightKg: row.weightKg, supplierSite: row.supplierSite, supplierImageFrom: row.supplierImageFrom, regalImageUrl: row.regalImageUrl || r.regalImageUrl, selectedCandidateKeys: row.selectedCandidateKeys, overrides: row.overrides } : row;
@@ -2199,12 +2229,14 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
     setReviewedPos(0);
     const fileAll = mappedProducts(src, map).filter((p) => p.title || p.ean);
     if (!fileAll.length) return;
-    const [look, pos] = await Promise.all([lookupChecked([...new Set(fileAll.map(checkedKey))]), lastSaved]);
+    const [look, pos, added] = await Promise.all([lookupChecked([...new Set(fileAll.map(checkedKey))]), lastSaved, lookupAdded(fileAll)]);
     if (token !== loadToken.current) return; // another file was loaded meanwhile
+    addedRef.current = added;
     setReviewedPos(pos);
     const rows = fileAll.map((p) => {
       const hit = look.found.get(checkedKey(p));
-      return (hit && savedRowFor(p, hit)) || { ...emptyRow(p, "error", "Not searched yet."), regalImageUrl: p.regalImageUrl };
+      const r = hit && savedRowFor(p, hit);
+      return r ? applyAdded(r, added.get(checkedKey(p))) : { ...emptyRow(p, "error", "Not searched yet."), regalImageUrl: p.regalImageUrl };
     });
     const searched = rows.filter(wasSearched).length;
     if (!searched) return; // a new file: nothing to show before Start
@@ -2377,13 +2409,14 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
       // saved result is shown instead (owner, 5 Dec 2026), so a dropped connection or a Stop never loses a product.
       if (opts.skipChecked !== false && fileAll.length) {
         setExtStatus("Checking which products were searched before…");
-        const look = await lookupChecked([...new Set(fileAll.map(checkedKey))]);
+        const [look, added] = await Promise.all([lookupChecked([...new Set(fileAll.map(checkedKey))]), lookupAdded(fileAll)]);
+        addedRef.current = added;
         if (look.note) setCheckedNote(`Could not check earlier searches (${look.note}), so every product is searched.`);
         for (const p of fileAll) {
           const hit = look.found.get(checkedKey(p));
           if (!hit || (freshSince && hit.checkedAt < freshSince)) continue;
           const r = savedRowFor(p, hit);
-          if (r) saved.set(p.rowNumber, r);
+          if (r) saved.set(p.rowNumber, applyAdded(r, added.get(checkedKey(p))));
         }
         all = fileAll.filter((p) => !saved.has(p.rowNumber));
         setSkippedBefore(uniqueProducts(fileAll).length - uniqueProducts(all).length);
@@ -2839,28 +2872,24 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
     }));
   }
 
-  // "Other sizes" listing checked by eye and added to the matches (owner, 8 Dec 2026): it gets the normal profit
-  // working (units of the supplier's product in the listing + price) and is selected, ready for the sheet.
+  // "Other sizes" / "Other variants" listing checked by eye and added to the matches (owner, 8 Dec 2026); kept in Neon so
+  // it is back in place on the next load of the file (owner, 10 Dec 2026)
   function addOtherAsMatch(rowNumber: number, o: OtherSizeListing, units: number, price: number) {
-    setResults((current) => current.map((result) => {
-      if (result.rowNumber !== rowNumber) return result;
-      const candidate: AmazonSearchCandidate = {
-        asin: o.asin, title: o.title, amazonTitle: o.title, imageUrl: o.image, productUrl: o.url || `https://www.amazon.co.uk/dp/${o.asin}`, price: o.price,
-        tier: "high", reason: "Added by you from Other sizes", titleScore: o.titleHit, eanMatch: false, brandMatch: true, sizeMatch: true,
-        amazonPackCount: units, packCount: units, titleHit: o.titleHit, searchedBy: "added by you (other size)", bought: o.bought, addedByYou: true,
-      };
-      const key = candidateKeyOf(candidate);
-      return {
-        ...result,
-        candidates: [...result.candidates.filter((c) => c.asin !== o.asin), candidate],
-        otherSizes: (result.otherSizes ?? []).filter((x) => x.asin !== o.asin),
-        overrides: { ...(result.overrides ?? {}), [key]: { ...(result.overrides?.[key] ?? {}), units, price: price > 0 ? price : undefined } },
-        selectedCandidateKeys: [...new Set([...(result.selectedCandidateKeys ?? []), key])],
-      };
-    }));
+    setResults((current) => current.map((result) => (result.rowNumber === rowNumber ? withAdded(result, o, units, price) : result)));
+    const p = checkRun.current.get(rowNumber);
+    if (!p) return;
+    const k = checkedKey(p), m: AddedMatch = { asin: o.asin, units, price, listing: o };
+    addedRef.current.set(k, [...(addedRef.current.get(k) ?? []).filter((x) => x.asin !== o.asin), m]);
+    saveAdded(p, m);
   }
 
   function removeAddedMatch(rowNumber: number, asin: string) {
+    const p = checkRun.current.get(rowNumber);
+    if (p) {
+      const k = checkedKey(p);
+      addedRef.current.set(k, (addedRef.current.get(k) ?? []).filter((x) => x.asin !== asin));
+      removeAdded(p, asin);
+    }
     setResults((current) => current.map((result) => {
       if (result.rowNumber !== rowNumber) return result;
       const c = result.candidates.find((x) => x.asin === asin && x.addedByYou);
