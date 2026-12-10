@@ -1974,6 +1974,8 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
   const [skippedBefore, setSkippedBefore] = useState(0);
   const [extActivity, setExtActivity] = useState<{ row: number; text: string; waitUntil: number } | null>(null);
   const [checkedNote, setCheckedNote] = useState("");
+  const pageStarted = useRef(false); // this page sent FINDER_START (progress from other runs is not ours)
+  const [orphanRun, setOrphanRun] = useState<{ done: number; total: number; stopping: boolean } | null>(null);
   // Title words: English dictionary + the supplier list's products by brand (owner, 8 Dec 2026)
   const [titleTick, setTitleTick] = useState(0);
   const [sheetTitles, setSheetTitles] = useState<string[]>([]);
@@ -2062,6 +2064,13 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
       if (m.type === "FINDER_ERROR" && segRun.current) { const seg = segRun.current; segRun.current = null; seg.resolve("error"); }
       if (m.type === "FINDER_PROGRESS") {
         const state = String(m.state || "");
+        // A search this page did not start (still running in the extension from before a reload): never turns the
+        // Start button into Stop; shown as a note with its own Stop link (owner, 10 Dec 2026).
+        if (!pageStarted.current) {
+          setOrphanRun(state === "running" || state === "stopping" ? { done: Number(m.done || 0), total: Number(m.total || 0), stopping: state === "stopping" } : null);
+          return;
+        }
+        if (state !== "running" && state !== "stopping" && !segRun.current) pageStarted.current = false;
         const seg = segRun.current;
         const done = Number(m.done || 0) + (seg?.offset ?? 0), total = seg?.total ?? Number(m.total || 0);
         setProgress({ completed: done, total, activeProducts: m.current ? [{ key: "ext", title: String(m.current), stage: "search" }] : [] });
@@ -2205,6 +2214,7 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
       setErrorMessage("The Chrome extension did not answer. Reload this page (Ctrl+F5) and try again.");
       setResults((cur) => cur.map((r) => (r.status === "pending" ? { ...r, status: "error", message: "Not searched: the Chrome extension did not answer." } : r)));
     }, 60000);
+    pageStarted.current = true;
     window.postMessage({
       source: "finder-page", type: "FINDER_START",
       products: [{ row: p.rowNumber, title: p.title, size: p.size, pack: p.pack, ean: p.ean, image: p.regalImageUrl || row.regalImageUrl, brand: p.brand, cost: p.cost ?? "" }],
@@ -2308,6 +2318,7 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
           setResults((cur) => cur.map((row) => (row.status === "pending" ? { ...row, status: "error", message: "Not searched: the Chrome extension did not answer." } : row)));
           resolve("error");
         }, 60000); // the extension answers once its Amazon tab has loaded (it gives up itself after 45 s)
+        pageStarted.current = true;
         window.postMessage({
           source: "finder-page", type: "FINDER_START",
           products: batch.map((p) => ({ row: p.rowNumber, title: p.title, size: p.size, pack: p.pack, ean: p.ean, image: p.regalImageUrl, brand: p.brand, cost: p.cost ?? "" })),
@@ -2967,6 +2978,12 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
               </>
             )}
             {!extVersion && !serverSearch ? <p className="side-muted warn-text">Install the Product Finder Chrome extension, then reload this page.</p> : null}
+            {orphanRun && !isRunning ? (
+              <p className="side-muted warn-text" role="status">
+                The Chrome extension is still running a search started before this page was reloaded ({orphanRun.done} of {orphanRun.total}).{" "}
+                {orphanRun.stopping ? "Stopping…" : <button type="button" className="pc-linkbtn" onClick={() => window.postMessage({ source: "finder-page", type: "FINDER_STOP" }, window.location.origin)}>Stop it</button>}
+              </p>
+            ) : null}
             {errorMessage ? <p className="inline-error" role="alert">{errorMessage}</p> : null}
             {!serverSearch && !isRunning && extStatus ? <p className="side-muted" role="status"><b>{extStatus}</b></p> : null}
             {!serverSearch && skippedBefore ? <p className="side-muted">{skippedBefore} product(s) searched before with the same EAN, title, size, pack and brand: saved results shown, not searched again. Use Search again on a product for fresh prices.</p> : null}

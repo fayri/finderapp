@@ -37,7 +37,7 @@ export function SavedFiles({ page, refreshKey, activeId, onOpen, disabled }: {
                 </span>
               </div>
               <div className="sf-actions">
-                <button type="button" className="pc-small-btn" disabled={disabled || f.id === activeId} onClick={() => onOpen(f)}>{f.id === activeId ? "Open" : "Open"}</button>
+                <button type="button" className="pc-small-btn" disabled={disabled || f.id === activeId} onClick={() => onOpen(f)}>{f.id === activeId ? "Loaded" : "Load file"}</button>
                 <button type="button" className="pc-linkbtn" disabled={disabled}
                   onClick={async () => { if (!window.confirm(`Remove "${f.name}" from the list? Its search results stay saved.`)) return; await hideFile(f.id); setFiles((cur) => (cur ?? []).filter((x) => x.id !== f.id)); }}>Remove</button>
               </div>
