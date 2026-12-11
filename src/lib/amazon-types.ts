@@ -21,6 +21,7 @@ export type AmazonVisualVerdict = "strong" | "possible" | "different" | "uncerta
 export interface AmazonSearchCandidate {
   asin: string;
   addedByYou?: boolean;
+  sizeFrom?: string; // the size was read on the product page (title has none), e.g. "product page: Volume: 50 ml"
   brandOnPage?: string; soldBy?: string; offers?: number; sellerChecked?: boolean; sellerError?: string; // from the product page (private label) // moved from "Other sizes" into the matches by the owner after checking it by eye
   bought?: string; // Amazon's "100+ bought in past month" label, when the search card shows it
   title: string;
@@ -121,4 +122,5 @@ export interface OtherSizeListing {
   price: string;
   titleHit: number;
   bought?: string; // Amazon's "100+ bought in past month" label, when the search card shows it
+  pageSize?: string; // size read on the listing's product page ("Volume: 50 ml"), when its title has none
 }

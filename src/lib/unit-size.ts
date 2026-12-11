@@ -51,3 +51,21 @@ export function unitCheck(unit: Measure | null, supplierSize: string, amazonTitl
   }
   return "other";
 }
+
+/** The supplier's size ("50ml", "500g", "6pk") found in product-page details ("Volume: 50 ml · Number of items: 6").
+ *  Weight and volume within 5%; a count size matches "N count/pack/pieces". */
+export function sizeInText(supplierSize: string, text: string): boolean {
+  const want = measures(supplierSize).filter((m) => m.kind !== "sht");
+  if (want.length) return measures(text).some((m) => m.kind === want[0].kind && near(m.value, want[0].value));
+  const n = countOf(supplierSize);
+  if (!n) return false;
+  return new RegExp(`(^|[^0-9.])${n}\\s*(count|ct|pack|pk|pieces|pcs|items?)\\b`, "i").test(text || "");
+}
+
+/** Does the title name any size of the supplier's kind (weight/volume, or a count)? */
+export function titleHasSize(supplierSize: string, title: string): boolean {
+  const want = measures(supplierSize);
+  if (want.length) return measures(title).some((m) => m.kind === want[0].kind);
+  if (!countOf(supplierSize)) return true; // size not understood: nothing to check
+  return /\d+\s*(x\b|-?\s*(pk|pack|packs|pcs|pieces|count|ct|rolls?|tablets?|wipes|sheets?|bags?|pods|capsules?|pads?|bars?)\b)|pack of \d+/i.test(title || "");
+}

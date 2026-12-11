@@ -1,7 +1,9 @@
 // Who sells each Amazon listing (owner, 8 Dec 2026: private-label listings are skipped), kept in the owner's Neon
 // Postgres so a listing's product page is read at most once every 30 days.
 //   POST {action:"get", asins:[...]}  -> {ok, checks:{ASIN:{brand, soldBy, offers}}}
-//   POST {action:"put", items:[{asin, brand, soldBy, offers}]} -> {ok}
+//   POST {action:"put", items:[{asin, brand, soldBy, offers, hasSize?, sizeText?, units?, price?}]} -> {ok}
+// Since 11 Dec 2026 the product page's size ("Volume: 50 ml"), number of items and price are kept too (hasSize), so a
+// listing whose title has no size is checked once and placed in the right tab on every load.
 import { neon } from "@neondatabase/serverless";
 
 export const maxDuration = 30;
@@ -18,7 +20,11 @@ function sql() {
       sold_by text not null default '',
       offers integer not null default 0,
       checked_at timestamptz not null default now()
-    )`.catch((e) => { ready = null; throw e; });
+    )`.then(() => q`alter table seller_checks add column if not exists has_size boolean not null default false`)
+      .then(() => q`alter table seller_checks add column if not exists size_text text not null default ''`)
+      .then(() => q`alter table seller_checks add column if not exists units integer not null default 0`)
+      .then(() => q`alter table seller_checks add column if not exists page_price text not null default ''`)
+      .catch((e) => { ready = null; throw e; });
   }
   return { q, ready };
 }
@@ -36,18 +42,25 @@ export async function POST(req: Request) {
     if (body.action === "get") {
       const asins = (Array.isArray(body.asins) ? body.asins : []).map((a) => str(a, 10)).filter(isAsin).slice(0, 1000);
       if (!asins.length) return Response.json({ ok: true, checks: {} });
-      const rows = (await q`select asin, brand, sold_by, offers from seller_checks
-        where asin = any(${asins}::text[]) and checked_at > now() - interval '30 days'`) as Array<{ asin: string; brand: string; sold_by: string; offers: number }>;
-      return Response.json({ ok: true, checks: Object.fromEntries(rows.map((r) => [r.asin, { brand: r.brand, soldBy: r.sold_by, offers: r.offers }])) });
+      const rows = (await q`select asin, brand, sold_by, offers, has_size, size_text, units, page_price from seller_checks
+        where asin = any(${asins}::text[]) and checked_at > now() - interval '30 days'`) as Array<{ asin: string; brand: string; sold_by: string; offers: number;
+        has_size: boolean; size_text: string; units: number; page_price: string }>;
+      return Response.json({ ok: true, checks: Object.fromEntries(rows.map((r) => [r.asin, { brand: r.brand, soldBy: r.sold_by, offers: r.offers,
+        ...(r.has_size ? { hasSize: true, sizeText: r.size_text, units: r.units, price: r.page_price } : {}) }])) });
     }
     if (body.action === "put") {
       const items = (Array.isArray(body.items) ? body.items : []).slice(0, 500) as Array<Record<string, unknown>>;
       for (const i of items) {
         const asin = str(i.asin, 10);
         if (!isAsin(asin)) continue;
-        await q`insert into seller_checks (asin, brand, sold_by, offers, checked_at)
-          values (${asin}, ${str(i.brand, 120)}, ${str(i.soldBy, 120)}, ${Math.max(0, Math.min(999, Number(i.offers) || 0))}, now())
-          on conflict (asin) do update set brand = excluded.brand, sold_by = excluded.sold_by, offers = excluded.offers, checked_at = now()`;
+        await q`insert into seller_checks (asin, brand, sold_by, offers, checked_at, has_size, size_text, units, page_price)
+          values (${asin}, ${str(i.brand, 120)}, ${str(i.soldBy, 120)}, ${Math.max(0, Math.min(999, Number(i.offers) || 0))}, now(),
+            ${!!i.hasSize}, ${str(i.sizeText, 200)}, ${Math.max(0, Math.min(1000, Math.floor(Number(i.units) || 0)))}, ${str(i.price, 40)})
+          on conflict (asin) do update set brand = excluded.brand, sold_by = excluded.sold_by, offers = excluded.offers, checked_at = now(),
+            has_size = excluded.has_size or seller_checks.has_size,
+            size_text = case when excluded.has_size then excluded.size_text else seller_checks.size_text end,
+            units = case when excluded.has_size then excluded.units else seller_checks.units end,
+            page_price = case when excluded.has_size then excluded.page_price else seller_checks.page_price end`;
       }
       return Response.json({ ok: true });
     }

@@ -49,7 +49,26 @@ function finderRun(PRODUCTS, BRANDS, OPTS) {
     const pageText = ((doc.body && doc.body.textContent) || "").replace(/\s+/g, " ");
     const nOffers = pageText.match(/New \((\d+)\) from/i) || pageText.match(/Other sellers on Amazon\s*\(?(\d+)/i) || pageText.match(/(\d+)\s+(?:new\s+)?offers? from/i);
     const offers = nOffers ? +nOffers[1] : soldBy ? 1 : 0;
-    return { price, category, breadcrumb, image, brand: brand.slice(0, 80), soldBy, offers, sellerChecked: true };
+    // Size and number of items from the product details (owner, 11 Dec 2026: a title without its size, e.g. "LOreal Men
+    // Expert Roll-On Magnesium Defence", is checked on its product page): "Volume: 50 Millilitres", "Number of items: 6"
+    const facts = [];
+    for (const tr of doc.querySelectorAll("#productOverview_feature_div tr, #poExpander tr, #productDetails_techSpec_section_1 tr, #productDetails_detailBullets_sections1 tr, #technicalSpecifications_section_1 tr"))
+      facts.push([(tr.querySelector("th, td") || {}).textContent || "", ((tr.querySelectorAll("td")[tr.querySelector("th") ? 0 : 1]) || {}).textContent || ""]);
+    for (const li of doc.querySelectorAll("#detailBullets_feature_div li")) {
+      const b = li.querySelector(".a-text-bold");
+      if (b) facts.push([b.textContent || "", (li.textContent || "").replace(b.textContent || "", "")]);
+    }
+    const unitWord = (t) => t.replace(/\b(millilit(?:re|er)s?)\b/gi, "ml").replace(/\b(centilit(?:re|er)s?)\b/gi, "cl").replace(/\b(lit(?:re|er)s?)\b/gi, "l")
+      .replace(/\b(grams?|grammes?)\b/gi, "g").replace(/\b(kilograms?|kilos?)\b/gi, "kg").replace(/\b(fluid ounces?|fl oz|ounces?)\b/gi, "oz");
+    const sizeParts = [];
+    let units = 0;
+    for (const [label0, value0] of facts) {
+      const label = label0.replace(/[\s:\u200e\u200f]+/g, " ").trim().toLowerCase(), value = value0.replace(/[\s\u200e\u200f]+/g, " ").trim();
+      if (!value) continue;
+      if (/^(volume|item volume|capacity|size|net quantity|units|net content|liquid volume)$/.test(label) && /\d/.test(value) && sizeParts.length < 4) sizeParts.push(`${label0.trim().replace(/[:\s\u200e\u200f]+$/, "")}: ${unitWord(value)}`);
+      if (/^(number of items|item package quantity|unit count|number of pieces)$/.test(label)) { const n = parseInt(value, 10); if (n > 0 && !/ml|g\b|litre|gram/i.test(value)) units = Math.max(units, n); }
+    }
+    return { price, category, breadcrumb, image, brand: brand.slice(0, 80), soldBy, offers, sellerChecked: true, sizeText: sizeParts.join(" · ").slice(0, 200), units };
   }
   if (window.__finder && window.__finder.state === "running") return "already running";
 
@@ -299,8 +318,22 @@ function finderRun(PRODUCTS, BRANDS, OPTS) {
     return { cards, pages, amazonNoResults };
   }
 
+  // A title that names no size of the supplier's kind (volume, weight or count)
+  function hasSizeInfo(sz, title) {
+    const t = (title || "").toLowerCase();
+    if (sz.kind === "unchecked") return true;
+    if (sz.kind === "count") return new RegExp(`\\d+\\s*(x\\b|-?\\s*(${COUNT_WORDS})\\b)|pack of \\d+|\\(\\d+\\)`).test(t);
+    return /\d+(?:[.,]\d+)?\s*(ml|cl|ltr|litre|liter|l|kg|g|oz)\b/.test(t);
+  }
+  const pageMemo = new Map(); // product pages read in this run, by ASIN
   // Product page: £ price, category (breadcrumb, for the referral fee) and the large photo.
   async function productDetails(asin) {
+    if (pageMemo.has(asin)) return pageMemo.get(asin);
+    const d = await productDetailsRead(asin);
+    pageMemo.set(asin, d);
+    return d;
+  }
+  async function productDetailsRead(asin) {
     const doc = await get(`/dp/${asin}`);
     const d = finderReadDetails(doc);
     if (!d.price) {
@@ -380,15 +413,33 @@ function finderRun(PRODUCTS, BRANDS, OPTS) {
       }
       out.searches.push({ stage: "brand+title (any size, for other sizes)", query: anySize, pages: r.pages, amazonNoResults: r.amazonNoResults, listings: r.cards.length, brandAndSizeMatches: kept, closeTitleMatches: close });
     }
+    // Close listings whose title gives no size (owner, 11 Dec 2026): right brand, most of the title words, but the size
+    // is not in the title. Their product page is read (at most 5 per product) and they count as matches when its
+    // details show the supplier's size.
+    let sizeReads = 0;
+    for (const o of [...others.values()].sort((a, b) => b.titleHit - a.titleHit)) {
+      if (o.titleHit < CLOSE || hasSizeInfo(sz, o.title) || found.has(o.asin) || sizeReads >= 5) continue;
+      sizeReads++;
+      say(`Reading the product page of ${o.asin}: its title has no size`);
+      const d = await productDetails(o.asin);
+      o.pageSize = d.sizeText || "no size on the product page";
+      if (!o.price && d.price) o.price = d.price;
+      if (!d.sizeText || !sizeMatches(sz, d.sizeText)) continue;
+      found.set(o.asin, { ...o, searchedBy: "product page size", sizeFrom: `product page: ${d.sizeText}`,
+        packCount: d.units > 1 ? d.units : piecesFor(o.title, sz), price: o.price, priceSource: o.price ? (d.priceFrom || "product page") : "",
+        category: d.category, categorySource: d.category ? (d.category === d.breadcrumb ? "product page breadcrumb" : "Best Sellers Rank") : "",
+        imageLarge: d.image, brandOnPage: d.brand, soldBy: d.soldBy, offers: d.offers, sellerChecked: !!d.sellerChecked });
+    }
     const list = [...found.values()];
     list.sort((a, b) => b.titleHit - a.titleHit || (a.sponsored - b.sponsored));
     // Product page for the closest match (category for the fee, large photo) and for every listing without a £ price.
     // Product pages: the closest match (category, big photo) and at most 4 more listings without a price; the rest keep
     // their "Get price" button (owner, 3 Dec: one product with 30+ unpriced listings took minutes before any result).
-    let unpricedRead = 0;
+    // Close matches without a price are always read (up to 8): the price decides (owner, 11 Dec 2026)
+    let unpricedRead = 0, closeRead = 0;
     for (const [i, c] of list.entries()) {
       if (i > 0 && c.price) continue;
-      if (i > 0 && ++unpricedRead > 4) continue;
+      if (i > 0 && (c.titleHit >= CLOSE ? ++closeRead > 8 : ++unpricedRead > 4)) continue;
       const d = await productDetails(c.asin);
       if (!c.price) { c.price = d.price; c.priceSource = d.price ? (d.priceFrom || "product page") : "no £ price on the product page or other buying options"; }
       if (d.category) { c.category = d.category; c.categorySource = d.category === d.breadcrumb ? "product page breadcrumb" : "Best Sellers Rank"; c.breadcrumb = d.breadcrumb; }
@@ -494,7 +545,26 @@ async function finderDetails(asins) {
     const pageText = ((doc.body && doc.body.textContent) || "").replace(/\s+/g, " ");
     const nOffers = pageText.match(/New \((\d+)\) from/i) || pageText.match(/Other sellers on Amazon\s*\(?(\d+)/i) || pageText.match(/(\d+)\s+(?:new\s+)?offers? from/i);
     const offers = nOffers ? +nOffers[1] : soldBy ? 1 : 0;
-    return { price, category, breadcrumb, image, brand: brand.slice(0, 80), soldBy, offers, sellerChecked: true };
+    // Size and number of items from the product details (owner, 11 Dec 2026: a title without its size, e.g. "LOreal Men
+    // Expert Roll-On Magnesium Defence", is checked on its product page): "Volume: 50 Millilitres", "Number of items: 6"
+    const facts = [];
+    for (const tr of doc.querySelectorAll("#productOverview_feature_div tr, #poExpander tr, #productDetails_techSpec_section_1 tr, #productDetails_detailBullets_sections1 tr, #technicalSpecifications_section_1 tr"))
+      facts.push([(tr.querySelector("th, td") || {}).textContent || "", ((tr.querySelectorAll("td")[tr.querySelector("th") ? 0 : 1]) || {}).textContent || ""]);
+    for (const li of doc.querySelectorAll("#detailBullets_feature_div li")) {
+      const b = li.querySelector(".a-text-bold");
+      if (b) facts.push([b.textContent || "", (li.textContent || "").replace(b.textContent || "", "")]);
+    }
+    const unitWord = (t) => t.replace(/\b(millilit(?:re|er)s?)\b/gi, "ml").replace(/\b(centilit(?:re|er)s?)\b/gi, "cl").replace(/\b(lit(?:re|er)s?)\b/gi, "l")
+      .replace(/\b(grams?|grammes?)\b/gi, "g").replace(/\b(kilograms?|kilos?)\b/gi, "kg").replace(/\b(fluid ounces?|fl oz|ounces?)\b/gi, "oz");
+    const sizeParts = [];
+    let units = 0;
+    for (const [label0, value0] of facts) {
+      const label = label0.replace(/[\s:\u200e\u200f]+/g, " ").trim().toLowerCase(), value = value0.replace(/[\s\u200e\u200f]+/g, " ").trim();
+      if (!value) continue;
+      if (/^(volume|item volume|capacity|size|net quantity|units|net content|liquid volume)$/.test(label) && /\d/.test(value) && sizeParts.length < 4) sizeParts.push(`${label0.trim().replace(/[:\s\u200e\u200f]+$/, "")}: ${unitWord(value)}`);
+      if (/^(number of items|item package quantity|unit count|number of pieces)$/.test(label)) { const n = parseInt(value, 10); if (n > 0 && !/ml|g\b|litre|gram/i.test(value)) units = Math.max(units, n); }
+    }
+    return { price, category, breadcrumb, image, brand: brand.slice(0, 80), soldBy, offers, sellerChecked: true, sizeText: sizeParts.join(" · ").slice(0, 200), units };
   }
   const out = {};
   for (const [i, asin] of asins.entries()) {
