@@ -2027,6 +2027,18 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
   const stepOf = useRef({ row: 0, base: 0 }); // Amazon requests made before the current product started
   const runKind = useRef<"file" | "again">("file");
   const runId = useRef(0);
+  // The top bar's real height (owner, 11 Dec 2026: the progress bar hid under it, which is at least 78 px tall and
+  // grows when it wraps): the panel and the progress bar stick just below it.
+  const topbarRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const el = topbarRef.current;
+    if (!el) return;
+    const set = () => document.documentElement.style.setProperty("--finder-top", `${Math.ceil(el.getBoundingClientRect().height)}px`);
+    set();
+    const ro = new ResizeObserver(set);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
   const autoResume = useRef<() => void>(() => {});
   const startMatchingRef = useRef<(s?: ParsedSource, m?: ColumnMapping, o?: { skipChecked?: boolean; resume?: boolean }) => Promise<void>>(async () => {});
   const autoResumes = useRef(0); // per Start: a search that stops with an error carries on by itself up to 3 times
@@ -3063,7 +3075,7 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
 
   return (
     <main className={`finder-app${sideOpen ? "" : " side-closed"}`}>
-      <header className="topbar finder-topbar">
+      <header className="topbar finder-topbar" ref={topbarRef}>
         <button type="button" className="finder-toggle" onClick={() => toggleSide()} aria-expanded={sideOpen} aria-controls="finder-side" title={sideOpen ? "Hide the panel" : "Show the panel"}>
           {sideOpen ? <PanelLeftClose size={18} aria-hidden="true" /> : <PanelLeftOpen size={18} aria-hidden="true" />}
           <span>{sideOpen ? "Hide panel" : "Panel"}</span>
