@@ -2576,7 +2576,7 @@ label:focus-visible {
 .finder-toggle:hover { background: #f8fafc; }
 .finder-shell { display: grid; grid-template-columns: 330px minmax(0, 1fr); align-items: start; }
 .finder-app.side-closed .finder-shell { grid-template-columns: minmax(0, 1fr); }
-.finder-side { position: sticky; top: 53px; height: calc(100vh - 53px); overflow-y: auto; background: #fff; border-right: 1px solid #e2e8f0; padding: 10px 12px 40px; display: grid; gap: 8px; align-content: start; }
+.finder-side { position: sticky; top: var(--finder-top, 53px); height: calc(100vh - var(--finder-top, 53px)); overflow-y: auto; background: #fff; border-right: 1px solid #e2e8f0; padding: 10px 12px 40px; display: grid; gap: 8px; align-content: start; }
 .finder-side[hidden] { display: none; }
 .side-section { border: 1px solid #e2e8f0; border-radius: 10px; padding: 10px 12px; background: #fff; display: grid; gap: 8px; }
 .side-section > summary { cursor: pointer; font-size: 14px; font-weight: 800; color: #0f172a; list-style: none; display: flex; justify-content: space-between; }
@@ -2637,7 +2637,7 @@ label:focus-visible {
 .settings-pop section { display: grid; gap: 8px; padding: 12px 0; border-bottom: 1px solid #f1f5f9; }
 .settings-pop h3 { margin: 0; font-size: 13px; font-weight: 800; color: #0f172a; }
 .settings-pop input[type="url"], .settings-pop input[aria-label] { padding: 7px 9px; border: 1px solid #cbd5e1; border-radius: 7px; font-size: 13px; }
-.finder-progress { position: sticky; top: 53px; z-index: 5; display: flex; align-items: center; gap: 12px; background: #fff; border: 1px solid #bbf7d0; border-radius: 10px; padding: 8px 12px; margin: 0 0 12px; font-size: 13px; color: #334155; box-shadow: 0 2px 8px rgba(15, 23, 42, 0.06); }
+.finder-progress { position: sticky; top: calc(var(--finder-top, 53px) + 6px); z-index: 5; display: flex; align-items: center; gap: 12px; background: #fff; border: 1px solid #bbf7d0; border-radius: 10px; padding: 8px 12px; margin: 0 0 12px; font-size: 13px; color: #334155; box-shadow: 0 2px 8px rgba(15, 23, 42, 0.06); }
 .finder-progress-text { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .finder-progress-track { width: 180px; height: 6px; border-radius: 999px; background: #e2e8f0; overflow: hidden; flex-shrink: 0; }
 .finder-progress-track { display: flex; }
@@ -2697,4 +2697,15 @@ a.row-note { display: inline-flex; align-items: center; gap: 2px; font-size: 11p
 
 /* Where you left off (owner, 10 Dec 2026) */
 .resume-note { background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 8px; padding: 6px 8px; }
-.pc-card[id^="product-"] { scroll-margin-top: 110px; }
+.pc-card[id^="product-"] { scroll-margin-top: calc(var(--finder-top, 53px) + 70px); }
+
+/* Extension log (owner, 11 Dec 2026) */
+.ext-log summary { cursor: pointer; font-size: 12px; color: #3b5bdb; }
+.ext-log pre { max-height: 260px; overflow: auto; font-size: 10.5px; line-height: 1.4; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; padding: 6px; white-space: pre-wrap; }
+
+/* Progress bar on narrow windows (owner, 11 Dec 2026): wraps instead of hiding its parts */
+@media (max-width: 1100px) {
+  .finder-progress { flex-wrap: wrap; row-gap: 6px; }
+  .finder-progress-text { flex: 1 1 100%; white-space: normal; }
+  .finder-progress-track { flex: 1 1 auto; width: auto; min-width: 120px; }
+}

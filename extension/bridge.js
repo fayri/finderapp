@@ -13,7 +13,7 @@
     const m = event.data;
     if (!m || m.source !== "finder-page") return;
     if (m.type === "FINDER_PING") return announce();
-    if (m.type === "FINDER_START" || m.type === "FINDER_STOP" || m.type === "FINDER_STATUS" || m.type === "FINDER_DETAILS") {
+    if (m.type === "FINDER_START" || m.type === "FINDER_STOP" || m.type === "FINDER_STATUS" || m.type === "FINDER_DETAILS" || m.type === "FINDER_LOG") {
       const fail = (err) => {
         const text = String((err && err.message) || err);
         // After the extension is reloaded or updated, this page's old bridge is cut off from it.

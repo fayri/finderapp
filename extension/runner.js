@@ -65,7 +65,23 @@ function finderRun(PRODUCTS, BRANDS, OPTS) {
   });
 
   let last = 0;
-  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  // A pause that ends early on Stop (checked every 0.5 s), so Stop never waits out a long pause
+  const sleep = (ms) => new Promise((r) => {
+    const end = Date.now() + ms;
+    const tick = () => { F.beat = Date.now(); if (F.stop || Date.now() >= end) r(); else setTimeout(tick, Math.min(500, end - Date.now())); };
+    tick();
+  });
+  // fetch that gives up after `ms` (owner, 11 Dec 2026: a request that never answers - Wi-Fi drop, sleep - left the
+  // search waiting for ever)
+  async function fetchT(path, init = {}, ms = 30000) {
+    const ctl = new AbortController();
+    const t = setTimeout(() => ctl.abort(new Error(`no answer from Amazon in ${ms / 1000} s`)), ms);
+    try {
+      const res = await fetch(path, { credentials: "include", ...init, signal: ctl.signal });
+      const text = await res.text();
+      return { res, text };
+    } finally { clearTimeout(t); }
+  }
   class Blocked extends Error {}
   // Stop takes effect before the next Amazon request, not only between products (owner, 3 Dec 2026: Stop "was still
   // working" because one product can take several minutes of result pages).
@@ -73,7 +89,7 @@ function finderRun(PRODUCTS, BRANDS, OPTS) {
 
   // What the search is doing right now, shown on the FinderApp page (owner, 7 Dec 2026): F.activity is the step,
   // F.waitUntil (ms) the end of a pause, so the page can count the seconds down.
-  const say = (text, waitMs = 0) => { F.activity = text; F.waitUntil = waitMs ? Date.now() + waitMs : 0; };
+  const say = (text, waitMs = 0) => { F.activity = text; F.waitUntil = waitMs ? Date.now() + waitMs : 0; F.beat = Date.now(); };
   function describe(path) {
     const u = new URL(path, location.origin);
     if (u.pathname === "/s") { const k = u.searchParams.get("k") || ""; return k === "test" ? "Checking the UK delivery address" : `Reading Amazon results page ${u.searchParams.get("page") || 1} for "${k}"`; }
@@ -89,19 +105,23 @@ function finderRun(PRODUCTS, BRANDS, OPTS) {
     if (wait > 0) { say(`Waiting between Amazon requests (${Math.ceil(wait / 1000)} s), next: ${what}`, wait); await sleep(wait); }
     last = Date.now();
     F.requests++;
-    let res;
+    let res, text;
+    // Network drop or no answer (not an Amazon check page): keep trying for up to about 15 minutes, so a short
+    // internet outage or the computer waking from sleep does not end the search (owner, 11 Dec 2026).
+    const WAITS = [10, 20, 30, 60, 60, 120, 120, 180, 180, 180];
     for (let attempt = 0; ; attempt++) {
       say(what);
-      try { res = await fetch(path, { credentials: "include" }); break; }
-      catch (e) { // network drop (not an Amazon check page): wait and try again, 3 times
-        if (attempt >= 3) throw e;
+      try { ({ res, text } = await fetchT(path)); break; }
+      catch (e) {
+        if (F.stop) throw new Stopped("stopped");
+        if (attempt >= WAITS.length) throw new Error(`Amazon could not be reached for 15 minutes (${String(e && e.message || e)})`);
         F.retries = (F.retries || 0) + 1;
-        const ms = [10000, 30000, 60000][attempt];
-        say(`Connection dropped: trying again (${attempt + 1} of 3)`, ms);
+        F.lastNetError = String(e && e.message || e);
+        const ms = WAITS[attempt] * 1000;
+        say(`${navigator.onLine ? "Amazon did not answer" : "Internet connection lost"}: trying again (${attempt + 1} of ${WAITS.length})`, ms);
         await sleep(ms);
       }
     }
-    const text = await res.text();
     const low = text.toLowerCase();
     if (res.url.includes("validateCaptcha") || low.includes("enter the characters you see below") ||
         low.includes("type the characters you see in this image") || low.includes("to discuss automated access to amazon data") ||
@@ -393,13 +413,12 @@ function finderRun(PRODUCTS, BRANDS, OPTS) {
     const doc = await get("/s?k=test");
     const deliver = ((doc.querySelector("#glow-ingress-line2") || {}).textContent || "").trim();
     if (/\b[A-Z]{1,2}\d[A-Z\d]?\s*\d?[A-Z]{0,2}\b/.test(deliver) && !/pakistan|germany|united states/i.test(deliver)) { F.deliver = deliver; return; }
-    const r = await fetch("/portal-migration/hz/glow/get-rendered-address-selections?deviceType=desktop&pageType=Search&actionSource=glow", { credentials: "include" });
-    const t = await r.text();
+    const { text: t } = await fetchT("/portal-migration/hz/glow/get-rendered-address-selections?deviceType=desktop&pageType=Search&actionSource=glow");
     const m = t.match(/anti-csrftoken-a2z[^>]*content="([^"]+)"/) || t.match(/anti-csrftoken-a2z"\s*:\s*"([^"]+)"/);
     if (!m) { F.deliver = `${deliver} (UK address could not be set)`; return; }
     const body = new URLSearchParams({ locationType: "LOCATION_INPUT", zipCode: OPTS.postcode, storeContext: "generic", deviceType: "web",
       pageType: "Search", actionSource: "glow", almBrandId: "undefined" });
-    await fetch("/portal-migration/hz/glow/address-change?actionSource=glow", { method: "POST", credentials: "include",
+    await fetchT("/portal-migration/hz/glow/address-change?actionSource=glow", { method: "POST",
       headers: { "anti-csrftoken-a2z": m[1], "content-type": "application/x-www-form-urlencoded" }, body: body.toString() });
     document.cookie = "i18n-prefs=GBP; domain=.amazon.co.uk; path=/";
     F.deliver = "set to " + OPTS.postcode;
@@ -482,7 +501,7 @@ async function finderDetails(asins) {
     if (!/^[A-Z0-9]{10}$/.test(asin)) continue;
     if (i) await new Promise((r) => setTimeout(r, 3000));
     try {
-      const res = await fetch(`/dp/${asin}`, { credentials: "include" });
+      const res = await fetch(`/dp/${asin}`, { credentials: "include", signal: AbortSignal.timeout(30000) });
       const text = await res.text();
       if (/validateCaptcha|enter the characters you see below|click the button below to continue shopping/i.test(res.url + text.slice(0, 30000))) {
         out[asin] = { error: "Amazon showed a check page" }; break;
@@ -490,7 +509,7 @@ async function finderDetails(asins) {
       out[asin] = finderReadDetails(new DOMParser().parseFromString(text, "text/html"));
       if (!out[asin].price) {
         await new Promise((r) => setTimeout(r, 3000));
-        const aod = await fetch(`/gp/product/ajax/aodAjaxMain/ref=aod_page_1?asin=${asin}&pc=dp&isonlyrenderofferlist=false&pageno=1`, { credentials: "include" });
+        const aod = await fetch(`/gp/product/ajax/aodAjaxMain/ref=aod_page_1?asin=${asin}&pc=dp&isonlyrenderofferlist=false&pageno=1`, { credentials: "include", signal: AbortSignal.timeout(30000) });
         out[asin].price = finderLowestOffer(new DOMParser().parseFromString(await aod.text(), "text/html"));
         if (out[asin].price) out[asin].priceFrom = "other buying options";
       }

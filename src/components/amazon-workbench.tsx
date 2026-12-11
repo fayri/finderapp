@@ -43,7 +43,7 @@ import { normalizeEan, parseSpreadsheet } from "@/lib/spreadsheet";
 import { checkedKey, lookupChecked, markChecked } from "@/lib/checked";
 import { lookupAdded, removeAdded, saveAdded, type AddedMatch } from "@/lib/added-matches";
 import { SavedFiles } from "@/components/saved-files";
-import { loadFileInfo, reportProgress, reportReviewed, saveFileInfo, type SavedFile } from "@/lib/saved-files";
+import { browserId, loadFileInfo, reportProgress, reportReviewed, saveFileInfo, type SavedFile } from "@/lib/saved-files";
 import { brandInTitle, buildVariantIndex, dictionaryReady, highlightParts, importantWords, loadDictionary, matchTitle, type TitleMatch, type VariantIndex } from "@/lib/title-match";
 import { supplierUnit, unitCheck } from "@/lib/unit-size";
 import { AMAZON_BRAND, brandReason, privateLabelReason, setBrandVerdicts, setKnownBrands } from "@/lib/private-label";
@@ -2026,7 +2026,23 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
   const [stopAsked, setStopAsked] = useState(false); // Stop pressed; cleared when a search starts
   const stepOf = useRef({ row: 0, base: 0 }); // Amazon requests made before the current product started
   const runKind = useRef<"file" | "again">("file");
-  const runId = useRef(0); // each search started; a late Stop timer of an earlier search leaves a new one alone
+  const runId = useRef(0);
+  // The top bar's real height (owner, 11 Dec 2026: the progress bar hid under it, which is at least 78 px tall and
+  // grows when it wraps): the panel and the progress bar stick just below it.
+  const topbarRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const el = topbarRef.current;
+    if (!el) return;
+    const set = () => document.documentElement.style.setProperty("--finder-top", `${Math.ceil(el.getBoundingClientRect().height)}px`);
+    set();
+    const ro = new ResizeObserver(set);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  const autoResume = useRef<() => void>(() => {});
+  const startMatchingRef = useRef<(s?: ParsedSource, m?: ColumnMapping, o?: { skipChecked?: boolean; resume?: boolean }) => Promise<void>>(async () => {});
+  const autoResumes = useRef(0); // per Start: a search that stops with an error carries on by itself up to 3 times
+  const [extLog, setExtLog] = useState<Array<{ t: number; m: string }>>([]); // each search started; a late Stop timer of an earlier search leaves a new one alone
   const [checkedNote, setCheckedNote] = useState("");
   const pageStarted = useRef(false); // this page sent FINDER_START (progress from other runs is not ours)
   const [orphanRun, setOrphanRun] = useState<{ done: number; total: number; stopping: boolean } | null>(null);
@@ -2082,6 +2098,17 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
       const m = event.data as { source?: string; type?: string; [k: string]: unknown };
       if (!m || m.source !== "finder-ext") return;
       if (m.type === "FINDER_READY") setExtVersion(String(m.version || "1"));
+      // Extension log (1.7.0+): copied to /api/ext-log so a stuck search can be traced (owner, 11 Dec 2026)
+      if (m.type === "FINDER_LOG" && Array.isArray(m.lines)) {
+        const lines = m.lines as Array<{ t: number; m: string }>;
+        setExtLog((cur) => [...cur, ...lines.filter((l) => !cur.some((c) => c.t === l.t && c.m === l.m))].slice(-300));
+        if (lines.length) {
+          const last = Math.max(...lines.map((l) => l.t));
+          try { window.localStorage.setItem("finder.logSince", String(last)); } catch { /* per browser */ }
+          fetch("/api/ext-log", { method: "POST", headers: { "content-type": "application/json" },
+            body: JSON.stringify({ browserId: browserId(), version: String(m.version || ""), lines }) }).catch(() => {});
+        }
+      }
       if (m.type === "FINDER_DETAILS") {
         const done = detailWaiters.current.get(String(m.requestId));
         if (done) { detailWaiters.current.delete(String(m.requestId)); done((m.details as Record<string, ListingDetails>) || {}); }
@@ -2119,6 +2146,8 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
       if (m.type === "FINDER_ERROR" && segRun.current) { const seg = segRun.current; segRun.current = null; seg.resolve("error"); }
       if (m.type === "FINDER_PROGRESS") {
         const state = String(m.state || "");
+        // answer to the page's "are you there" (every 20 s): the real progress comes from the extension's polling
+        if (m.statusOnly && (state === "running" || state === "stopping")) return;
         // A search this page did not start (still running in the extension from before a reload): never turns the
         // Start button into Stop; shown as a note with its own Stop link (owner, 10 Dec 2026).
         if (!pageStarted.current) {
@@ -2150,7 +2179,11 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
         else if (state === "idle") { setIsRunning(false); setExtStatus("Stopped: the Chrome extension had no search running."); }
         if (state !== "running" && state !== "stopping") setResults((current) => current.map((row) => (row.status === "pending" ? { ...row, status: state === "blocked" ? "blocked" : "error", message: "Not searched: the search stopped." } : row)));
         if (state === "blocked") { setIsRunning(false); setExtStatus(""); setErrorMessage(`Amazon showed a check page, so the search stopped after ${done} products. ${String(m.error || "")} Open amazon.co.uk in Chrome, then press Start again.`); }
-        else if (state === "error") { setIsRunning(false); setErrorMessage(`The search stopped: ${String(m.error || "unknown error")}`); }
+        else if (state === "error") {
+          setIsRunning(false);
+          setErrorMessage(`The search stopped: ${String(m.error || "unknown error")}`);
+          if (runKind.current === "file") window.setTimeout(() => autoResume.current(), 100);
+        }
       }
     };
     window.addEventListener("message", onMessage);
@@ -2369,6 +2402,37 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
     }, 45000);
   }
 
+  // While a search runs (owner, 11 Dec 2026): ask the extension every 20 s whether it is there (this also wakes its
+  // worker and restarts its polling if Chrome stopped it), and copy its log every minute.
+  const askLog = () => {
+    let since = 0;
+    try { since = Number(window.localStorage.getItem("finder.logSince")) || 0; } catch { /* per browser */ }
+    window.postMessage({ source: "finder-page", type: "FINDER_LOG", since }, window.location.origin);
+  };
+  useEffect(() => {
+    if (!isRunning || serverSearch || !versionAtLeast(extVersion, "1.7.0")) return;
+    const ping = window.setInterval(() => window.postMessage({ source: "finder-page", type: "FINDER_STATUS" }, window.location.origin), 20000);
+    const logT = window.setInterval(askLog, 60000);
+    return () => { window.clearInterval(ping); window.clearInterval(logT); askLog(); };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isRunning, extVersion]);
+  // A file search that stopped with an error (not a check page, not Stop) carries on by itself after 30 s, 3 times
+  useEffect(() => {
+    startMatchingRef.current = startMatching;
+    autoResume.current = () => {
+      if (autoResumes.current >= 3 || !sourceState) { setCanResume(true); return; }
+      autoResumes.current++;
+      setCanResume(true);
+      setExtStatus(`The search stopped with an error: carrying on by itself in 30 s (${autoResumes.current} of 3). Press Resume to carry on now.`);
+      const id = runId.current;
+      window.setTimeout(() => {
+        if (runId.current !== id || runningRef.current) return; // you started or resumed it yourself
+        setCanResume(false);
+        void startMatchingRef.current(undefined, undefined, { resume: true });
+      }, 30000);
+    };
+  });
+
   // One typed product: made into a one-row file, so it gets the same search, table, profit and sheet saving.
   function runSingleItem(item: SingleItem) {
     const headers = ["Image URL", "Title", "EAN", "Pack", "Size", "Brand", "Sterling Price"];
@@ -2439,6 +2503,7 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
       setHasRun(true);
       setIsRunning(true);
       runKind.current = "file";
+      if (!opts.resume) autoResumes.current = 0;
       setResumeAt(null);
       runId.current++;
       setStopAsked(false);
@@ -2460,7 +2525,7 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
           extAnswered.current = true;
           segRun.current = null;
           setIsRunning(false);
-          setErrorMessage("The Chrome extension did not answer. Reload this page (Ctrl+F5) and press Start search again. If it still does not answer: in chrome://extensions check that Product Finder (1.6.9) is switched on, press its Reload button, then reload this page.");
+          setErrorMessage("The Chrome extension did not answer. Reload this page (Ctrl+F5) and press Start search again. If it still does not answer: in chrome://extensions check that Product Finder (1.7.0) is switched on, press its Reload button, then reload this page.");
           setResults((cur) => cur.map((row) => (row.status === "pending" ? { ...row, status: "error", message: "Not searched: the Chrome extension did not answer." } : row)));
           resolve("error");
         }, 60000); // the extension answers once its Amazon tab has loaded (it gives up itself after 45 s)
@@ -2771,7 +2836,7 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
   function saveSellerInfo(details: Record<string, ListingDetails>) {
     // Why a brand could not be read, shown on the listing (owner, 9 Dec 2026: "brand name must be there")
     const failed = Object.fromEntries(Object.entries(details).filter(([, d]) => d && !d.sellerChecked)
-      .map(([asin, d]) => [asin, d.error ? d.error : `the extension did not return it (v${extVersion}: install 1.6.9)`]));
+      .map(([asin, d]) => [asin, d.error ? d.error : `the extension did not return it (v${extVersion}: install 1.7.0)`]));
     if (Object.keys(failed).length) {
       setResults((current) => current.map((r) => (r.candidates.some((c) => failed[c.asin])
         ? { ...r, candidates: r.candidates.map((c) => (failed[c.asin] ? { ...c, sellerError: String(failed[c.asin]).slice(0, 120) } : c)) } : r)));
@@ -2828,7 +2893,7 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
             if (n < 3 && (!details[a] || (!details[a].sellerChecked && !/check page/i.test(details[a].error || "")))) sellerTried.current.delete(a);
           }
           if (chunk.every((a) => details[a] && !details[a].sellerChecked && !details[a].error)) {
-            stopped = "The Chrome extension did not return the brand: install the latest extension (1.6.9), reload it, then reload this page.";
+            stopped = "The Chrome extension did not return the brand: install the latest extension (1.7.0), reload it, then reload this page.";
             break;
           }
           if (Object.values(details).some((d) => d && d.error && /check page/i.test(d.error))) {
@@ -3010,7 +3075,7 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
 
   return (
     <main className={`finder-app${sideOpen ? "" : " side-closed"}`}>
-      <header className="topbar finder-topbar">
+      <header className="topbar finder-topbar" ref={topbarRef}>
         <button type="button" className="finder-toggle" onClick={() => toggleSide()} aria-expanded={sideOpen} aria-controls="finder-side" title={sideOpen ? "Hide the panel" : "Show the panel"}>
           {sideOpen ? <PanelLeftClose size={18} aria-hidden="true" /> : <PanelLeftOpen size={18} aria-hidden="true" />}
           <span>{sideOpen ? "Hide panel" : "Panel"}</span>
@@ -3150,7 +3215,8 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
             {!serverSearch && skippedBefore ? <p className="side-muted">{skippedBefore} product(s) searched before with the same EAN, title, size, pack and brand: saved results shown, not searched again. Use Search again on a product for fresh prices.</p> : null}
             {checkedNote ? <p className="side-muted warn-text">{checkedNote}</p> : null}
             {sellerNote ? <p className="side-muted" role="status">{sellerNote}</p> : null}
-            {extVersion && !versionAtLeast(extVersion, "1.6.8") ? <p className="side-muted warn-text" role="alert">Brands can&apos;t be checked: the Chrome extension is v{extVersion}. Install the latest Product Finder extension (1.6.9), reload it in chrome://extensions, then reload this page. Until then no listing is counted as profitable.</p> : null}
+            {extVersion && versionAtLeast(extVersion, "1.6.8") && !versionAtLeast(extVersion, "1.7.0") ? <p className="side-muted warn-text" role="alert">Update the Chrome extension to 1.7.0: it restarts a stuck search by itself and keeps a log. Install the new Product Finder zip, press Reload in chrome://extensions, then reload this page.</p> : null}
+            {extVersion && !versionAtLeast(extVersion, "1.6.8") ? <p className="side-muted warn-text" role="alert">Brands can&apos;t be checked: the Chrome extension is v{extVersion}. Install the latest Product Finder extension (1.7.0), reload it in chrome://extensions, then reload this page. Until then no listing is counted as profitable.</p> : null}
           </section>
 
           {hasRun ? (
@@ -3185,6 +3251,12 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
                   Supplier file with photos ({results.filter((r) => r.supplierImageFrom).length} found)
                 </button>
               </>
+            ) : null}
+            {versionAtLeast(extVersion, "1.7.0") ? (
+              <details className="ext-log" onToggle={(e) => { if ((e.target as HTMLDetailsElement).open) { setExtLog([]); window.postMessage({ source: "finder-page", type: "FINDER_LOG", since: Date.now() - 86400000 }, window.location.origin); } }}>
+                <summary>Extension log (last 24 h)</summary>
+                <pre>{extLog.length ? extLog.map((l) => `${new Date(l.t).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", second: "2-digit" })}  ${l.m}`).join("\n") : "Nothing logged."}</pre>
+              </details>
             ) : null}
             <label className="side-link">
               <Upload size={13} aria-hidden="true" /> Open a results file (.json)

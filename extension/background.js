@@ -1,12 +1,38 @@
 // Product Finder service worker: opens (or reuses) an amazon.co.uk tab, injects the search runner into it,
 // polls its progress every few seconds and forwards new results to the FinderApp tab that started the run.
+//
+// Never stuck (owner, 11 Dec 2026: "No update from the Chrome extension for 756 s", 800+ products not searched):
+// - every call into the Amazon tab has a time limit (a frozen or busy tab used to hold the polling for ever);
+// - an alarm every 30 s and every message from the page restart the polling if Chrome stopped this worker;
+// - a search that makes no progress for 3 minutes (Chrome froze or reloaded the Amazon tab, the runner died) is
+//   restarted by itself: the Amazon tab is reloaded and the products not finished yet are searched again;
+// - what happens is written to a log (chrome.storage.local "finderLog") the FinderApp page can read and save.
 importScripts("runner.js", "brands.js");
 
 const POSTCODE = "EC1A 1BB";
-let run = null; // {pageTab, amazonTab, sent, total, startedAt, state}
+const STALL_MS = 180000; // no progress for this long = stuck
+const MAX_RECOVERIES = 8;
+let run = null; // {pageTab, amazonTab, products, doneRows, sent, taken, total, startedAt, state, lastProgressAt, sig, recoveries}
+let polling = false, lastPollAt = 0;
 
 async function save() { await chrome.storage.session.set({ run }); }
 async function load() { if (!run) run = (await chrome.storage.session.get("run")).run || null; return run; }
+
+// --- log -------------------------------------------------------------------------------------------------------
+let logQueue = Promise.resolve();
+function log(text) {
+  const line = { t: Date.now(), m: String(text).slice(0, 400) };
+  logQueue = logQueue.then(async () => {
+    const { finderLog = [] } = await chrome.storage.local.get("finderLog");
+    finderLog.push(line);
+    await chrome.storage.local.set({ finderLog: finderLog.slice(-400) });
+  }).catch(() => {});
+  return logQueue;
+}
+
+const timeout = (p, ms, what) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error(`${what}: no answer in ${ms / 1000} s`)), ms))]);
+const exec = (tabId, func, args = [], ms = 10000) =>
+  timeout(chrome.scripting.executeScript({ target: { tabId }, world: "MAIN", func, args }), ms, "Amazon tab");
 
 // Resolves true when the tab has finished loading, false after `ms` (never waits forever: a service worker that waits
 // too long is shut down by Chrome and the page gets "message channel closed" - the 3 Dec 2026 bug).
@@ -40,44 +66,124 @@ async function amazonTab() {
 async function runIsLive() {
   if (!run || run.state !== "running") return false;
   try {
-    const [res] = await chrome.scripting.executeScript({ target: { tabId: run.amazonTab }, world: "MAIN", func: () => (window.__finder && window.__finder.state) || "" });
+    const [res] = await exec(run.amazonTab, () => (window.__finder && window.__finder.state) || "", [], 5000);
     return !!res && res.result === "running";
   } catch { return false; }
 }
 
 const send = (tabId, msg) => chrome.tabs.sendMessage(tabId, msg).catch(() => {});
+const progressMsg = (extra) => ({ type: "FINDER_PROGRESS", done: run.sent, total: run.total, ...extra });
+
+function keepPolling() {
+  chrome.alarms.create("finder-keep", { periodInMinutes: 0.5 });
+  if (!polling) setTimeout(poll, 2000);
+}
+// The polling stopped (worker restarted, a poll lost): start it again
+function kick() {
+  if (run && run.state === "running" && !polling && Date.now() - lastPollAt > 6000) { log("polling restarted"); poll(); }
+}
 
 async function poll() {
-  await load();
-  if (!run || run.state !== "running") return;
-  let snap = null;
+  if (polling) return;
+  polling = true;
+  lastPollAt = Date.now();
   try {
-    const [res] = await chrome.scripting.executeScript({
-      target: { tabId: run.amazonTab }, world: "MAIN",
-      func: (from) => {
+    await load();
+    if (!run || run.state !== "running") return;
+    let snap = null, problem = "";
+    try {
+      const [res] = await exec(run.amazonTab, (from) => {
         const F = window.__finder;
         if (!F) return null;
-        return { state: F.state, done: F.done, total: F.total, requests: F.requests, error: F.error, deliver: F.deliver,
+        return { state: F.state, done: F.done, requests: F.requests, error: F.error, deliver: F.deliver, beat: F.beat || 0,
           current: F.current || "", currentRow: F.currentRow || 0, activity: F.activity || "", waitUntil: F.waitUntil || 0,
           results: F.results.slice(from) };
-      },
-      args: [run.sent],
-    });
-    snap = res && res.result;
+      }, [run.taken || 0]);
+      snap = res && res.result;
+      if (!snap) problem = "the Amazon tab was reloaded (the search in it is gone)";
+    } catch (e) {
+      problem = String(e && e.message || e);
+    }
+    const now = Date.now();
+    if (snap) {
+      if (snap.results.length) {
+        run.taken = (run.taken || 0) + snap.results.length;
+        run.sent += snap.results.length;
+        for (const r of snap.results) run.doneRows.push(r.row);
+        await send(run.pageTab, { type: "FINDER_RESULTS", results: snap.results });
+      }
+      if (snap.currentRow) run.currentRow = snap.currentRow;
+      const sig = `${snap.requests}|${snap.done}|${snap.activity}|${snap.waitUntil}`;
+      if (sig !== run.sig || (snap.waitUntil && snap.waitUntil > now)) { run.sig = sig; run.lastProgressAt = now; }
+      if (snap.state === "error") {
+        log(`search error: ${snap.error}`);
+        await save();
+        return recover(`the search stopped with an error (${snap.error})`);
+      }
+      await send(run.pageTab, progressMsg({ state: snap.state, requests: snap.requests, error: snap.error, deliver: snap.deliver, current: snap.current,
+        currentRow: snap.currentRow, activity: snap.activity, waitUntil: snap.waitUntil }));
+      if (snap.state !== "running") {
+        run.state = snap.state;
+        log(`search ${snap.state}: ${run.sent} of ${run.total}${snap.error ? " · " + snap.error : ""}`);
+        chrome.alarms.clear("finder-keep");
+      }
+    } else {
+      if (!run.problemSince) { run.problemSince = now; log(`can't read the Amazon tab: ${problem}`); }
+      await send(run.pageTab, progressMsg({ state: "running", current: "", activity: `Waiting for the Amazon tab (${problem})`, waitUntil: 0 }));
+    }
+    if (snap) run.problemSince = 0;
+    await save();
+    if (run.state === "running" && now - (run.lastProgressAt || run.startedAt) > STALL_MS) {
+      return recover(snap ? `no progress for ${Math.round((now - run.lastProgressAt) / 1000)} s` : problem);
+    }
   } catch (e) {
-    snap = { state: "error", error: "The Amazon tab was closed or reloaded: " + (e.message || e), results: [] };
+    log(`poll failed: ${String(e && e.message || e)}`);
+  } finally {
+    polling = false;
+    if (run && run.state === "running") setTimeout(poll, 2000); // 2 s: the page shows the current step
   }
-  if (!snap) snap = { state: "error", error: "The search stopped: the Amazon tab was reloaded.", results: [] };
-  if (snap.results.length) {
-    run.sent += snap.results.length;
-    await send(run.pageTab, { type: "FINDER_RESULTS", results: snap.results });
+}
+
+// Reload the Amazon tab and search the products not finished yet
+async function recover(why) {
+  run.recoveries = (run.recoveries || 0) + 1;
+  log(`stuck: ${why} · restart ${run.recoveries} of ${MAX_RECOVERIES}`);
+  if (run.recoveries > MAX_RECOVERIES) {
+    run.state = "error";
+    await save();
+    chrome.alarms.clear("finder-keep");
+    await send(run.pageTab, progressMsg({ state: "error", error: `The search got stuck ${MAX_RECOVERIES} times (${why}). Check the internet and that amazon.co.uk opens in Chrome, then press Resume.` }));
+    return;
   }
-  await send(run.pageTab, { type: "FINDER_PROGRESS", state: snap.state, done: snap.done ?? run.sent, total: run.total,
-    requests: snap.requests, error: snap.error, deliver: snap.deliver, current: snap.current,
-    currentRow: snap.currentRow, activity: snap.activity, waitUntil: snap.waitUntil });
-  if (snap.state !== "running") { run.state = snap.state; }
+  // Stuck twice on the same product: skip it (shown as not searched, searched again next time), so one product
+  // can never hold up the whole file
+  if (run.currentRow && run.currentRow === run.lastStuckRow && !run.doneRows.includes(run.currentRow)) {
+    const p = run.products.find((x) => x.row === run.currentRow);
+    run.doneRows.push(run.currentRow);
+    run.sent += 1;
+    log(`skipped row ${run.currentRow} (${p ? p.title : ""}): stuck twice on it`);
+    await send(run.pageTab, { type: "FINDER_RESULTS", results: [{ row: run.currentRow, status: "error", candidates: [],
+      message: `Not searched: the search got stuck twice on this product (${why}). Use Search again.` }] });
+  }
+  run.lastStuckRow = run.currentRow || 0;
+  const done = new Set(run.doneRows);
+  const rest = run.products.filter((p) => !done.has(p.row));
+  if (!rest.length) { run.state = "done"; await save(); await send(run.pageTab, progressMsg({ state: "done" })); return; }
+  await send(run.pageTab, progressMsg({ state: "running", current: "", activity: `The search got stuck (${why}): restarting it in the Amazon tab…`, waitUntil: 0 }));
+  try {
+    try { await exec(run.amazonTab, () => { if (window.__finder) window.__finder.stop = true; }, [], 3000); } catch { /* frozen: reloaded below */ }
+    let tabId = run.amazonTab;
+    const tab = await chrome.tabs.get(tabId).catch(() => null);
+    if (tab) { await chrome.tabs.reload(tabId).catch(() => {}); if (!(await waitComplete(tabId, 30000))) tabId = await amazonTab(); }
+    else tabId = await amazonTab();
+    const [res] = await exec(tabId, finderRun, [rest, FINDER_BRANDS, { postcode: POSTCODE, gapMs: 3000, maxPages: 20 }], 15000);
+    Object.assign(run, { amazonTab: tabId, taken: 0, sig: "", lastProgressAt: Date.now(), problemSince: 0 });
+    log(`restarted: ${rest.length} products left (${res && res.result})`);
+  } catch (e) {
+    run.lastProgressAt = Date.now() - STALL_MS + 30000; // try again in 30 s
+    log(`restart failed: ${String(e && e.message || e)}`);
+  }
   await save();
-  if (run.state === "running") setTimeout(poll, 2000); // 2 s: the page shows the current step
 }
 
 async function start(msg, sender) {
@@ -86,30 +192,46 @@ async function start(msg, sender) {
   const products = Array.isArray(msg.products) ? msg.products.slice(0, 2000) : [];
   if (!products.length) return { type: "FINDER_ERROR", error: "No products to search." };
   const amazon = await amazonTab();
-  const [res] = await chrome.scripting.executeScript({
-    target: { tabId: amazon }, world: "MAIN", func: finderRun,
-    args: [products, FINDER_BRANDS, { postcode: POSTCODE, gapMs: 3000, maxPages: 20 }],
-  });
-  run = { pageTab: sender.tab.id, amazonTab: amazon, sent: 0, total: products.length, startedAt: Date.now(), state: "running" };
+  const [res] = await exec(amazon, finderRun, [products, FINDER_BRANDS, { postcode: POSTCODE, gapMs: 3000, maxPages: 20 }], 15000);
+  run = { pageTab: sender.tab.id, amazonTab: amazon, products, doneRows: [], sent: 0, taken: 0, total: products.length, startedAt: Date.now(),
+    state: "running", lastProgressAt: Date.now(), sig: "", recoveries: 0 };
   await save();
-  setTimeout(poll, 3000);
+  log(`search started: ${products.length} products (${res && res.result})`);
+  keepPolling();
   return { type: "FINDER_PROGRESS", state: "running", done: 0, total: products.length, note: res && res.result };
 }
 
 async function stop() {
   await load();
-  if (!run) return { type: "FINDER_PROGRESS", state: "idle" };
-  try {
-    await chrome.scripting.executeScript({ target: { tabId: run.amazonTab }, world: "MAIN", func: () => { if (window.__finder) window.__finder.stop = true; } });
-  } catch {}
+  // Nothing running here: say so, so the page never waits on "Stopping" (owner, 10 Dec 2026)
+  if (!run || run.state !== "running") return { type: "FINDER_PROGRESS", state: run ? run.state : "idle", done: run ? run.sent : 0, total: run ? run.total : 0 };
+  log("stop pressed");
+  try { await exec(run.amazonTab, () => { if (window.__finder) window.__finder.stop = true; }, [], 5000); }
+  catch { // a frozen tab can't be told: end the run here
+    run.state = "stopped"; await save(); chrome.alarms.clear("finder-keep");
+    return { type: "FINDER_PROGRESS", state: "stopped", done: run.sent, total: run.total };
+  }
+  kick();
   return { type: "FINDER_PROGRESS", state: "stopping", done: run.sent, total: run.total };
 }
 
 async function details(msg) {
   const asins = (Array.isArray(msg.asins) ? msg.asins : []).filter((a) => /^[A-Z0-9]{10}$/.test(a)).slice(0, 20);
   const tab = await amazonTab();
-  const [res] = await chrome.scripting.executeScript({ target: { tabId: tab }, world: "MAIN", func: finderDetails, args: [asins] });
+  const [res] = await exec(tab, finderDetails, [asins], 240000);
   return { type: "FINDER_DETAILS", requestId: msg.requestId, details: (res && res.result) || {} };
+}
+
+async function status() {
+  await load();
+  kick();
+  return { type: "FINDER_PROGRESS", state: run ? run.state : "idle", done: run ? run.sent : 0, total: run ? run.total : 0, statusOnly: true };
+}
+
+async function readLog(msg) {
+  const { finderLog = [] } = await chrome.storage.local.get("finderLog");
+  const since = Number(msg.since) || 0;
+  return { type: "FINDER_LOG", requestId: msg.requestId, lines: finderLog.filter((l) => l.t > since), version: chrome.runtime.getManifest().version };
 }
 
 // Chrome stops an idle service worker after about 30 s, even while it waits for the Amazon tab to load; a stopped
@@ -128,17 +250,23 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     const tabId = sender.tab && sender.tab.id;
     keepAwake(start(msg, sender)).then(
       (r) => { if (tabId != null && r) send(tabId, r); },
-      (e) => { if (tabId != null) send(tabId, { type: "FINDER_ERROR", error: String(e && e.message || e) }); },
+      (e) => { log(`start failed: ${String(e && e.message || e)}`); if (tabId != null) send(tabId, { type: "FINDER_ERROR", error: String(e && e.message || e) }); },
     );
     reply(null);
     return false;
   }
   const job = msg.type === "FINDER_STOP" ? stop()
     : msg.type === "FINDER_DETAILS" ? details(msg)
-    : load().then(() => ({ type: "FINDER_PROGRESS", state: run ? run.state : "idle", done: run ? run.sent : 0, total: run ? run.total : 0 }));
+    : msg.type === "FINDER_LOG" ? readLog(msg)
+    : status();
   keepAwake(job).then(reply, (e) => reply({ type: "FINDER_ERROR", error: String(e && e.message || e) }));
   return true;
 });
 
+chrome.alarms.onAlarm.addListener((a) => {
+  if (a.name !== "finder-keep") return;
+  load().then(() => { if (run && run.state === "running") kick(); else chrome.alarms.clear("finder-keep"); });
+});
+
 // Resume polling if Chrome restarted the service worker during a run.
-load().then(() => { if (run && run.state === "running") setTimeout(poll, 2000); });
+load().then(() => { if (run && run.state === "running") { log("worker restarted during a search: polling again"); keepPolling(); } });
