@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Product Finder (Amazon UK search)",
-  "version": "1.8.0",
+  "version": "1.8.1",
   "description": "Runs the FinderApp Amazon UK search in your own Chrome: UK address, \u00a3 prices. Start it from the FinderApp page.",
   "permissions": [
     "scripting",

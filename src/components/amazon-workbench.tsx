@@ -45,7 +45,8 @@ import { lookupAdded, removeAdded, saveAdded, type AddedMatch } from "@/lib/adde
 import { SavedFiles } from "@/components/saved-files";
 import { browserId, loadFileInfo, reportProgress, reportReviewed, saveFileInfo, type SavedFile } from "@/lib/saved-files";
 import { brandInTitle, buildVariantIndex, dictionaryReady, highlightParts, importantWords, loadDictionary, matchTitle, type TitleMatch, type VariantIndex } from "@/lib/title-match";
-import { sizeInText, supplierUnit, titleHasSize, unitCheck } from "@/lib/unit-size";
+import { measures, sizeInText, supplierUnit, titleHasSize, unitCheck } from "@/lib/unit-size";
+import { missedByOldReader, packCountOf, timesToX } from "@/lib/pack-count";
 import { AMAZON_BRAND, brandReason, privateLabelReason, setBrandVerdicts, setKnownBrands } from "@/lib/private-label";
 import { buildAmazonProductSearchQuery, buildAmazonSearchUrl } from "@/lib/amazon-search-url";
 import Image from "next/image";
@@ -395,11 +396,15 @@ function agentResultsToRows(data: unknown): AmazonMatchRow[] {
   const list = (Array.isArray(data) ? data : (data as { results?: unknown[] })?.results) as AgentResult[] | undefined;
   if (!Array.isArray(list)) throw new Error("expected a list of products");
   return list.map((r, index) => {
+    // Saved results read "6 × 185 ml" as 1 item (extension before 1.8.1): counted again here when the supplier size is a
+    // weight or volume (for a count size the extension's own rule stays)
+    const fixPack = (n: number | undefined, title: string) =>
+      (!n || n <= 1) && missedByOldReader(title) && measures(r.size || "").length ? packCountOf(title) : n;
     const candidates: AmazonSearchCandidate[] = (r.candidates ?? []).map((c) => ({
       asin: c.asin, title: c.title, amazonTitle: c.title, imageUrl: c.image, productUrl: c.url, price: c.price,
       tier: (c.titleHit ?? 0) >= 0.66 ? "high" : "low", reason: "", titleScore: c.titleHit ?? 0, eanMatch: false,
-      brandMatch: true, sizeMatch: true, amazonPackCount: c.packCount, searchedBy: `agent:${c.searchedBy}`,
-      fromMoreResults: c.fromMoreResults, titleHit: c.titleHit, priceSource: c.priceSource, packCount: c.packCount,
+      brandMatch: true, sizeMatch: true, amazonPackCount: fixPack(c.packCount, c.title), searchedBy: `agent:${c.searchedBy}`,
+      fromMoreResults: c.fromMoreResults, titleHit: c.titleHit, priceSource: c.priceSource, packCount: fixPack(c.packCount, c.title),
       category: c.category, categorySource: c.categorySource, imageLarge: c.imageLarge, buyBox: c.buyBox, bought: c.bought || undefined,
       brandOnPage: c.brandOnPage, soldBy: c.soldBy, offers: c.offers, sellerChecked: c.sellerChecked, sizeFrom: c.sizeFrom,
     }));
@@ -997,7 +1002,7 @@ function TitleChips({ m }: { m: TitleMatch }) {
 // How many of the supplier's units one "other size" listing holds, as a first guess the owner can change
 // (owner, 8 Dec 2026: LUX 80g soap, supplier unit = 3pk, Amazon "80 g, 12-Pack" = 4 supplier units).
 function piecesInTitle(title: string): number {
-  const t = (title || "").toLowerCase();
+  const t = timesToX(title).toLowerCase();
   const m = t.match(/pack of (\d+)/) || t.match(/(\d+)\s*[- ]?\s*(?:pack|pk|count|ct|pcs|pieces|bars|rolls)\b/) || t.match(/\bx\s*(\d+)\b/) || t.match(/(\d+)\s*x\s*\d/);
   return m ? +m[1] : 1;
 }
@@ -3313,7 +3318,7 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
             {!serverSearch && skippedBefore ? <p className="side-muted">{skippedBefore} product(s) searched before with the same EAN, title, size, pack and brand: saved results shown, not searched again. Use Search again on a product for fresh prices.</p> : null}
             {checkedNote ? <p className="side-muted warn-text">{checkedNote}</p> : null}
             {sellerNote ? <p className="side-muted" role="status">{sellerNote}</p> : null}
-            {extVersion && versionAtLeast(extVersion, "1.6.8") && !versionAtLeast(extVersion, "1.8.0") ? <p className="side-muted warn-text" role="alert">Update the Chrome extension to 1.8.0: it restarts a stuck search by itself and reads sizes from product pages when a title has none. Install the new Product Finder zip, press Reload in chrome://extensions, then reload this page.</p> : null}
+            {extVersion && versionAtLeast(extVersion, "1.6.8") && !versionAtLeast(extVersion, "1.8.1") ? <p className="side-muted warn-text" role="alert">Update the Chrome extension to 1.8.1: it restarts a stuck search by itself and reads sizes from product pages when a title has none. Install the new Product Finder zip, press Reload in chrome://extensions, then reload this page.</p> : null}
             {extVersion && !versionAtLeast(extVersion, "1.6.8") ? <p className="side-muted warn-text" role="alert">Brands can&apos;t be checked: the Chrome extension is v{extVersion}. Install the latest Product Finder extension (1.8.0), reload it in chrome://extensions, then reload this page. Until then no listing is counted as profitable.</p> : null}
           </section>
 
