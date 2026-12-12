@@ -174,6 +174,10 @@ function finderRun(PRODUCTS, BRANDS, OPTS) {
   const UNITS = { ml: ["vol", 1], cl: ["vol", 10], l: ["vol", 1000], ltr: ["vol", 1000], litre: ["vol", 1000], g: ["wt", 1], kg: ["wt", 1000], oz: ["wt", 28.35] };
   const COUNT_WORDS = "pk|pack|packs|pcs|pieces|count|ct|rolls?|tablets?|tabs|wipes|sheets?|sht|scourers?|sponges?|bags?|pods|capsules?|caps|pads?|cloths?|bars?|sachets?|pairs?|liners?|towels?";
 
+  // "6 × 185 ml", "6✕185ml", "6X185" all mean 6 of 185 ml (owner, 12 Dec 2026: the × sign was not read, so a 6-pack
+  // was costed as one item). Every multiplication sign is read as "x".
+  const xs = (title) => String(title || "").replace(/\s*[×✕✖⨯]\s*/g, " x ");
+
   function supplierSize(size) {
     const s = (size || "").trim().toLowerCase();
     let m = s.match(/^(\d+(?:[.,]\d+)?)\s*(ml|cl|l|ltr|litre|g|kg|oz)$/);
@@ -185,7 +189,7 @@ function finderRun(PRODUCTS, BRANDS, OPTS) {
 
   function sizeMatches(sz, title) {
     if (sz.kind === "unchecked") return true;
-    const t = (title || "").toLowerCase();
+    const t = xs(title).toLowerCase();
     if (sz.kind === "count") {
       const n = sz.value;
       return new RegExp(`(^|[^0-9.])${n}\\s*(x\\b|-?\\s*(${COUNT_WORDS})\\b)|pack of ${n}\\b|\\b${n}'s\\b|\\(${n}\\)`).test(t);
@@ -236,7 +240,7 @@ function finderRun(PRODUCTS, BRANDS, OPTS) {
   // Pieces of the supplier product in one listing. For a count size ("6pk") "Pack of 6" is the content of ONE
   // supplier piece, not 6 pieces; "36 Scourers (6 per Pack)" is 6 pieces; "6 Hand-Grip ..., Pack of 15" is 15.
   function piecesFor(title, sz) {
-    const t = (title || "").toLowerCase();
+    const t = xs(title).toLowerCase();
     if (sz.kind === "count") {
       const n = sz.value;
       const per = t.match(/(\d+)\s*(?:[a-z-]+\s+){0,3}\(?\s*(\d+)\s*per\s*pack/);
@@ -265,9 +269,10 @@ function finderRun(PRODUCTS, BRANDS, OPTS) {
     return false;
   }
   function packCount(title) {
-    const t = (title || "").toLowerCase();
-    const m = t.match(/pack of (\d+)/) || t.match(/(\d+)\s*x\s*\d/) || t.match(/\d+(?:\.\d+)?\s*(?:ml|g|l|kg)\s*x\s*(\d+)/) ||
-      t.match(/(\d+)\s*-?\s*pack\b/) || t.match(/\bx\s*(\d+)\b/);
+    const t = xs(title).toLowerCase();
+    // "30 x 20 cm" is a size, not 30 items
+    const m = t.match(/pack of (\d+)/) || t.match(/(\d+)\s*x\s*\d+(?:[.,]\d+)?(?!\s*(?:cm|mm|m|in|inch|inches|")\b)(?![\d.,])/) || t.match(/\d+(?:\.\d+)?\s*(?:ml|g|l|kg)\s*x\s*(\d+)/) ||
+      t.match(/(\d+)\s*-?\s*pack\b/) || t.match(/^(\d+)\s*x\s+[a-z]/) || t.match(/\bx\s*(\d+)\b(?!\s*(?:cm|mm|m|in|inch|inches)\b)/);
     return m ? +m[1] : 1;
   }
   const pounds = (s) => (s && s.includes("£") ? s.trim() : "");
@@ -320,7 +325,7 @@ function finderRun(PRODUCTS, BRANDS, OPTS) {
 
   // A title that names no size of the supplier's kind (volume, weight or count)
   function hasSizeInfo(sz, title) {
-    const t = (title || "").toLowerCase();
+    const t = xs(title).toLowerCase();
     if (sz.kind === "unchecked") return true;
     if (sz.kind === "count") return new RegExp(`\\d+\\s*(x\\b|-?\\s*(${COUNT_WORDS})\\b)|pack of \\d+|\\(\\d+\\)`).test(t);
     return /\d+(?:[.,]\d+)?\s*(ml|cl|ltr|litre|liter|l|kg|g|oz)\b/.test(t);
