@@ -272,11 +272,32 @@ function finderRun(PRODUCTS, BRANDS, OPTS) {
     }
     return false;
   }
+  // "30 x 20cm" (owner, 14 Dec 2026): usually 30 pieces of 20 cm. Read as a measurement instead when it has three sides
+  // ("30 x 20 x 10 cm"), follows a size word ("Size: 50 x 70 cm", "Dimensions", "approx"), or both sides are 40 cm or
+  // more (a 50 x 70 cm tea towel, a 70 x 140 cm bath towel), or the first number is 50+ with a similar second one
+// ("200x150mm" bags). "100 x 20cm" cable ties and "100 x 4mm" screws stay counts.
+  function lengthCount(t) {
+    const re = /(\d+(?:\.\d+)?)\s*x\s*(\d+(?:\.\d+)?)\s*(cm|mm|m|in|inch|inches|")(?![a-z])/g;
+    let m;
+    while ((m = re.exec(t))) {
+      const before = t.slice(Math.max(0, m.index - 25), m.index), after = t.slice(m.index + m[0].length, m.index + m[0].length + 8);
+      if (/\d\s*x\s*$/.test(before) || /^\s*x\s*\d/.test(after)) continue; // three sides
+      if (/(size|dimension|dimensions|measures?|measuring|approx\.?|approximately|w\s*x\s*h|l\s*x\s*w)\W*$/.test(before)) continue;
+      const cm = { cm: 1, mm: 0.1, m: 100, in: 2.54, inch: 2.54, inches: 2.54, '"': 2.54 }[m[3]] || 1;
+      const a = +m[1], b = +m[2];
+      if (a * cm >= 40 && b * cm >= 40) continue;
+    if (a >= 50 && b >= a * 0.5) continue; // "(200x150mm)": two sides of one thing, not 200 pieces
+      if (!Number.isInteger(a) || a < 2) continue;
+      return a;
+    }
+    return 0;
+  }
   function packCount(title) {
     const t = xs(title).toLowerCase();
     // "30 x 20 cm" is a size, not 30 items
-    const m = t.match(/pack of (\d+)/) || t.match(/(\d+)\s*x\s*\d+(?:[.,]\d+)?(?!\s*(?:cm|mm|m|in|inch|inches|")\b)(?![\d.,])/) || t.match(/\d+(?:\.\d+)?\s*(?:ml|g|l|kg)\s*x\s*(\d+)/) ||
-      t.match(/(\d+)\s*-?\s*pack\b/) || t.match(/(?:^|[^\d.,])(\d+)\s*x\s+[a-z]/) || t.match(/\bx\s*(\d+)\b(?!\s*(?:cm|mm|m|in|inch|inches)\b)/);
+    const len = lengthCount(t);
+    const m = t.match(/pack of (\d+)/) || t.match(/(\d+)\s*x\s*\d+(?:[.,]\d+)?(?!\s*(?:cm|mm|m|in|inch|inches|")\b)(?![\d.,])(?!\s*x\s*\d)/) || (len ? [String(len), String(len)] : null) || t.match(/\d+(?:\.\d+)?\s*(?:ml|g|l|kg)\s*x\s*(\d+)/) ||
+      t.match(/(\d+)\s*-?\s*pack\b/) || t.match(/(?:^|[^\d.,])(\d+)\s*x\s+[a-z]/) || t.match(/\bx\s*(\d+)\b(?!\s*(?:cm|mm|m|in|inch|inches)\b)(?!\s*x\s*\d)/);
     return m ? +m[1] : 1;
   }
   const pounds = (s) => (s && s.includes("£") ? s.trim() : "");
