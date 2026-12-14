@@ -46,7 +46,7 @@ import { SavedFiles } from "@/components/saved-files";
 import { browserId, loadFileInfo, reportProgress, reportReviewed, saveFileInfo, type SavedFile } from "@/lib/saved-files";
 import { brandInTitle, buildVariantIndex, dictionaryReady, highlightParts, importantWords, loadDictionary, matchTitle, type TitleMatch, type VariantIndex } from "@/lib/title-match";
 import { measures, sizeInText, supplierUnit, titleHasSize, unitCheck } from "@/lib/unit-size";
-import { lengthCount, lengthPair, missedByOldReader, nTimesWord, packCountOf, timesToX } from "@/lib/pack-count";
+import { lengthCount, lengthPair, missedByOldReader, nTimesWord, packCountOf, packsOfSupplierCount, timesToX } from "@/lib/pack-count";
 import { AMAZON_BRAND, brandReason, privateLabelReason, setBrandVerdicts, setKnownBrands } from "@/lib/private-label";
 import { buildAmazonProductSearchQuery, buildAmazonSearchUrl } from "@/lib/amazon-search-url";
 import Image from "next/image";
@@ -402,6 +402,8 @@ function agentResultsToRows(data: unknown): AmazonMatchRow[] {
     // weight or volume (for a count size the extension's own rule stays)
     const fixPack = (n: number | undefined, title: string, countFrom?: string) => {
       if (countFrom || (n && n > 1)) return n; // read on the product page, or already a count
+      const packs = packsOfSupplierCount(title, supplierCount(r.size || "")); // "3 x 3 Vac Sacs" for 3pk (before 1.8.6)
+      if (packs > 1) return packs;
       if (nTimesWord(title) > 1) return nTimesWord(title);
       const len = lengthCount(title); // "30 x 20cm" (before 1.8.3 read as 1)
       if (len > 1) return supplierCount(r.size || "") === len ? 1 : len;
@@ -1045,6 +1047,8 @@ function guessUnits(title: string, supplierSize: string): number {
   const n = supplierCount(supplierSize);
   const times = nTimesWord(title);
   if (times > 1) return times; // "3 x Zipper Bags" = 3 of the supplier's units
+  const packs = packsOfSupplierCount(title, n);
+  if (packs > 1) return packs; // "3 x 3 Vac Sacs" for 3pk = 3 units
   const m = piecesInTitle(title);
   if (n > 1 && m >= n && m % n === 0) return m / n;
   if (m > 1) return m;
@@ -1155,7 +1159,8 @@ export function productHasProfit(result: AmazonMatchRow, sup: SupplierCost, s: P
 function amazonSizeText(title: string): string {
   const t = title || "";
   const m = t.match(/\d+\s*[x×]\s*\d+(?:[.,]\d+)?\s*(?:ml|cl|l|ltr|g|kg|oz)\b/i) || t.match(/\d+(?:[.,]\d+)?\s*(?:ml|cl|ltr|litres?|l|g|kg|oz)\b/i)
-    || t.match(/\b\d+\s*(?:'s|pk|pack|pcs|sheets?|wipes|rolls?|tablets?|scourers?|sponges?)\b/i);
+    || t.match(/\b\d+\s*(?:'s|pk|pack|pcs|sheets?|wipes|rolls?|tablets?|scourers?|sponges?)\b/i)
+    || t.match(/\b\d+\s*[x×]\s*\d+(?:\s+[a-z-]+){0,2}/i); // "3 x 3 Vac Sacs"
   return m ? m[0].replace(/\s+/g, " ") : "—";
 }
 
@@ -3417,7 +3422,7 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
             {!serverSearch && skippedBefore ? <p className="side-muted">{skippedBefore} product(s) searched before with the same EAN, title, size, pack and brand: saved results shown, not searched again. Use Search again on a product for fresh prices.</p> : null}
             {checkedNote ? <p className="side-muted warn-text">{checkedNote}</p> : null}
             {sellerNote ? <p className="side-muted" role="status">{sellerNote}</p> : null}
-            {extVersion && versionAtLeast(extVersion, "1.6.8") && !versionAtLeast(extVersion, "1.8.5") ? <p className="side-muted warn-text" role="alert">Update the Chrome extension to 1.8.5: it restarts a stuck search by itself and reads sizes from product pages when a title has none. Install the new Product Finder zip, press Reload in chrome://extensions, then reload this page.</p> : null}
+            {extVersion && versionAtLeast(extVersion, "1.6.8") && !versionAtLeast(extVersion, "1.8.6") ? <p className="side-muted warn-text" role="alert">Update the Chrome extension to 1.8.6: it restarts a stuck search by itself and reads sizes from product pages when a title has none. Install the new Product Finder zip, press Reload in chrome://extensions, then reload this page.</p> : null}
             {extVersion && !versionAtLeast(extVersion, "1.6.8") ? <p className="side-muted warn-text" role="alert">Brands can&apos;t be checked: the Chrome extension is v{extVersion}. Install the latest Product Finder extension (1.8.0), reload it in chrome://extensions, then reload this page. Until then no listing is counted as profitable.</p> : null}
           </section>
 

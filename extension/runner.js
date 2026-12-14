@@ -248,6 +248,10 @@ function finderRun(PRODUCTS, BRANDS, OPTS) {
       const n = sz.value;
       const per = t.match(/(\d+)\s*(?:[a-z-]+\s+){0,3}\(?\s*(\d+)\s*per\s*pack/);
       if (per && +per[2] === n && +per[1] > n && +per[1] % n === 0) return +per[1] / n;
+      // "3 x 3 Vac Sacs" for a 3pk: 3 packs of the supplier's 3 = 3 units (owner, 14 Dec 2026; was read as 1 because
+      // the first 3 equals the supplier's count)
+      const nm = t.match(/(\d+)\s*x\s*(\d+)(?![\d.,])(?!\s*(?:cm|mm|m|in|inch|inches|"|ml|cl|l|ltr|litres?|g|kg|oz)\b)/);
+      if (nm && +nm[2] === n) return +nm[1];
       const m = packCount(title);
       if (m > 1) return m === n ? 1 : m;
       // "(45 Bags)" for 15 bags a unit = 3 units (owner, 14 Dec 2026)
