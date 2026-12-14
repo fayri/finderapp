@@ -192,7 +192,10 @@ function finderRun(PRODUCTS, BRANDS, OPTS) {
     const t = xs(title).toLowerCase();
     if (sz.kind === "count") {
       const n = sz.value;
-      return new RegExp(`(^|[^0-9.])${n}\\s*(x\\b|-?\\s*(${COUNT_WORDS})\\b)|pack of ${n}\\b|\\b${n}'s\\b|\\(${n}\\)`).test(t);
+      if (new RegExp(`(^|[^0-9.])${n}\\s*(x\\b|-?\\s*(${COUNT_WORDS})\\b)|pack of ${n}\\b|\\b${n}'s\\b|\\(${n}\\)`).test(t)) return true;
+      // "3 x Zipper Bags (45 Bags)" for 15's: 3 of the supplier's units (owner, 14 Dec 2026)
+      const tot = t.match(new RegExp(`(\\d+)\\s*(?:${COUNT_WORDS.replace(/pk\|pack\|packs\|/, "")})\\b`));
+      return !!tot && +tot[1] > n && +tot[1] % n === 0 && packCount(title) * n === +tot[1];
     }
     const re = /(\d+(?:[.,]\d+)?)\s*(ml|cl|ltr|litre|liter|l|kg|g|oz)\b/g;
     let m;
