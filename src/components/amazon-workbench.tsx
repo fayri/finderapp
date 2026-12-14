@@ -46,6 +46,7 @@ import { SavedFiles } from "@/components/saved-files";
 import { browserId, loadFileInfo, reportProgress, reportReviewed, saveFileInfo, type SavedFile } from "@/lib/saved-files";
 import { brandInTitle, buildVariantIndex, dictionaryReady, highlightParts, importantWords, loadDictionary, matchTitle, type TitleMatch, type VariantIndex } from "@/lib/title-match";
 import { measures, sizeInText, supplierUnit, titleHasSize, unitCheck } from "@/lib/unit-size";
+import { readTitles, aiEnabled, type AiRead } from "@/lib/ai-read";
 import { lengthCount, lengthPair, missedByOldReader, nTimesWord, packCountOf, packsOfSupplierCount, timesToX } from "@/lib/pack-count";
 import { AMAZON_BRAND, brandReason, privateLabelReason, setBrandVerdicts, setKnownBrands } from "@/lib/private-label";
 import { buildAmazonProductSearchQuery, buildAmazonSearchUrl } from "@/lib/amazon-search-url";
@@ -629,7 +630,8 @@ const isPriceOk = (result: AmazonMatchRow, c: AmazonSearchCandidate) => priceOk.
 
 function listingProfit(result: AmazonMatchRow, candidate: AmazonSearchCandidate, sup: SupplierCost, s: ProfitSettings): ListingProfit {
   const o = result.overrides?.[candidateKeyOf(candidate)] ?? {};
-  const amazonPack = o.units && o.units > 0 ? o.units : candidate.packCount && candidate.packCount > 0 ? candidate.packCount : 1;
+  // Units: yours (typed) > the AI title reader (high/medium confidence) > the rules / product page
+  const amazonPack = o.units && o.units > 0 ? o.units : aiUnitsOf(candidate) || (candidate.packCount && candidate.packCount > 0 ? candidate.packCount : 1);
   const preset = (o.preset as FeePreset | undefined) ?? (candidate.category ? presetFor(candidate.category) : s.preset);
   const presetFrom = o.preset ? "chosen by you" : candidate.category ? `Amazon category: ${candidate.category}` : "default (no category read yet)";
   const listingPrice = o.price && o.price > 0 ? o.price : parsePounds(candidate.price);
@@ -970,6 +972,24 @@ type SellerInfo = { brand: string; soldBy: string; offers: number; hasSize?: boo
 // "Other sizes" listing whose title gives no size, checked on its product page (owner, 11 Dec 2026): close title,
 // no size in the title. When the page shows the supplier's size it becomes a match.
 const CLOSE_HIT = 0.66;
+// AI title reader (owner, 14 Dec 2026): its units count unless low confidence or the listing was added by hand
+const aiUnitsOf = (c: AmazonSearchCandidate) => (c.ai && c.ai.confidence !== "low" && !c.addedByYou ? c.ai.units : 0);
+// Apply AI reads to one product: matches get their units; an Other sizes listing the AI is sure is the supplier's size
+// moves to the matches
+function withAiReads(result: AmazonMatchRow, reads: Record<string, AiRead>): AmazonMatchRow {
+  const candidates = result.candidates.map((c) => (reads[c.asin] && !c.ai ? { ...c, ai: reads[c.asin] } : c));
+  const promoted: AmazonSearchCandidate[] = [];
+  const otherSizes: OtherSizeListing[] = [];
+  for (const o of result.otherSizes ?? []) {
+    const a = reads[o.asin] ?? o.ai;
+    if (a && a.sameSize && a.confidence === "high" && !candidates.some((c) => c.asin === o.asin)) {
+      promoted.push({ asin: o.asin, title: o.title, amazonTitle: o.title, imageUrl: o.image, productUrl: o.url || `https://www.amazon.co.uk/dp/${o.asin}`, price: o.price,
+        priceSource: o.price ? "search page" : "", tier: "high", reason: "", titleScore: o.titleHit, titleHit: o.titleHit, eanMatch: false, brandMatch: true,
+        sizeMatch: true, packCount: a.units, amazonPackCount: a.units, searchedBy: "AI title reader", bought: o.bought, ai: a });
+    } else otherSizes.push(a && !o.ai ? { ...o, ai: a } : o);
+  }
+  return { ...result, candidates: [...candidates, ...promoted], otherSizes };
+}
 // Items on a product page in the supplier's units: 30 items for "30's" = 1; 45 for "15's" = 3
 const unitsForItems = (items: number, size: string) => {
   const n = supplierCount(size);
@@ -1072,7 +1092,7 @@ function OtherSizeRow({ o, result, sup, profit, onAdd, match, packCount, onZoom,
   match?: TitleMatch; packCount?: number; // set for "Other variants": same size, another variant
   onZoom?: (c: AmazonSearchCandidate) => void; onReadPage?: (asins: string[]) => Promise<void>; extensionReady?: boolean;
 }) {
-  const [units, setUnits] = useState<number>(() => packCount || o.pageUnits || guessUnits(o.title, result.size));
+  const [units, setUnits] = useState<number>(() => packCount || (o.ai && o.ai.confidence !== "low" ? o.ai.units : 0) || o.pageUnits || guessUnits(o.title, result.size));
   const [price, setPrice] = useState<number>(() => parsePounds(o.price));
   const [preset, setPreset] = useState<FeePreset | undefined>(undefined);
   const [open, setOpen] = useState(false);
@@ -1105,6 +1125,7 @@ function OtherSizeRow({ o, result, sup, profit, onAdd, match, packCount, onZoom,
           <AsinChip asin={o.asin} url={o.url || `https://www.amazon.co.uk/dp/${o.asin}`} />
           {match ? <TitleChips m={match} /> : null}
           {o.pageUnits ? <span className="pc-chip" title="Number of items on the Amazon product page, in your units"><b>Units</b> {o.pageUnits} (product page)</span> : null}
+          {o.ai ? <span className={`pc-chip${o.ai.sameSize ? " ok" : ""}`} title={`AI title reader (${o.ai.confidence} confidence): ${o.ai.reason}`}><b>AI</b> {o.ai.units} of your units{o.ai.perItem ? ` · ${o.ai.perItem} each` : ""}{o.ai.sameSize ? " · your size" : " · other size"}</span> : null}
         </div>
         {onAdd ? (
           <div className="pc-other-calc" onClick={(e) => e.stopPropagation()}>
@@ -1557,6 +1578,12 @@ function ProductCard({
                           return <span className={`pc-chip${same ? " ok" : ""}`} title={same ? `Same unit as your ${result.size}` : undefined}><b>Size</b> {amazonSizeText(title)}{same ? ` · same as your ${result.size}` : ""}</span>;
                         })()}
                       <span className={`pc-chip ${k.mode === "same" ? "ok" : "warn"}`} title={candidate.countFrom ? `Number of items read on the Amazon product page (${candidate.countFrom})` : undefined}><b>Pack</b> {k.amazonPack}{k.mode === "same" ? " · same" : ` · supplier ${sup.pack}`}{candidate.countFrom ? " · from product page" : ""}</span>
+                      {candidate.ai ? (
+                        <span className={`pc-chip ${candidate.ai.sameSize ? (aiUnitsOf(candidate) ? "ok" : "") : "warn"}`}
+                          title={`AI title reader (${candidate.ai.confidence} confidence): ${candidate.ai.reason}${candidate.ai.confidence === "low" ? " · low confidence, not used" : ""}`}>
+                          <b>AI</b> {candidate.ai.units} of your units{candidate.ai.perItem ? ` · ${candidate.ai.perItem} each` : ""}{candidate.ai.sameSize ? "" : " · other size?"}
+                        </span>
+                      ) : null}
                       <span className="pc-chip"><b>Price</b> {Number.isFinite(k.listingPrice) ? gbp(k.listingPrice) : "—"}{candidate.buyBox && candidate.buyBox !== candidate.price ? <small> Buy Box {candidate.buyBox}</small> : null}</span>
                       <span className="pc-chip"><b>Fee</b> {feeShort(k.preset)}</span>
                       {candidate.bought ? <span className="pc-chip ok" title="Amazon's own label on the search page"><b>Sales</b> {candidate.bought}</span> : null}
@@ -2219,6 +2246,44 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
   React.useMemo(() => setKnownBrands([...sheetTitles, ...titlesKey.split("\n")], brandsKey.split("\n")), [sheetTitles, titlesKey, brandsKey]);
   // Private label: who sells the profitable listings (product page, saved in Neon for 30 days)
   const [sellerNote, setSellerNote] = useState("");
+  // AI title reader (owner, 14 Dec 2026): every product's listings are read once by Claude (saved in Neon), in the
+  // background, also while the search runs (it does not touch Amazon)
+  const [aiNote, setAiNote] = useState("");
+  const [aiOn, setAiOn] = useState<{ enabled: boolean; model: string } | null>(null);
+  const aiTried = useRef<Set<string>>(new Set());
+  const aiBusy = useRef(false);
+  const [aiTick, setAiTick] = useState(0); // look again for products finished while the reader was busy
+  useEffect(() => { void aiEnabled().then(setAiOn); }, []);
+  useEffect(() => {
+    if (!aiOn?.enabled || aiBusy.current) return;
+    const todo = results.filter((r) => r.status !== "pending" && !aiTried.current.has(`${r.key}|${r.candidates.length}|${(r.otherSizes ?? []).length}`)
+      && (r.candidates.some((c) => !c.ai) || (r.otherSizes ?? []).some((o) => !o.ai && (o.titleHit ?? 0) >= 0.5)));
+    if (!todo.length) return;
+    aiBusy.current = true;
+    void (async () => {
+      let failed = "";
+      try {
+        for (const [i, r] of todo.entries()) {
+          aiTried.current.add(`${r.key}|${r.candidates.length}|${(r.otherSizes ?? []).length}`);
+          setAiNote(`AI reading listing titles: product ${i + 1} of ${todo.length}`);
+          const listings = [
+            ...r.candidates.filter((c) => !c.ai).map((c) => ({ asin: c.asin, title: c.amazonTitle || c.title,
+              page: [c.sizeFrom, c.countFrom].filter(Boolean).join("; ") })),
+            ...(r.otherSizes ?? []).filter((o) => !o.ai && (o.titleHit ?? 0) >= 0.5).map((o) => ({ asin: o.asin, title: o.title,
+              page: [o.pageSize ? `size ${o.pageSize}` : "", o.pageUnits ? `${o.pageUnits} units` : ""].filter(Boolean).join("; ") })),
+          ].filter((l) => l.asin).slice(0, 30);
+          if (!listings.length) continue;
+          const { reads, error } = await readTitles({ title: r.title, size: r.size || "" }, listings);
+          if (Object.keys(reads).length) setResults((cur) => cur.map((row) => (row.key === r.key ? withAiReads(row, reads) : row)));
+          if (error) { failed = `AI title reader: ${error}`; if (/ANTHROPIC_API_KEY|401|403|credit|billing/i.test(error)) break; }
+        }
+      } finally {
+        aiBusy.current = false;
+        setAiNote(failed);
+        if (!failed) setAiTick((t) => t + 1);
+      }
+    })();
+  }, [results, aiOn, aiTick]);
   const sellerTried = useRef<Set<string>>(new Set());
   const sellerAttempts = useRef<Map<string, number>>(new Map());
   const needSize = useRef<Set<string>>(new Set()); // ASINs read for their product-page size (Other sizes)
@@ -3443,6 +3508,7 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
             {!serverSearch && skippedBefore ? <p className="side-muted">{skippedBefore} product(s) searched before with the same EAN, title, size, pack and brand: saved results shown, not searched again. Use Search again on a product for fresh prices.</p> : null}
             {checkedNote ? <p className="side-muted warn-text">{checkedNote}</p> : null}
             {sellerNote ? <p className="side-muted" role="status">{sellerNote}</p> : null}
+            {aiNote ? <p className={`side-muted${/AI title reader:/.test(aiNote) ? " warn-text" : ""}`} role="status">{aiNote}</p> : null}
             {extVersion && versionAtLeast(extVersion, "1.6.8") && !versionAtLeast(extVersion, "1.8.7") ? <p className="side-muted warn-text" role="alert">Update the Chrome extension to 1.8.7: it restarts a stuck search by itself and reads sizes from product pages when a title has none. Install the new Product Finder zip, press Reload in chrome://extensions, then reload this page.</p> : null}
             {extVersion && !versionAtLeast(extVersion, "1.6.8") ? <p className="side-muted warn-text" role="alert">Brands can&apos;t be checked: the Chrome extension is v{extVersion}. Install the latest Product Finder extension (1.8.0), reload it in chrome://extensions, then reload this page. Until then no listing is counted as profitable.</p> : null}
           </section>
