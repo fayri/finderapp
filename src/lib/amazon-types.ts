@@ -22,6 +22,7 @@ export interface AmazonSearchCandidate {
   asin: string;
   addedByYou?: boolean;
   sizeFrom?: string; // the size was read on the product page (title has none), e.g. "product page: Volume: 50 ml"
+  countFrom?: string; // the number of items was read on the product page ("30 x 20cm": count or size?)
   brandOnPage?: string; soldBy?: string; offers?: number; sellerChecked?: boolean; sellerError?: string; // from the product page (private label) // moved from "Other sizes" into the matches by the owner after checking it by eye
   bought?: string; // Amazon's "100+ bought in past month" label, when the search card shows it
   title: string;
@@ -123,4 +124,5 @@ export interface OtherSizeListing {
   titleHit: number;
   bought?: string; // Amazon's "100+ bought in past month" label, when the search card shows it
   pageSize?: string; // size read on the listing's product page ("Volume: 50 ml"), when its title has none
+  pageUnits?: number; // supplier units in the listing, from the product page's "Number of items"
 }

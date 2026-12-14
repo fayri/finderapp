@@ -272,11 +272,32 @@ function finderRun(PRODUCTS, BRANDS, OPTS) {
     }
     return false;
   }
+  // "30 x 20cm" (owner, 14 Dec 2026): usually 30 pieces of 20 cm. Read as a measurement instead when it has three sides
+  // ("30 x 20 x 10 cm"), follows a size word ("Size: 50 x 70 cm", "Dimensions", "approx"), or both sides are 40 cm or
+  // more (a 50 x 70 cm tea towel, a 70 x 140 cm bath towel), or the first number is 50+ with a similar second one
+// ("200x150mm" bags). "100 x 20cm" cable ties and "100 x 4mm" screws stay counts.
+  function lengthCount(t) {
+    const re = /(\d+(?:\.\d+)?)\s*x\s*(\d+(?:\.\d+)?)\s*(cm|mm|m|in|inch|inches|")(?![a-z])/g;
+    let m;
+    while ((m = re.exec(t))) {
+      const before = t.slice(Math.max(0, m.index - 25), m.index), after = t.slice(m.index + m[0].length, m.index + m[0].length + 8);
+      if (/\d\s*x\s*$/.test(before) || /^\s*x\s*\d/.test(after)) continue; // three sides
+      if (/(size|dimension|dimensions|measures?|measuring|approx\.?|approximately|w\s*x\s*h|l\s*x\s*w)\W*$/.test(before)) continue;
+      const cm = { cm: 1, mm: 0.1, m: 100, in: 2.54, inch: 2.54, inches: 2.54, '"': 2.54 }[m[3]] || 1;
+      const a = +m[1], b = +m[2];
+      if (a * cm >= 40 && b * cm >= 40) continue;
+    if (a >= 50 && b >= a * 0.5) continue; // "(200x150mm)": two sides of one thing, not 200 pieces
+      if (!Number.isInteger(a) || a < 2) continue;
+      return a;
+    }
+    return 0;
+  }
   function packCount(title) {
     const t = xs(title).toLowerCase();
     // "30 x 20 cm" is a size, not 30 items
-    const m = t.match(/pack of (\d+)/) || t.match(/(\d+)\s*x\s*\d+(?:[.,]\d+)?(?!\s*(?:cm|mm|m|in|inch|inches|")\b)(?![\d.,])/) || t.match(/\d+(?:\.\d+)?\s*(?:ml|g|l|kg)\s*x\s*(\d+)/) ||
-      t.match(/(\d+)\s*-?\s*pack\b/) || t.match(/(?:^|[^\d.,])(\d+)\s*x\s+[a-z]/) || t.match(/\bx\s*(\d+)\b(?!\s*(?:cm|mm|m|in|inch|inches)\b)/);
+    const len = lengthCount(t);
+    const m = t.match(/pack of (\d+)/) || t.match(/(\d+)\s*x\s*\d+(?:[.,]\d+)?(?!\s*(?:cm|mm|m|in|inch|inches|")\b)(?![\d.,])(?!\s*x\s*\d)/) || (len ? [String(len), String(len)] : null) || t.match(/\d+(?:\.\d+)?\s*(?:ml|g|l|kg)\s*x\s*(\d+)/) ||
+      t.match(/(\d+)\s*-?\s*pack\b/) || t.match(/(?:^|[^\d.,])(\d+)\s*x\s+[a-z]/) || t.match(/\bx\s*(\d+)\b(?!\s*(?:cm|mm|m|in|inch|inches)\b)(?!\s*x\s*\d)/);
     return m ? +m[1] : 1;
   }
   const pounds = (s) => (s && s.includes("£") ? s.trim() : "");
@@ -335,6 +356,15 @@ function finderRun(PRODUCTS, BRANDS, OPTS) {
     return /\d+(?:[.,]\d+)?\s*(ml|cl|ltr|litre|liter|l|kg|g|oz)\b/.test(t);
   }
   const pageMemo = new Map(); // product pages read in this run, by ASIN
+  // "N x M cm/mm/in": a count of pieces or two sides of one thing
+  const LENGTH_PAIR = /\d\s*x\s*\d+(?:[.,]\d+)?\s*(?:cm|mm|m|in|inch|inches|")(?![a-z])/;
+  // Items on the product page in the supplier's units: 30 items for a "30's" supplier = 1; 45 for "15's" = 3
+  function unitsFor(items, sz) {
+    if (sz.kind !== "count") return items;
+    const n = sz.value;
+    if (items === n) return 1;
+    return items > n && items % n === 0 ? items / n : items;
+  }
   // Product page: £ price, category (breadcrumb, for the referral fee) and the large photo.
   async function productDetails(asin) {
     if (pageMemo.has(asin)) return pageMemo.get(asin);
@@ -432,6 +462,7 @@ function finderRun(PRODUCTS, BRANDS, OPTS) {
       say(`Reading the product page of ${o.asin}: its title has no size`);
       const d = await productDetails(o.asin);
       o.pageSize = d.sizeText || "no size on the product page";
+      if (d.units) o.pageUnits = unitsFor(d.units, sz);
       if (!o.price && d.price) o.price = d.price;
       if (!d.sizeText || !sizeMatches(sz, d.sizeText)) continue;
       found.set(o.asin, { ...o, searchedBy: "product page size", sizeFrom: `product page: ${d.sizeText}`,
@@ -441,6 +472,18 @@ function finderRun(PRODUCTS, BRANDS, OPTS) {
     }
     const list = [...found.values()];
     list.sort((a, b) => b.titleHit - a.titleHit || (a.sponsored - b.sponsored));
+    // "30 x 20cm", "(200x150mm)": count or measurement? The product page's "Number of items" decides (owner, 14 Dec
+    // 2026), for at most 4 such listings per product.
+    let countReads = 0;
+    for (const c of list) {
+      if (!LENGTH_PAIR.test(xs(c.title).toLowerCase()) || countReads >= 4) continue;
+      countReads++;
+      say(`Reading the product page of ${c.asin} for its number of items`);
+      const d = await productDetails(c.asin);
+      if (!d.units) continue;
+      c.packCount = unitsFor(d.units, sz);
+      c.countFrom = `product page: ${d.units} item${d.units === 1 ? "" : "s"}`;
+    }
     // Product page for the closest match (category for the fee, large photo) and for every listing without a £ price.
     // Product pages: the closest match (category, big photo) and at most 4 more listings without a price; the rest keep
     // their "Get price" button (owner, 3 Dec: one product with 30+ unpriced listings took minutes before any result).
