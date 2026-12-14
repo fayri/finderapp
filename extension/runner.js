@@ -246,7 +246,11 @@ function finderRun(PRODUCTS, BRANDS, OPTS) {
       const per = t.match(/(\d+)\s*(?:[a-z-]+\s+){0,3}\(?\s*(\d+)\s*per\s*pack/);
       if (per && +per[2] === n && +per[1] > n && +per[1] % n === 0) return +per[1] / n;
       const m = packCount(title);
-      return m === n ? 1 : m;
+      if (m > 1) return m === n ? 1 : m;
+      // "(45 Bags)" for 15 bags a unit = 3 units (owner, 14 Dec 2026)
+      const tot = t.match(new RegExp(`(\\d+)\\s*(?:${COUNT_WORDS.replace(/pk\|pack\|packs\|/, "")})\\b`));
+      if (tot && +tot[1] > n && +tot[1] % n === 0) return +tot[1] / n;
+      return 1;
     }
     return packCount(title);
   }
@@ -272,7 +276,7 @@ function finderRun(PRODUCTS, BRANDS, OPTS) {
     const t = xs(title).toLowerCase();
     // "30 x 20 cm" is a size, not 30 items
     const m = t.match(/pack of (\d+)/) || t.match(/(\d+)\s*x\s*\d+(?:[.,]\d+)?(?!\s*(?:cm|mm|m|in|inch|inches|")\b)(?![\d.,])/) || t.match(/\d+(?:\.\d+)?\s*(?:ml|g|l|kg)\s*x\s*(\d+)/) ||
-      t.match(/(\d+)\s*-?\s*pack\b/) || t.match(/^(\d+)\s*x\s+[a-z]/) || t.match(/\bx\s*(\d+)\b(?!\s*(?:cm|mm|m|in|inch|inches)\b)/);
+      t.match(/(\d+)\s*-?\s*pack\b/) || t.match(/(?:^|[^\d.,])(\d+)\s*x\s+[a-z]/) || t.match(/\bx\s*(\d+)\b(?!\s*(?:cm|mm|m|in|inch|inches)\b)/);
     return m ? +m[1] : 1;
   }
   const pounds = (s) => (s && s.includes("£") ? s.trim() : "");
