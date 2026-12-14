@@ -1156,12 +1156,22 @@ export function productHasProfit(result: AmazonMatchRow, sup: SupplierCost, s: P
 }
 
 // Size as written in the Amazon title ("4 x 120ml", "500ml", "Pack of 6"), for the side-by-side chips.
+// Count words Amazon uses for pieces ("Pack of 3 Satchets", "3 Vac Sacs", "15 Bags")
+const PIECE_WORDS = "sachets?|satchets?|sacs?|bags?|sheets?|wipes|rolls?|tablets?|tabs|pods|capsules?|caps|pads?|cloths?|sponges?|scourers?|bars?|liners?|towels?|pieces|pcs|refills?|cartridges?|bottles?|cans|tins|packs?";
 function amazonSizeText(title: string): string {
   const t = title || "";
   const m = t.match(/\d+\s*[x×]\s*\d+(?:[.,]\d+)?\s*(?:ml|cl|l|ltr|g|kg|oz)\b/i) || t.match(/\d+(?:[.,]\d+)?\s*(?:ml|cl|ltr|litres?|l|g|kg|oz)\b/i)
-    || t.match(/\b\d+\s*(?:'s|pk|pack|pcs|sheets?|wipes|rolls?|tablets?|scourers?|sponges?)\b/i)
-    || t.match(/\b\d+\s*[x×]\s*\d+(?:\s+[a-z-]+){0,2}/i); // "3 x 3 Vac Sacs"
+    || t.match(/\b\d+\s*[x×]\s*\d+(?:\s+[a-z-]+){0,2}/i) // "3 x 3 Vac Sacs"
+    || t.match(new RegExp(`\\bpack of \\d+(?:\\s+(?:${PIECE_WORDS})\\b)?`, "i")) // "Pack of 3 Satchets" (owner, 14 Dec 2026)
+    || t.match(new RegExp(`\\b\\d+\\s*(?:'s|pk|pack|pcs|count|ct)\\b|\\b\\d+\\s+(?:[a-z-]+\\s+)?(?:${PIECE_WORDS})\\b`, "i"));
   return m ? m[0].replace(/\s+/g, " ") : "—";
+}
+// Pieces named in an Amazon title for a count size: "Pack of 3 Satchets" = 3, "15 Bags" = 15 (0 when none)
+function amazonPieces(title: string): number {
+  const t = title || "";
+  const m = t.match(new RegExp(`\\bpack of (\\d+)(?:\\s+(?:${PIECE_WORDS}))?\\b`, "i")) || t.match(new RegExp(`\\b(\\d+)\\s+(?:[a-z-]+\\s+)?(?:${PIECE_WORDS})\\b`, "i"))
+    || t.match(/\b(\d+)\s*(?:'s|pk|pcs|count|ct)\b/i);
+  return m ? +m[1] : 0;
 }
 
 function PhotoBox({ src, alt, size, onClick }: { src: string; alt: string; size: number; onClick?: () => void }) {
@@ -1534,7 +1544,12 @@ function ProductCard({
                     <div className="pc-row-title">{dictionaryReady() ? <HighlightedTitle title={title} m={titleMatchOf(result, candidate)} /> : title}</div>
                     <div className="pc-chips">
                       {candidate.sizeFrom ? <span className="pc-chip ok" title="The title gives no size: read on the Amazon product page"><b>Size</b> {candidate.sizeFrom}</span>
-                        : <span className="pc-chip"><b>Size</b> {amazonSizeText(title)}</span>}
+                        : (() => {
+                          // Count sizes: "Pack of 3 Satchets" is the supplier's 3pk (owner, 14 Dec 2026)
+                          const n = supplierCount(result.size || ""), p = n ? amazonPieces(title) : 0, per = p && k.amazonPack > 1 && p % k.amazonPack === 0 ? p / k.amazonPack : p;
+                          const same = !!n && (p === n || per === n || packsOfSupplierCount(title, n) > 0);
+                          return <span className={`pc-chip${same ? " ok" : ""}`} title={same ? `Same unit as your ${result.size}` : undefined}><b>Size</b> {amazonSizeText(title)}{same ? ` · same as your ${result.size}` : ""}</span>;
+                        })()}
                       <span className={`pc-chip ${k.mode === "same" ? "ok" : "warn"}`} title={candidate.countFrom ? `Number of items read on the Amazon product page (${candidate.countFrom})` : undefined}><b>Pack</b> {k.amazonPack}{k.mode === "same" ? " · same" : ` · supplier ${sup.pack}`}{candidate.countFrom ? " · from product page" : ""}</span>
                       <span className="pc-chip"><b>Price</b> {Number.isFinite(k.listingPrice) ? gbp(k.listingPrice) : "—"}{candidate.buyBox && candidate.buyBox !== candidate.price ? <small> Buy Box {candidate.buyBox}</small> : null}</span>
                       <span className="pc-chip"><b>Fee</b> {feeShort(k.preset)}</span>
