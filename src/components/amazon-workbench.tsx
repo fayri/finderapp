@@ -409,7 +409,13 @@ function agentResultsToRows(data: unknown): AmazonMatchRow[] {
       if (len > 1) return supplierCount(r.size || "") === len ? 1 : len;
       return missedByOldReader(title) && measures(r.size || "").length ? packCountOf(title) : n;
     };
-    const candidates: AmazonSearchCandidate[] = (r.candidates ?? []).map((c) => ({
+    // "6 x 3 Vac Sacs" for a 3pk sat in Other sizes before extension 1.8.7: it is a match of 6 units (owner, 14 Dec 2026)
+    const packsOf = (title: string) => packsOfSupplierCount(title, supplierCount(r.size || ""));
+    const promoted: AgentCandidate[] = (Array.isArray(r.otherSizes) ? r.otherSizes : []).filter((o) => o && /^[A-Z0-9]{10}$/.test(o.asin) && packsOf(o.title) > 0
+      && !(r.candidates ?? []).some((c) => c.asin === o.asin))
+      .map((o) => ({ asin: o.asin, title: o.title, url: o.url, image: o.image, price: o.price, titleHit: o.titleHit, packCount: packsOf(o.title),
+        searchedBy: "N x supplier count (Other sizes)", bought: o.bought }));
+    const candidates: AmazonSearchCandidate[] = [...(r.candidates ?? []), ...promoted].map((c) => ({
       asin: c.asin, title: c.title, amazonTitle: c.title, imageUrl: c.image, productUrl: c.url, price: c.price,
       tier: (c.titleHit ?? 0) >= 0.66 ? "high" : "low", reason: "", titleScore: c.titleHit ?? 0, eanMatch: false,
       brandMatch: true, sizeMatch: true, amazonPackCount: fixPack(c.packCount, c.title, c.countFrom), searchedBy: `agent:${c.searchedBy}`,
@@ -425,7 +431,7 @@ function agentResultsToRows(data: unknown): AmazonMatchRow[] {
       message: r.message ?? "", bestCandidate: candidates[0] ?? null, candidates, decision: null,
       scannedCandidateCount: (r.searches ?? []).reduce((sum, s) => sum + (s.listings ?? 0), 0),
       option: used.join(" + "), searchedQueries: r.searches, sizeChecked: r.sizeChecked,
-      otherSizes: Array.isArray(r.otherSizes) ? r.otherSizes.filter((o) => o && /^[A-Z0-9]{10}$/.test(o.asin)) : [],
+      otherSizes: Array.isArray(r.otherSizes) ? r.otherSizes.filter((o) => o && /^[A-Z0-9]{10}$/.test(o.asin) && !packsOf(o.title)) : [],
     };
   });
 }
@@ -1071,7 +1077,7 @@ function OtherSizeRow({ o, result, sup, profit, onAdd, match, packCount, onZoom,
   const [preset, setPreset] = useState<FeePreset | undefined>(undefined);
   const [open, setOpen] = useState(false);
   const [reading, setReading] = useState(false);
-  const amazonSize = otherSizeText(o.title);
+  const amazonSize = otherSizeText(o.title) || (amazonSizeText(o.title) !== "—" ? amazonSizeText(o.title) : "");
   const trial: AmazonSearchCandidate = { asin: o.asin, title: o.title, amazonTitle: o.title, imageUrl: o.image, productUrl: o.url, price: o.price,
     tier: "high", reason: "", titleScore: o.titleHit, eanMatch: false, sizeMatch: true, brandMatch: true, packCount: units, searchedBy: "other size" };
   const trialResult = { ...result, overrides: { [o.asin]: { units, price: price > 0 ? price : undefined, preset } } };
@@ -3437,7 +3443,7 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
             {!serverSearch && skippedBefore ? <p className="side-muted">{skippedBefore} product(s) searched before with the same EAN, title, size, pack and brand: saved results shown, not searched again. Use Search again on a product for fresh prices.</p> : null}
             {checkedNote ? <p className="side-muted warn-text">{checkedNote}</p> : null}
             {sellerNote ? <p className="side-muted" role="status">{sellerNote}</p> : null}
-            {extVersion && versionAtLeast(extVersion, "1.6.8") && !versionAtLeast(extVersion, "1.8.6") ? <p className="side-muted warn-text" role="alert">Update the Chrome extension to 1.8.6: it restarts a stuck search by itself and reads sizes from product pages when a title has none. Install the new Product Finder zip, press Reload in chrome://extensions, then reload this page.</p> : null}
+            {extVersion && versionAtLeast(extVersion, "1.6.8") && !versionAtLeast(extVersion, "1.8.7") ? <p className="side-muted warn-text" role="alert">Update the Chrome extension to 1.8.7: it restarts a stuck search by itself and reads sizes from product pages when a title has none. Install the new Product Finder zip, press Reload in chrome://extensions, then reload this page.</p> : null}
             {extVersion && !versionAtLeast(extVersion, "1.6.8") ? <p className="side-muted warn-text" role="alert">Brands can&apos;t be checked: the Chrome extension is v{extVersion}. Install the latest Product Finder extension (1.8.0), reload it in chrome://extensions, then reload this page. Until then no listing is counted as profitable.</p> : null}
           </section>
 
