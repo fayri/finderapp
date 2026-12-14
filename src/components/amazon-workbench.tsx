@@ -46,7 +46,7 @@ import { SavedFiles } from "@/components/saved-files";
 import { browserId, loadFileInfo, reportProgress, reportReviewed, saveFileInfo, type SavedFile } from "@/lib/saved-files";
 import { brandInTitle, buildVariantIndex, dictionaryReady, highlightParts, importantWords, loadDictionary, matchTitle, type TitleMatch, type VariantIndex } from "@/lib/title-match";
 import { measures, sizeInText, supplierUnit, titleHasSize, unitCheck } from "@/lib/unit-size";
-import { lengthCount, missedByOldReader, nTimesWord, packCountOf, timesToX } from "@/lib/pack-count";
+import { lengthCount, lengthPair, missedByOldReader, nTimesWord, packCountOf, timesToX } from "@/lib/pack-count";
 import { AMAZON_BRAND, brandReason, privateLabelReason, setBrandVerdicts, setKnownBrands } from "@/lib/private-label";
 import { buildAmazonProductSearchQuery, buildAmazonSearchUrl } from "@/lib/amazon-search-url";
 import Image from "next/image";
@@ -388,7 +388,7 @@ function ImageFrame({ src, alt, label, width = 120, height = 120 }: { src: strin
 type AgentCandidate = { asin: string; title: string; url: string; image: string; price: string; priceSource?: string;
   titleHit?: number; packCount?: number; searchedBy: string; fromMoreResults?: boolean; sponsored?: boolean;
   category?: string; categorySource?: string; imageLarge?: string; buyBox?: string; bought?: string;
-  brandOnPage?: string; soldBy?: string; offers?: number; sellerChecked?: boolean; sizeFrom?: string };
+  brandOnPage?: string; soldBy?: string; offers?: number; sellerChecked?: boolean; sizeFrom?: string; countFrom?: string };
 type AgentResult = { row: number; title: string; size: string; pack: string; ean: string; image: string; brand: string;
   status: string; message: string; sizeChecked?: boolean; candidates: AgentCandidate[]; otherSizes?: OtherSizeListing[];
   searches: Array<{ stage: string; query: string; pages: number; amazonNoResults: boolean; listings: number; brandAndSizeMatches: number }> };
@@ -400,8 +400,8 @@ function agentResultsToRows(data: unknown): AmazonMatchRow[] {
   return list.map((r, index) => {
     // Saved results read "6 × 185 ml" as 1 item (extension before 1.8.1): counted again here when the supplier size is a
     // weight or volume (for a count size the extension's own rule stays)
-    const fixPack = (n: number | undefined, title: string) => {
-      if (n && n > 1) return n;
+    const fixPack = (n: number | undefined, title: string, countFrom?: string) => {
+      if (countFrom || (n && n > 1)) return n; // read on the product page, or already a count
       if (nTimesWord(title) > 1) return nTimesWord(title);
       const len = lengthCount(title); // "30 x 20cm" (before 1.8.3 read as 1)
       if (len > 1) return supplierCount(r.size || "") === len ? 1 : len;
@@ -410,8 +410,8 @@ function agentResultsToRows(data: unknown): AmazonMatchRow[] {
     const candidates: AmazonSearchCandidate[] = (r.candidates ?? []).map((c) => ({
       asin: c.asin, title: c.title, amazonTitle: c.title, imageUrl: c.image, productUrl: c.url, price: c.price,
       tier: (c.titleHit ?? 0) >= 0.66 ? "high" : "low", reason: "", titleScore: c.titleHit ?? 0, eanMatch: false,
-      brandMatch: true, sizeMatch: true, amazonPackCount: fixPack(c.packCount, c.title), searchedBy: `agent:${c.searchedBy}`,
-      fromMoreResults: c.fromMoreResults, titleHit: c.titleHit, priceSource: c.priceSource, packCount: fixPack(c.packCount, c.title),
+      brandMatch: true, sizeMatch: true, amazonPackCount: fixPack(c.packCount, c.title, c.countFrom), searchedBy: `agent:${c.searchedBy}`,
+      fromMoreResults: c.fromMoreResults, titleHit: c.titleHit, priceSource: c.priceSource, packCount: fixPack(c.packCount, c.title, c.countFrom), countFrom: c.countFrom,
       category: c.category, categorySource: c.categorySource, imageLarge: c.imageLarge, buyBox: c.buyBox, bought: c.bought || undefined,
       brandOnPage: c.brandOnPage, soldBy: c.soldBy, offers: c.offers, sellerChecked: c.sellerChecked, sizeFrom: c.sizeFrom,
     }));
@@ -962,6 +962,13 @@ type SellerInfo = { brand: string; soldBy: string; offers: number; hasSize?: boo
 // "Other sizes" listing whose title gives no size, checked on its product page (owner, 11 Dec 2026): close title,
 // no size in the title. When the page shows the supplier's size it becomes a match.
 const CLOSE_HIT = 0.66;
+// Items on a product page in the supplier's units: 30 items for "30's" = 1; 45 for "15's" = 3
+const unitsForItems = (items: number, size: string) => {
+  const n = supplierCount(size);
+  if (!n) return items;
+  if (items === n) return 1;
+  return items > n && items % n === 0 ? items / n : items;
+};
 const needsPageSize = (result: AmazonMatchRow, o: OtherSizeListing) =>
   !o.pageSize && (o.titleHit ?? 0) >= CLOSE_HIT && !!result.size && !titleHasSize(result.size, o.title);
 function withPageSize(result: AmazonMatchRow, info: Record<string, SellerInfo>): AmazonMatchRow {
@@ -976,10 +983,10 @@ function withPageSize(result: AmazonMatchRow, info: Record<string, SellerInfo>):
     if (d.sizeText && result.size && sizeInText(result.size, d.sizeText) && !titleHasSize(result.size, o.title)) {
       promoted.push({ asin: o.asin, title: o.title, amazonTitle: o.title, imageUrl: o.image, productUrl: o.url || `https://www.amazon.co.uk/dp/${o.asin}`, price,
         priceSource: price ? (o.price ? "search page" : "product page") : "", tier: (o.titleHit ?? 0) >= CLOSE_HIT ? "high" : "low", reason: "",
-        titleScore: o.titleHit, titleHit: o.titleHit, eanMatch: false, brandMatch: true, sizeMatch: true, packCount: d.units && d.units > 1 ? d.units : 1,
-        amazonPackCount: d.units && d.units > 1 ? d.units : 1, searchedBy: "product page size", bought: o.bought, sizeFrom: `product page: ${d.sizeText}`,
+        titleScore: o.titleHit, titleHit: o.titleHit, eanMatch: false, brandMatch: true, sizeMatch: true, packCount: d.units ? unitsForItems(d.units, result.size || "") : 1,
+        amazonPackCount: d.units ? unitsForItems(d.units, result.size || "") : 1, searchedBy: "product page size", bought: o.bought, sizeFrom: `product page: ${d.sizeText}`,
         brandOnPage: d.brand, soldBy: d.soldBy, offers: d.offers, sellerChecked: true });
-    } else rest.push({ ...o, price, pageSize: d.sizeText || "no size on the product page" });
+    } else rest.push({ ...o, price, pageSize: d.sizeText || "no size on the product page", pageUnits: d.units ? unitsForItems(d.units, result.size || "") : undefined });
   }
   return { ...result, candidates: [...result.candidates.filter((c) => !promoted.some((p) => p.asin === c.asin)), ...promoted], otherSizes: rest };
 }
@@ -1047,22 +1054,34 @@ function guessUnits(title: string, supplierSize: string): number {
   return m;
 }
 
-function OtherSizeRow({ o, result, sup, profit, onAdd, match, packCount }: {
+// Other sizes / Other variants row (owner, 14 Dec 2026): opens like a match, with the full side-by-side comparison, large
+// photos and the cost working, so a listing can be costed per unit or per pack by hand before "Add as a match".
+function OtherSizeRow({ o, result, sup, profit, onAdd, match, packCount, onZoom, onReadPage, extensionReady = false }: {
   o: OtherSizeListing; result: AmazonMatchRow; sup: SupplierCost; profit: ProfitSettings;
   onAdd?: (o: OtherSizeListing, units: number, price: number) => void;
   match?: TitleMatch; packCount?: number; // set for "Other variants": same size, another variant
+  onZoom?: (c: AmazonSearchCandidate) => void; onReadPage?: (asins: string[]) => Promise<void>; extensionReady?: boolean;
 }) {
-  const [units, setUnits] = useState<number>(() => packCount || guessUnits(o.title, result.size));
+  const [units, setUnits] = useState<number>(() => packCount || o.pageUnits || guessUnits(o.title, result.size));
   const [price, setPrice] = useState<number>(() => parsePounds(o.price));
+  const [preset, setPreset] = useState<FeePreset | undefined>(undefined);
+  const [open, setOpen] = useState(false);
+  const [reading, setReading] = useState(false);
   const amazonSize = otherSizeText(o.title);
   const trial: AmazonSearchCandidate = { asin: o.asin, title: o.title, amazonTitle: o.title, imageUrl: o.image, productUrl: o.url, price: o.price,
     tier: "high", reason: "", titleScore: o.titleHit, eanMatch: false, sizeMatch: true, brandMatch: true, packCount: units, searchedBy: "other size" };
-  const k = listingProfit({ ...result, overrides: { [o.asin]: { units, price: price > 0 ? price : undefined } } }, trial, sup, profit);
+  const trialResult = { ...result, overrides: { [o.asin]: { units, price: price > 0 ? price : undefined, preset } } };
+  const k = listingProfit(trialResult, trial, sup, profit);
   const c = k.calc;
   const min = minProfitOf(profit);
   return (
-    <div className="pc-row pc-other-row">
-      <PhotoBox src={o.image} alt={`Amazon photo: ${o.title}`} size={72} />
+    <div className={`pc-row-wrap${open ? " is-open" : ""}`}>
+    <div className="pc-row pc-other-row" onClick={() => setOpen(!open)} role="button" tabIndex={0} aria-expanded={open}
+      onKeyDown={(e) => { if (e.key === "Enter" && e.target === e.currentTarget) setOpen(!open); }} title="Open: side-by-side check, large photos and the cost working">
+      <div onClick={(e) => { e.stopPropagation(); onZoom?.(trial); }} title="Compare the photos large" className="pc-zoomable">
+        <PhotoBox src={o.image} alt={`Amazon photo: ${o.title}`} size={96} />
+        <span className="pc-zoom-hint">Compare</span>
+      </div>
       <div className="pc-info">
         <div className="pc-row-title">{match ? <HighlightedTitle title={o.title} m={match} /> : o.title}</div>
         <div className="pc-chips">
@@ -1072,12 +1091,13 @@ function OtherSizeRow({ o, result, sup, profit, onAdd, match, packCount }: {
           <span className="pc-chip"><b>Title words</b> {Math.round((o.titleHit || 0) * 100)}%</span>
           {o.bought ? <span className="pc-chip ok" title="Amazon's own label on the search page"><b>Sales</b> {o.bought}</span> : null}
         </div>
-        <div className="pc-asin-line">
+        <div className="pc-asin-line" onClick={(e) => e.stopPropagation()}>
           <AsinChip asin={o.asin} url={o.url || `https://www.amazon.co.uk/dp/${o.asin}`} />
           {match ? <TitleChips m={match} /> : null}
+          {o.pageUnits ? <span className="pc-chip" title="Number of items on the Amazon product page, in your units"><b>Units</b> {o.pageUnits} (product page)</span> : null}
         </div>
         {onAdd ? (
-          <div className="pc-other-calc">
+          <div className="pc-other-calc" onClick={(e) => e.stopPropagation()}>
             <label>Your units ({result.size || "supplier unit"}) in this listing
               <input type="number" min="1" step="1" value={units || ""} onChange={(e) => setUnits(parseInt(e.target.value, 10) || 0)} />
             </label>
@@ -1093,6 +1113,13 @@ function OtherSizeRow({ o, result, sup, profit, onAdd, match, packCount }: {
           </div>
         ) : null}
       </div>
+    </div>
+    {open ? (
+      <ComparisonDetail result={trialResult} candidate={trial} k={k} sup={sup} profit={profit}
+        onOverride={(p) => { if ("units" in p) setUnits(p.units || 0); if ("price" in p) setPrice(p.price ?? NaN); if (p.preset) setPreset(p.preset); }}
+        onFetch={() => { if (!onReadPage) return; setReading(true); void onReadPage([o.asin]).finally(() => setReading(false)); }}
+        fetching={reading} extensionReady={extensionReady && !!onReadPage} onZoom={() => onZoom?.(trial)} />
+    ) : null}
     </div>
   );
 }
@@ -1419,7 +1446,8 @@ function ProductCard({
                   <a href={`https://www.amazon.co.uk/s?k=${encodeURIComponent(`${result.brand || brandFromTitle(result.title)} ${result.title}`.replace(/\s+/g, " ").trim())}`} target="_blank" rel="noreferrer">Search Amazon without the size <ExternalLink size={11} aria-hidden="true" /></a></p>
               ) : null}
               {others.map((o) => (
-                <OtherSizeRow key={o.asin} o={o} result={result} sup={sup} profit={profit}
+                <OtherSizeRow key={`${o.asin}-${o.price}-${o.pageUnits ?? ""}`} o={o} result={result} sup={sup} profit={profit}
+                  onZoom={setZoom} onReadPage={onReadPages} extensionReady={extensionReady}
                   onAdd={onAddOther ? (x, units, price) => { onAddOther(x, units, price); setFilter("all"); } : undefined} />
               ))}
             </div>
@@ -1430,6 +1458,7 @@ function ProductCard({
               {!variants.length ? <p className="pc-empty">No listings of other variants.</p> : null}
               {variants.map((c) => (
                 <OtherSizeRow key={c.asin} result={result} sup={sup} profit={profit} match={titleMatchOf(result, c)} packCount={c.packCount}
+                  onZoom={setZoom} onReadPage={(asins) => onFetchDetails(asins)} extensionReady={extensionReady}
                   o={{ asin: c.asin, title: c.amazonTitle || c.title, url: c.productUrl, image: c.imageUrl, price: c.price, titleHit: c.titleHit ?? 0, bought: c.bought }}
                   onAdd={onAddOther ? (x, units, price) => { onAddOther(x, units, price); setFilter("all"); } : undefined} />
               ))}
@@ -1501,7 +1530,7 @@ function ProductCard({
                     <div className="pc-chips">
                       {candidate.sizeFrom ? <span className="pc-chip ok" title="The title gives no size: read on the Amazon product page"><b>Size</b> {candidate.sizeFrom}</span>
                         : <span className="pc-chip"><b>Size</b> {amazonSizeText(title)}</span>}
-                      <span className={`pc-chip ${k.mode === "same" ? "ok" : "warn"}`}><b>Pack</b> {k.amazonPack}{k.mode === "same" ? " · same" : ` · supplier ${sup.pack}`}</span>
+                      <span className={`pc-chip ${k.mode === "same" ? "ok" : "warn"}`} title={candidate.countFrom ? `Number of items read on the Amazon product page (${candidate.countFrom})` : undefined}><b>Pack</b> {k.amazonPack}{k.mode === "same" ? " · same" : ` · supplier ${sup.pack}`}{candidate.countFrom ? " · from product page" : ""}</span>
                       <span className="pc-chip"><b>Price</b> {Number.isFinite(k.listingPrice) ? gbp(k.listingPrice) : "—"}{candidate.buyBox && candidate.buyBox !== candidate.price ? <small> Buy Box {candidate.buyBox}</small> : null}</span>
                       <span className="pc-chip"><b>Fee</b> {feeShort(k.preset)}</span>
                       {candidate.bought ? <span className="pc-chip ok" title="Amazon's own label on the search page"><b>Sales</b> {candidate.bought}</span> : null}
@@ -2965,7 +2994,10 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
         const d = info[c.asin];
         if (!d) return c;
         const price = !c.price && d.price && /^£/.test(d.price) ? { price: d.price, priceSource: "product page" } : {};
-        return { ...c, ...price, brandOnPage: d.brand, soldBy: d.soldBy, offers: d.offers, sellerChecked: true, sellerError: undefined };
+        // "30 x 20cm": count or measurement? The product page's number of items decides (owner, 14 Dec 2026)
+        const count = d.hasSize && d.units && !c.countFrom && !c.addedByYou && lengthPair(c.amazonTitle || c.title)
+          ? { packCount: unitsForItems(d.units, result.size || ""), amazonPackCount: unitsForItems(d.units, result.size || ""), countFrom: `product page: ${d.units} item${d.units === 1 ? "" : "s"}` } : {};
+        return { ...c, ...price, ...count, brandOnPage: d.brand, soldBy: d.soldBy, offers: d.offers, sellerChecked: true, sellerError: undefined };
       });
       return { ...result, candidates };
     }));
@@ -2999,7 +3031,10 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
       if (r.status === "pending") continue;
       const sup = supplierCostFor(r, regalCosts, profitSettings);
       for (const c of brandAndSizeMatches(r)) {
-        if (!c.asin || c.sellerChecked || sellerTried.current.has(c.asin)) continue;
+        if (!c.asin || sellerTried.current.has(c.asin)) continue;
+        const countUnknown = !c.countFrom && !c.addedByYou && lengthPair(c.amazonTitle || c.title) && versionAtLeast(extVersion, "1.8.4");
+        if (c.sellerChecked && !countUnknown) continue;
+        if (countUnknown) needSize.current.add(c.asin);
         // Every match gets its brand read (owner, 9 Dec 2026): the ones that make money first
         const k = listingProfit(r, c, sup, profitSettings);
         if (k.calc && k.calc.net > 0) todo.unshift(c.asin); else todo.push(c.asin);
@@ -3382,7 +3417,7 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
             {!serverSearch && skippedBefore ? <p className="side-muted">{skippedBefore} product(s) searched before with the same EAN, title, size, pack and brand: saved results shown, not searched again. Use Search again on a product for fresh prices.</p> : null}
             {checkedNote ? <p className="side-muted warn-text">{checkedNote}</p> : null}
             {sellerNote ? <p className="side-muted" role="status">{sellerNote}</p> : null}
-            {extVersion && versionAtLeast(extVersion, "1.6.8") && !versionAtLeast(extVersion, "1.8.3") ? <p className="side-muted warn-text" role="alert">Update the Chrome extension to 1.8.3: it restarts a stuck search by itself and reads sizes from product pages when a title has none. Install the new Product Finder zip, press Reload in chrome://extensions, then reload this page.</p> : null}
+            {extVersion && versionAtLeast(extVersion, "1.6.8") && !versionAtLeast(extVersion, "1.8.4") ? <p className="side-muted warn-text" role="alert">Update the Chrome extension to 1.8.4: it restarts a stuck search by itself and reads sizes from product pages when a title has none. Install the new Product Finder zip, press Reload in chrome://extensions, then reload this page.</p> : null}
             {extVersion && !versionAtLeast(extVersion, "1.6.8") ? <p className="side-muted warn-text" role="alert">Brands can&apos;t be checked: the Chrome extension is v{extVersion}. Install the latest Product Finder extension (1.8.0), reload it in chrome://extensions, then reload this page. Until then no listing is counted as profitable.</p> : null}
           </section>
 

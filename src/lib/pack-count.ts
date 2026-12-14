@@ -36,6 +36,9 @@ export function packCountOf(title: string): number {
   return m ? +m[1] : 1;
 }
 
+// "N x M cm/mm/in": a count of pieces or two sides of one thing; the product page's "Number of items" decides
+export const lengthPair = (title: string) => /\d\s*x\s*\d+(?:[.,]\d+)?\s*(?:cm|mm|m|in|inch|inches|")(?![a-z])/.test(timesToX(title).toLowerCase());
+
 // Titles older extensions read as 1 item: a multiplication sign (before 1.8.1), or "3 x Word" (before 1.8.2)
 export const missedByOldReader = (title: string) => /[×✕✖⨯]/.test(title || "") || /(?:^|[^\d.,])\d+\s*x\s+[a-z]/i.test(title || "");
 // "3 x Word": always N units of the product, whatever the supplier's size
