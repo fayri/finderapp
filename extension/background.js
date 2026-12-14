@@ -62,6 +62,18 @@ async function amazonTab() {
   throw new Error("amazon.co.uk did not load in the pinned Amazon tab within 45 seconds. Check that Amazon opens in Chrome (internet, no sign-in or check page), then press Start again");
 }
 
+// The Amazon tab, answering (owner, 14 Dec 2026: "start failed: Amazon tab: no answer in 15 s" - Chrome had frozen the
+// pinned tab, which looks loaded but runs nothing). A tab that does not answer in 4 s is reloaded and tried again.
+async function liveAmazonTab() {
+  let tab = await amazonTab();
+  try { await exec(tab, () => 1, [], 4000); return tab; } catch (e) { log(`Amazon tab not answering (${String(e && e.message || e)}): reloading it`); }
+  await chrome.tabs.reload(tab).catch(() => {});
+  if (!(await waitComplete(tab, 30000))) tab = await amazonTab();
+  try { await exec(tab, () => 1, [], 8000); return tab; } catch {
+    throw new Error("the pinned Amazon tab does not answer even after a reload. Close that tab (the extension opens a new one), then press Start again");
+  }
+}
+
 // A run saved as "running" whose Amazon tab no longer has a live search (tab closed, Chrome restarted) is over.
 async function runIsLive() {
   if (!run || run.state !== "running") return false;
@@ -191,7 +203,7 @@ async function start(msg, sender) {
   if (await runIsLive()) return { type: "FINDER_PROGRESS", state: "running", done: run.sent, total: run.total, error: "A search is already running in this Chrome." };
   const products = Array.isArray(msg.products) ? msg.products.slice(0, 2000) : [];
   if (!products.length) return { type: "FINDER_ERROR", error: "No products to search." };
-  const amazon = await amazonTab();
+  const amazon = await liveAmazonTab();
   const [res] = await exec(amazon, finderRun, [products, FINDER_BRANDS, { postcode: POSTCODE, gapMs: 3000, maxPages: 20 }], 15000);
   run = { pageTab: sender.tab.id, amazonTab: amazon, products, doneRows: [], sent: 0, taken: 0, total: products.length, startedAt: Date.now(),
     state: "running", lastProgressAt: Date.now(), sig: "", recoveries: 0 };
@@ -217,7 +229,7 @@ async function stop() {
 
 async function details(msg) {
   const asins = (Array.isArray(msg.asins) ? msg.asins : []).filter((a) => /^[A-Z0-9]{10}$/.test(a)).slice(0, 20);
-  const tab = await amazonTab();
+  const tab = await liveAmazonTab();
   const [res] = await exec(tab, finderDetails, [asins], 240000);
   return { type: "FINDER_DETAILS", requestId: msg.requestId, details: (res && res.result) || {} };
 }
