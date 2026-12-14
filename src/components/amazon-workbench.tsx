@@ -693,6 +693,18 @@ function downloadSupplierPhotos(results: AmazonMatchRow[], fileName: string): vo
 
 // ---------- Google Sheet (team sheet, tab Sheet3, Regal layout; owner 2 Dec 2026 15:29) ----------
 type RegalSheet = { date: string; fields: string[]; rows: Record<string, Array<string | number>> };
+// A product of the Regal list by its description ("SQUEAKY CLEAN - MICROFIBRE CLOTHS CO:PK"), for a product typed
+// without its EAN. Same words (ignoring case, spaces, punctuation and the CO:XX origin) and, when given, the same size;
+// nothing when two products fit.
+const descKey = (t: string) => String(t || "").toUpperCase().replace(/\bCO:\s*[A-Z]{2}\b/g, " ").replace(/[^A-Z0-9]+/g, " ").trim();
+const sizeKey = (t: string) => String(t || "").toLowerCase().replace(/[^a-z0-9.]/g, "");
+function regalByTitle(sheet: RegalSheet | null, title: string, size: string): { ean: string; row: Array<string | number> } | null {
+  if (!sheet || !title.trim()) return null;
+  const di = sheet.fields.indexOf("Description"), si = sheet.fields.indexOf("Size");
+  const want = descKey(title), wantSize = sizeKey(size);
+  const hits = Object.entries(sheet.rows).filter(([, r]) => descKey(String(r[di] ?? "")) === want && (!wantSize || sizeKey(String(r[si] ?? "")) === wantSize));
+  return hits.length === 1 ? { ean: hits[0][0], row: hits[0][1] } : null;
+}
 const SUPPLIER_FIELDS = ["New", "Category", "No", "Description", "Size", "Pack", "Layer", "Pallet", "Sterling Price", "Sterling Unit", "Free Stock",
   "PO", "Due Date", "EAN", "Case Barcode", "Origin", "Weight (kg)", "Width (m)", "Length (m)", "Height (m)", "Languages", "First Addresses"];
 type SheetRow = Record<string, string | number>;
@@ -790,6 +802,9 @@ function SheetSaver({ rows, savedKeys, onSaved, cfg, onOpenSettings }: {
       <span style={{ fontSize: "12px", color: "#475569" }}>
         {pending.length} ticked to add{alreadySaved ? ` · ${alreadySaved} already saved` : ""}
       </span>
+      {pending.some((r) => !String(r["EAN"] ?? "").trim()) ? (
+        <span className="warn-text" style={{ fontSize: "12px" }}>{pending.filter((r) => !String(r["EAN"] ?? "").trim()).length} row(s) without an EAN: the sheet can&apos;t check them for duplicates</span>
+      ) : null}
       <button type="button" className="primary-button" disabled={!ready || busy || !pending.length} onClick={start} style={{ width: "100%", justifyContent: "center" }}>
         {busy ? "Saving…" : `Add ${pending.length || ""} to Google Sheet`}
       </button>
@@ -2352,10 +2367,22 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
     setHasRun(true);
     const next = rows.findIndex((r) => !wasSearched(r));
     setResumeAt({ searched, total: rows.length, next: next < 0 ? 0 : next + 1 });
-    if (pos > 0) window.setTimeout(() => jumpTo(pos), 400);
+    // Where you left off (owner, 14 Dec 2026): the furthest product saved to the sheet, else the last one searched
+    let last = 0;
+    rows.forEach((r, i) => { if (wasSearched(r)) last = i + 1; });
+    const target = pos > 0 ? pos : last;
+    if (target > 1) jumpTo(target);
   }
+  // A long file takes a moment to draw: try for up to 10 s until the product's card is there (owner, 14 Dec 2026: the
+  // page never jumped because the card did not exist yet)
   function jumpTo(position: number) {
-    document.getElementById(`product-${position}`)?.scrollIntoView({ behavior: "smooth", block: "start" });
+    const started = Date.now();
+    const go = () => {
+      const el = document.getElementById(`product-${position}`);
+      if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+      else if (Date.now() - started < 10000) window.setTimeout(go, 250);
+    };
+    window.setTimeout(go, 100);
   }
 
   function clearFile() {
@@ -2508,7 +2535,19 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
   });
 
   // One typed product: made into a one-row file, so it gets the same search, table, profit and sheet saving.
-  function runSingleItem(item: SingleItem) {
+  function runSingleItem(item0: SingleItem) {
+    // No EAN typed (owner, 14 Dec 2026: the sheet row then had no EAN, no Regal columns and no duplicate check): the
+    // product is looked up in the Regal list by its description (and size), and the missing details are filled in
+    const item = { ...item0 };
+    if (!item.ean.trim()) {
+      const hit = regalByTitle(regalSheet, item.title, item.size);
+      if (hit) {
+        const f = (name: string) => String(hit.row[regalSheet!.fields.indexOf(name)] ?? "");
+        item.ean = hit.ean;
+        item.size ||= f("Size"); item.pack ||= f("Pack"); item.cost ||= f("Sterling Price");
+        setSingleNote(`EAN ${hit.ean} taken from the Regal list (${f("Description")}${f("Size") ? `, ${f("Size")}` : ""}).`);
+      } else setSingleNote("No EAN, and this title is not in the Regal list: the sheet row will have no EAN, so it can't be checked for duplicates. Type the EAN to fix that.");
+    } else setSingleNote("");
     const headers = ["Image URL", "Title", "EAN", "Pack", "Size", "Brand", "Sterling Price"];
     const one: ParsedSource = { fileName: "single product", fileKind: "csv", headers, rows: [[item.imageUrl, item.title, item.ean, item.pack, item.size, item.brand, item.cost]], eanColumnIndex: 2, headerRowNumber: 1 };
     const map = initialMapping(one);
@@ -2517,6 +2556,8 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
     setMapping(map);
     void startMatching(one, map, { skipChecked: false }); // a typed product is always searched
   }
+
+  const [singleNote, setSingleNote] = useState("");
 
   // Search options (owner, 10 Dec 2026): start at product N, search again products searched before, refresh old results.
   const [optStartRow, setOptStartRow] = useState("");
@@ -3156,6 +3197,9 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
     setReviewedPos((cur) => Math.max(cur, pos));
     void reportReviewed(fileId, pos).then((p) => setReviewedPos((cur) => Math.max(cur, p)));
   }
+  // Furthest product of the file with a search result (for "Jump to last searched")
+  let lastSearchedPos = 0;
+  for (const r of results) if (wasSearched(r)) lastSearchedPos = Math.max(lastSearchedPos, filePosition.get(r.rowNumber) ?? 0);
   // Queue: pending products in search order (file order); the one being searched is extActivity.row
   const queueAheadOf = new Map<number, number>();
   {
@@ -3345,6 +3389,7 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
               {singleOpen ? "Hide: search one product" : "Search one product"}
             </button>
             {singleOpen ? <AmazonSingleItemTest onRun={runSingleItem} disabled={isRunning} extensionReady={!!extVersion || serverSearch} /> : null}
+            {singleOpen && singleNote ? <p className={`side-muted${/No EAN/.test(singleNote) ? " warn-text" : ""}`} role="status">{singleNote}</p> : null}
             {hasRun ? (
               <>
                 <button type="button" className="text-button side-linkbtn" onClick={() => downloadResults(results, uploadedFile?.name ?? source?.fileName ?? "amazon-matches")} disabled={!results.length}>
@@ -3389,9 +3434,14 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
                 <h1>Results</h1>
                 <span>{results.length} {results.length === 1 ? "product" : "products"}{uploadedFile ? ` · ${uploadedFile.name}` : source ? ` · ${source.fileName}` : ""}</span>
                 <span>{results.filter(wasSearched).length} searched · {notFoundCount} without a match · {selectedTotal} ticked</span>
+                {lastSearchedPos > 1 && lastSearchedPos !== reviewedPos ? (
+                  <button type="button" className="pc-small-btn" onClick={() => jumpTo(lastSearchedPos)} title="The furthest product of this file with a search result">
+                    Jump to last searched (product {lastSearchedPos})
+                  </button>
+                ) : null}
                 {reviewedPos ? (
                   <button type="button" className="pc-small-btn" onClick={() => jumpTo(reviewedPos)} title="The furthest product you saved to the Google Sheet from this file">
-                    Jump to product {reviewedPos} (where you left off)
+                    Jump to last saved to sheet (product {reviewedPos})
                   </button>
                 ) : null}
               </div>
