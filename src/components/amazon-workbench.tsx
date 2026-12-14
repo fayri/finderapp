@@ -46,7 +46,7 @@ import { SavedFiles } from "@/components/saved-files";
 import { browserId, loadFileInfo, reportProgress, reportReviewed, saveFileInfo, type SavedFile } from "@/lib/saved-files";
 import { brandInTitle, buildVariantIndex, dictionaryReady, highlightParts, importantWords, loadDictionary, matchTitle, type TitleMatch, type VariantIndex } from "@/lib/title-match";
 import { measures, sizeInText, supplierUnit, titleHasSize, unitCheck } from "@/lib/unit-size";
-import { missedByOldReader, packCountOf, timesToX } from "@/lib/pack-count";
+import { missedByOldReader, nTimesWord, packCountOf, timesToX } from "@/lib/pack-count";
 import { AMAZON_BRAND, brandReason, privateLabelReason, setBrandVerdicts, setKnownBrands } from "@/lib/private-label";
 import { buildAmazonProductSearchQuery, buildAmazonSearchUrl } from "@/lib/amazon-search-url";
 import Image from "next/image";
@@ -266,8 +266,10 @@ function withAdded(result: AmazonMatchRow, o: OtherSizeListing, units: number, p
     selectedCandidateKeys: [...new Set([...(result.selectedCandidateKeys ?? []), key])],
   };
 }
+// A listing added with 1 unit when its title says more ("3 x Zipper Bags", before 14 Dec 2026 the guess was 1): the
+// title's count is used
 const applyAdded = (result: AmazonMatchRow, added: AddedMatch[] | undefined) =>
-  (added ?? []).reduce((r, m) => withAdded(r, m.listing, m.units, m.price), result);
+  (added ?? []).reduce((r, m) => withAdded(r, m.listing, m.units === 1 ? Math.max(1, guessUnits(m.listing.title, result.size || "")) : m.units, m.price), result);
 
 // A product with a search result (found or not); "Not searched…" rows are waiting for a search
 const wasSearched = (r: AmazonMatchRow) => r.status !== "pending" && !/^not searched/i.test(r.message || "");
@@ -399,7 +401,8 @@ function agentResultsToRows(data: unknown): AmazonMatchRow[] {
     // Saved results read "6 × 185 ml" as 1 item (extension before 1.8.1): counted again here when the supplier size is a
     // weight or volume (for a count size the extension's own rule stays)
     const fixPack = (n: number | undefined, title: string) =>
-      (!n || n <= 1) && missedByOldReader(title) && measures(r.size || "").length ? packCountOf(title) : n;
+      (!n || n <= 1) && nTimesWord(title) > 1 ? nTimesWord(title)
+        : (!n || n <= 1) && missedByOldReader(title) && measures(r.size || "").length ? packCountOf(title) : n;
     const candidates: AmazonSearchCandidate[] = (r.candidates ?? []).map((c) => ({
       asin: c.asin, title: c.title, amazonTitle: c.title, imageUrl: c.image, productUrl: c.url, price: c.price,
       tier: (c.titleHit ?? 0) >= 0.66 ? "high" : "low", reason: "", titleScore: c.titleHit ?? 0, eanMatch: false,
@@ -1018,13 +1021,25 @@ function TitleChips({ m }: { m: TitleMatch }) {
 // (owner, 8 Dec 2026: LUX 80g soap, supplier unit = 3pk, Amazon "80 g, 12-Pack" = 4 supplier units).
 function piecesInTitle(title: string): number {
   const t = timesToX(title).toLowerCase();
-  const m = t.match(/pack of (\d+)/) || t.match(/(\d+)\s*[- ]?\s*(?:pack|pk|count|ct|pcs|pieces|bars|rolls)\b/) || t.match(/\bx\s*(\d+)\b/) || t.match(/(\d+)\s*x\s*\d/);
+  // "6 x 185 ml" = 6 (the number before x first), "Bacofoil 3 x Zipper Bags" = 3 (owner, 14 Dec 2026), "80 g x 3" = 3
+  const m = t.match(/pack of (\d+)/) || t.match(/(\d+)\s*[- ]?\s*(?:pack|pk|count|ct|pcs|pieces|bars|rolls)\b/)
+    || t.match(/(\d+)\s*x\s*\d+(?:[.,]\d+)?(?!\s*(?:cm|mm|m|in|inch|inches|")\b)(?![\d.,])/) || t.match(/(?:^|[^\d.,])(\d+)\s*x\s+[a-z]/)
+    || t.match(/\bx\s*(\d+)\b(?!\s*(?:cm|mm|m|in|inch|inches)\b)/);
   return m ? +m[1] : 1;
 }
+// Supplier count sizes: "15's", "6pk", "10 pack", "12 count"
+const supplierCount = (size: string) => { const m = (size || "").trim().match(/^(\d+)\s*(?:'?s|pk|packs?|count|ct|pcs|pieces|x)?$/i); return m ? +m[1] : 0; };
 function guessUnits(title: string, supplierSize: string): number {
+  const n = supplierCount(supplierSize);
+  const times = nTimesWord(title);
+  if (times > 1) return times; // "3 x Zipper Bags" = 3 of the supplier's units
   const m = piecesInTitle(title);
-  const n = +((/(pk|pack|count|ct|pcs|pieces|x)\b/i.test(supplierSize || "") ? (supplierSize.match(/\d+/) || [""])[0] : "") || 0);
-  return n > 1 && m >= n && m % n === 0 ? m / n : m;
+  if (n > 1 && m >= n && m % n === 0) return m / n;
+  if (m > 1) return m;
+  // "(45 Bags)" for 15 bags a unit = 3 units
+  const tot = timesToX(title).toLowerCase().match(/(\d+)\s*(?:bags?|sheets?|wipes|rolls?|tablets?|tabs|pods|capsules?|caps|pads?|cloths?|sponges?|scourers?|sachets?|liners?|towels?|pieces|pcs)\b/);
+  if (n > 1 && tot && +tot[1] > n && +tot[1] % n === 0) return +tot[1] / n;
+  return m;
 }
 
 function OtherSizeRow({ o, result, sup, profit, onAdd, match, packCount }: {
@@ -3362,7 +3377,7 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
             {!serverSearch && skippedBefore ? <p className="side-muted">{skippedBefore} product(s) searched before with the same EAN, title, size, pack and brand: saved results shown, not searched again. Use Search again on a product for fresh prices.</p> : null}
             {checkedNote ? <p className="side-muted warn-text">{checkedNote}</p> : null}
             {sellerNote ? <p className="side-muted" role="status">{sellerNote}</p> : null}
-            {extVersion && versionAtLeast(extVersion, "1.6.8") && !versionAtLeast(extVersion, "1.8.1") ? <p className="side-muted warn-text" role="alert">Update the Chrome extension to 1.8.1: it restarts a stuck search by itself and reads sizes from product pages when a title has none. Install the new Product Finder zip, press Reload in chrome://extensions, then reload this page.</p> : null}
+            {extVersion && versionAtLeast(extVersion, "1.6.8") && !versionAtLeast(extVersion, "1.8.2") ? <p className="side-muted warn-text" role="alert">Update the Chrome extension to 1.8.2: it restarts a stuck search by itself and reads sizes from product pages when a title has none. Install the new Product Finder zip, press Reload in chrome://extensions, then reload this page.</p> : null}
             {extVersion && !versionAtLeast(extVersion, "1.6.8") ? <p className="side-muted warn-text" role="alert">Brands can&apos;t be checked: the Chrome extension is v{extVersion}. Install the latest Product Finder extension (1.8.0), reload it in chrome://extensions, then reload this page. Until then no listing is counted as profitable.</p> : null}
           </section>
 
