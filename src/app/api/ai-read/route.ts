@@ -55,6 +55,7 @@ Answer ONLY with a JSON array, one object per listing, in the same order:
 [{"id": "<id>", "units": <whole number >= 1>, "perItem": "<what one listing item is, e.g. '3 sachets' or '185 ml'>",
   "sameSize": <true|false>, "confidence": "high"|"medium"|"low", "reason": "<max 12 words>"}]`;
 
+let lastReply = "";
 async function askModel(supplier: { title: string; size: string }, listings: Array<{ id: string; title: string; page: string }>) {
   const user = `Supplier product: ${supplier.title}\nSupplier unit size: ${supplier.size || "(not given)"}\n\nAmazon listings:\n` +
     listings.map((l) => `- id ${l.id}: ${l.title}${l.page ? `\n  product page: ${l.page}` : ""}`).join("\n");
@@ -71,6 +72,7 @@ async function askModel(supplier: { title: string; size: string }, listings: Arr
   const text = (j.content || []).filter((c) => c.type === "text").map((c) => c.text || "").join("");
   const arr = (text.match(/\{[^{}]*\}/g) || []).flatMap((o) => { try { return [JSON.parse(o) as Record<string, unknown>]; } catch { return []; } });
   const out = new Map<string, AiRead>();
+  lastReply = text.slice(0, 300);
   for (const a of arr) {
     const units = Math.round(Number(a.units));
     if (!a.id || !Number.isFinite(units) || units < 1 || units > 500) continue;
@@ -104,6 +106,7 @@ export async function POST(req: Request) {
   if (!apiKey()) return Response.json({ ok: false, reads, error: "No ANTHROPIC_API_KEY in Render: the AI title reader is off." });
   try {
     const got = await askModel(supplier, todo.map((l, i) => ({ id: String(i + 1), title: l.title, page: l.page })));
+    if (!got.size) return Response.json({ ok: false, reads, error: `the AI answer could not be read: ${lastReply}` });
     for (const [id, read] of got) {
       const l = todo[Number(id) - 1];
       if (!l) continue;
