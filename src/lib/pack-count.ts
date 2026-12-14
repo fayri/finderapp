@@ -43,3 +43,10 @@ export const lengthPair = (title: string) => /\d\s*x\s*\d+(?:[.,]\d+)?\s*(?:cm|m
 export const missedByOldReader = (title: string) => /[×✕✖⨯]/.test(title || "") || /(?:^|[^\d.,])\d+\s*x\s+[a-z]/i.test(title || "");
 // "3 x Word": always N units of the product, whatever the supplier's size
 export const nTimesWord = (title: string) => { const m = timesToX(title).match(/(?:^|[^\d.,])(\d+)\s*x\s+[a-z]/i); return m ? +m[1] : 0; };
+
+// "3 x 3 Vac Sacs" for a supplier size of 3pk: 3 packs of the supplier's 3 (owner, 14 Dec 2026). 0 when it does not apply.
+export function packsOfSupplierCount(title: string, supplierCountN: number): number {
+  if (!supplierCountN) return 0;
+  const m = timesToX(title).toLowerCase().match(/(\d+)\s*x\s*(\d+)(?![\d.,])(?!\s*(?:cm|mm|m|in|inch|inches|"|ml|cl|l|ltr|litres?|g|kg|oz)\b)/);
+  return m && +m[2] === supplierCountN ? +m[1] : 0;
+}
