@@ -66,8 +66,10 @@ async function askModel(supplier: { title: string; size: string }, listings: Arr
   });
   const j = (await r.json().catch(() => ({}))) as { content?: Array<{ type: string; text?: string }>; error?: { message?: string } };
   if (!r.ok) throw new Error(`${r.status} ${j.error?.message || "AI request failed"}`);
+  // Every {...} object in the reply is read, in an array or not (owner, 14 Dec 2026: a one-listing answer came back as a
+  // bare object and failed with "Unexpected end of JSON input")
   const text = (j.content || []).filter((c) => c.type === "text").map((c) => c.text || "").join("");
-  const arr = JSON.parse(text.slice(text.indexOf("["), text.lastIndexOf("]") + 1)) as Array<Record<string, unknown>>;
+  const arr = (text.match(/\{[^{}]*\}/g) || []).flatMap((o) => { try { return [JSON.parse(o) as Record<string, unknown>]; } catch { return []; } });
   const out = new Map<string, AiRead>();
   for (const a of arr) {
     const units = Math.round(Number(a.units));
