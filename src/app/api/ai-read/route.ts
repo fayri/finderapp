@@ -75,9 +75,9 @@ async function askModel(supplier: { title: string; size: string }, listings: Arr
   lastReply = text.slice(0, 300);
   for (const a of arr) {
     const units = Math.round(Number(a.units));
-    if (!a.id || !Number.isFinite(units) || units < 1 || units > 500) continue;
+    if (a.id == null || !Number.isFinite(units) || units < 1 || units > 500) continue;
     const confidence = a.confidence === "high" || a.confidence === "medium" ? a.confidence : "low";
-    out.set(String(a.id), { units, perItem: str(a.perItem, 60), sameSize: a.sameSize !== false, confidence, reason: str(a.reason, 120) });
+    out.set(String(a.id ?? ""), { units, perItem: str(a.perItem, 60), sameSize: a.sameSize !== false, confidence, reason: str(a.reason, 120) });
   }
   return out;
 }
@@ -108,7 +108,8 @@ export async function POST(req: Request) {
     const got = await askModel(supplier, todo.map((l, i) => ({ id: String(i + 1), title: l.title, page: l.page })));
     if (!got.size) return Response.json({ ok: false, reads, error: `the AI answer could not be read: ${lastReply}` });
     for (const [id, read] of got) {
-      const l = todo[Number(id) - 1];
+      // "1", 1, "id 1": the number in it; a single listing takes the single answer
+      const l = todo[(parseInt(String(id).replace(/\D+/g, ""), 10) || (todo.length === 1 ? 1 : 0)) - 1];
       if (!l) continue;
       reads[l.asin] = read;
       if (db) await db.q`insert into ai_reads (key, asin, result, model) values (${keys.get(l.asin)!}, ${l.asin}, ${JSON.stringify(read)}::jsonb, ${model()})
