@@ -172,7 +172,7 @@ function finderRun(PRODUCTS, BRANDS, OPTS) {
   }
 
   const UNITS = { ml: ["vol", 1], cl: ["vol", 10], l: ["vol", 1000], ltr: ["vol", 1000], litre: ["vol", 1000], g: ["wt", 1], kg: ["wt", 1000], oz: ["wt", 28.35] };
-  const COUNT_WORDS = "pk|pack|packs|pcs|pieces|count|ct|rolls?|tablets?|tabs|wipes|sheets?|sht|scourers?|sponges?|bags?|pods|capsules?|caps|pads?|cloths?|bars?|sachets?|pairs?|liners?|towels?";
+  const COUNT_WORDS = "pk|pack|packs|pcs|pieces|count|ct|rolls?|tablets?|tabs|wipes|sheets?|sht|scourers?|sponges?|bags?|pods|capsules?|caps|pads?|cloths?|bars?|sachets?|satchets?|sacs?|pairs?|liners?|towels?|refills?";
 
   // "6 × 185 ml", "6✕185ml", "6X185" all mean 6 of 185 ml (owner, 12 Dec 2026: the × sign was not read, so a 6-pack
   // was costed as one item). Every multiplication sign is read as "x".
@@ -193,6 +193,9 @@ function finderRun(PRODUCTS, BRANDS, OPTS) {
     if (sz.kind === "count") {
       const n = sz.value;
       if (new RegExp(`(^|[^0-9.])${n}\\s*(x\\b|-?\\s*(${COUNT_WORDS})\\b)|pack of ${n}\\b|\\b${n}'s\\b|\\(${n}\\)`).test(t)) return true;
+      // "6 x 3 Vac Sacs" for a 3pk: 6 of the supplier's units (owner, 14 Dec 2026)
+      const nm = t.match(/(\d+)\s*x\s*(\d+)(?![\d.,])(?!\s*(?:cm|mm|m|in|inch|inches|"|ml|cl|l|ltr|litres?|g|kg|oz)\b)/);
+      if (nm && +nm[2] === n) return true;
       // "3 x Zipper Bags (45 Bags)" for 15's: 3 of the supplier's units (owner, 14 Dec 2026)
       const tot = t.match(new RegExp(`(\\d+)\\s*(?:${COUNT_WORDS.replace(/pk\|pack\|packs\|/, "")})\\b`));
       return !!tot && +tot[1] > n && +tot[1] % n === 0 && packCount(title) * n === +tot[1];
