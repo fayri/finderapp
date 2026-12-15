@@ -5,7 +5,8 @@
 // Every number found is turned into the supplier's units; one answer = sure, two different answers = not sure (AI).
 import { lengthCount, timesToX } from "./pack-count";
 
-export type TitleRead = { units: number; sure: boolean; why: string };
+// counted: the text names a count (false = "one item" only because nothing was counted)
+export type TitleRead = { units: number; sure: boolean; why: string; counted: boolean };
 
 const MEASURE = "ml|cl|l|ltr|litre|litres|liter|liters|g|gr|grams?|kg|oz|fl\\s?oz";
 const LENGTH = "cm|mm|m|in|inch|inches|metres?|meters?|\"";
@@ -123,14 +124,14 @@ export function readTitle(title: string, supplierSize: string): TitleRead {
   const values = [...new Set(strong.map((s) => s.units))];
   if (values.length === 1) {
     const weakOther = signals.some((s) => s.weak && s.units !== values[0]);
-    return { units: values[0], sure: !weakOther, why: strong.map((s) => s.why).filter((w, i, a) => a.indexOf(w) === i).join("; ") };
+    return { units: values[0], sure: !weakOther, counted: true, why: strong.map((s) => s.why).filter((w, i, a) => a.indexOf(w) === i).join("; ") };
   }
-  if (values.length > 1) return { units: strong[0].units, sure: false, why: `the title says ${values.join(" and ")}: ${strong.map((s) => s.why).join("; ")}` };
+  if (values.length > 1) return { units: strong[0].units, sure: false, counted: true, why: `the title says ${values.join(" and ")}: ${strong.map((s) => s.why).join("; ")}` };
   const weak = signals[0];
-  if (weak) return { units: weak.units, sure: false, why: weak.why };
-  if (neutral) return { units: 1, sure: true, why: `${neutral}: one of your units` };
+  if (weak) return { units: weak.units, sure: false, counted: true, why: weak.why };
+  if (neutral) return { units: 1, sure: true, counted: true, why: `${neutral}: one of your units` };
   // nothing counted: one item. Sure for a size in ml/g or a single; for a count size (3pk, 15's) the title should say how
   // many pieces - without that it may be one piece or one pack
-  if (sup.kind === "count") return { units: 1, sure: false, why: `no count in the title (your unit is ${n}${sup.piece ? " " + sup.piece : ""})` };
-  return { units: 1, sure: true, why: "one item (no pack count in the title)" };
+  if (sup.kind === "count") return { units: 1, sure: false, counted: false, why: `no count in the title (your unit is ${n}${sup.piece ? " " + sup.piece : ""})` };
+  return { units: 1, sure: true, counted: false, why: "one item (no pack count in the title)" };
 }

@@ -974,9 +974,9 @@ function AsinChip({ asin, url }: { asin: string; url: string }) {
 
 
 type ListingDetails = { priceFrom?: string; price?: string; category?: string; image?: string; error?: string;
-  brand?: string; soldBy?: string; offers?: number; sellerChecked?: boolean; sizeText?: string; units?: number };
+  brand?: string; soldBy?: string; offers?: number; sellerChecked?: boolean; sizeText?: string; units?: number; bullets?: string };
 // hasSize: the product page's size details were read too (extension 1.8.0+)
-type SellerInfo = { brand: string; soldBy: string; offers: number; hasSize?: boolean; sizeText?: string; units?: number; price?: string };
+type SellerInfo = { brand: string; soldBy: string; offers: number; hasSize?: boolean; sizeText?: string; units?: number; price?: string; bullets?: string };
 
 // "Other sizes" listing whose title gives no size, checked on its product page (owner, 11 Dec 2026): close title,
 // no size in the title. When the page shows the supplier's size it becomes a match.
@@ -1403,6 +1403,7 @@ function Heartbeat({ at, stopping }: { at: number; stopping: boolean }) {
 function ProductCard({
   result, profit, sup, onToggle, onToggleAll, onOverride, onFetchDetails, extensionReady, savedKeys, defaultFilter, onSetImage, onSearchAgain, busy,
   position, total, activity, queueAhead, queued, onPriceOk, onReadPages, onAddOther, onRemoveAdded, listingSort = "profit", onListingSort, onConfirmBrand, onKeepListing,
+  onCheckPack,
 }: {
   result: AmazonMatchRow; profit: ProfitSettings; sup: SupplierCost; savedKeys?: Set<string>; defaultFilter: ListingFilter;
   onToggle: (key: string) => void; onToggleAll: (keys: string[], select: boolean) => void;
@@ -1416,11 +1417,13 @@ function ProductCard({
   queued?: boolean; // "Search again" pressed while another search runs: searched as soon as it ends
   onPriceOk?: (asin: string, ok: boolean) => void; // £3+ profit: the owner checked the price
   onReadPages?: (asins: string[]) => Promise<void>; // Other sizes: read their product pages for the size
+  onCheckPack?: (asins: string[]) => Promise<void>; // "Check pack": read the product page now, then the AI if still unclear
   queueAhead?: number; // still waiting: products to be searched before this one
 }) {
   const [open, setOpen] = useState<string | null>(null);
   const [filter, setFilter] = useState<ListingFilter>(defaultFilter);
   const [fetching, setFetching] = useState<Set<string>>(new Set());
+  const [checkingPack, setCheckingPack] = useState<Set<string>>(new Set());
   const matches = brandAndSizeMatches(result);
   const others: OtherSizeListing[] = [...unitSizeOthers(result), ...(result.otherSizes ?? [])]
     .filter((o, i, all) => !AMAZON_BRAND.test(o.title) && brandInTitle(brandOf(result), o.title) && all.findIndex((x) => x.asin === o.asin) === i);
@@ -1608,7 +1611,14 @@ function ProductCard({
                         })()}
                       <span className={`pc-chip ${k.mode === "same" ? "ok" : "warn"}`} title={candidate.countFrom ? `Number of items read on the Amazon product page (${candidate.countFrom})` : undefined}><b>Pack</b> {k.amazonPack}{k.mode === "same" ? " · same" : ` · supplier ${sup.pack}`}{candidate.countFrom ? " · from product page" : ""}</span>
                       {!candidate.ai && !candidate.countFrom && !candidate.addedByYou && !(result.overrides?.[candidateKeyOf(candidate)]?.units) && !titleReadOf(result, candidate).sure
-                        ? <span className="pc-chip warn" title={`The title reader is not sure: ${titleReadOf(result, candidate).why}. The AI reads it when a model is free; until then check the pack by eye.`}>Check pack</span> : null}
+                        ? (onCheckPack && extensionReady ? (
+                          <button type="button" className="pc-chip warn pc-chip-btn" disabled={checkingPack.has(candidate.asin)}
+                            title={`The title doesn't make the pack count clear (${titleReadOf(result, candidate).why}). One click: reads this listing's Amazon product page (Number of items, About this item); if that doesn't settle it either, the AI reads it.`}
+                            onClick={(e) => { e.stopPropagation(); const a = candidate.asin; setCheckingPack((s) => new Set(s).add(a));
+                              void onCheckPack([a]).finally(() => setCheckingPack((s) => { const n = new Set(s); n.delete(a); return n; })); }}>
+                            {checkingPack.has(candidate.asin) ? "Reading the product page…" : `Pack unclear (${titleReadOf(result, candidate).units}?) · Check now`}
+                          </button>
+                        ) : <span className="pc-chip warn" title={`The title doesn't make the pack count clear: ${titleReadOf(result, candidate).why}. The AI reads it when a model is free; until then check the pack by eye.`}>Pack unclear ({titleReadOf(result, candidate).units}?) · check by eye</span>) : null}
                       {candidate.ai ? (
                         <span className={`pc-chip ${candidate.ai.sameSize ? (aiUnitsOf(candidate) ? "ok" : "") : "warn"}`}
                           title={`AI title reader${candidate.ai.by ? ` · ${candidate.ai.by}` : ""} (${candidate.ai.confidence} confidence): ${candidate.ai.reason}${candidate.ai.confidence === "low" ? " · low confidence, not used" : ""}`}>
@@ -2289,24 +2299,28 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
     if (!aiOn?.enabled || aiBusy.current) return;
     // Only listings the title reader is not sure about (owner, 15 Dec 2026): Other sizes with a close title too
     const otherNeedsAi = (r: AmazonMatchRow, o: OtherSizeListing) => !o.ai && (o.titleHit ?? 0) >= CLOSE_HIT && !readTitle(o.title, r.size || "").sure;
-    const todo = results.filter((r) => r.status !== "pending" && !aiTried.current.has(`${r.key}|${r.candidates.length}|${(r.otherSizes ?? []).length}`)
-      && (r.candidates.some((c) => needsAi(r, c)) || (r.otherSizes ?? []).some((o) => otherNeedsAi(r, o))));
+    // With the Chrome extension, a listing's product page is read first (Number of items, About this item): it often settles
+    // the count with no AI request (owner, 15 Dec 2026)
+    const pageDone = (c: AmazonSearchCandidate) => !extVersion || !versionAtLeast(extVersion, "1.8.4") || !!c.sellerError
+      || (!!c.sellerChecked && (c.pageBullets !== undefined || !versionAtLeast(extVersion, "1.8.8"))) || (sellerAttempts.current.get(c.asin) ?? 0) >= 3;
+    const aiListings = (r: AmazonMatchRow) => [
+      ...r.candidates.filter((c) => needsAi(r, c) && pageDone(c)).map((c) => ({ asin: c.asin, title: c.amazonTitle || c.title,
+        page: [c.sizeFrom, c.countFrom, c.pageBullets ? `about this item: ${c.pageBullets.slice(0, 280)}` : ""].filter(Boolean).join("; ") })),
+      ...(r.otherSizes ?? []).filter((o) => otherNeedsAi(r, o)).map((o) => ({ asin: o.asin, title: o.title,
+        page: [o.pageSize ? `size ${o.pageSize}` : "", o.pageUnits ? `${o.pageUnits} units` : ""].filter(Boolean).join("; ") })),
+    ].filter((l) => l.asin).slice(0, 30);
+    const triedKey = (r: AmazonMatchRow, l: Array<{ asin: string }>) => `${r.key}|${l.map((x) => x.asin).sort().join(",")}`;
+    const todo = results.filter((r) => r.status !== "pending").map((r) => ({ r, listings: aiListings(r) }))
+      .filter(({ r, listings }) => listings.length && !aiTried.current.has(triedKey(r, listings)));
     if (!todo.length) return;
     aiBusy.current = true;
     void (async () => {
       let failed = "", paused = false, model = "";
       try {
-        for (const [i, r] of todo.entries()) {
-          const tried = `${r.key}|${r.candidates.length}|${(r.otherSizes ?? []).length}`;
+        for (const [i, { r, listings }] of todo.entries()) {
+          const tried = triedKey(r, listings);
           aiTried.current.add(tried);
-          setAiNote(`AI reading the titles the rules are not sure about: product ${i + 1} of ${todo.length}`);
-          const listings = [
-            ...r.candidates.filter((c) => needsAi(r, c)).map((c) => ({ asin: c.asin, title: c.amazonTitle || c.title,
-              page: [c.sizeFrom, c.countFrom].filter(Boolean).join("; ") })),
-            ...(r.otherSizes ?? []).filter((o) => otherNeedsAi(r, o)).map((o) => ({ asin: o.asin, title: o.title,
-              page: [o.pageSize ? `size ${o.pageSize}` : "", o.pageUnits ? `${o.pageUnits} units` : ""].filter(Boolean).join("; ") })),
-          ].filter((l) => l.asin).slice(0, 30);
-          if (!listings.length) continue;
+          setAiNote(`AI reading ${listings.length} listing${listings.length === 1 ? "" : "s"} whose pack count the title and product page don't make clear: product ${i + 1} of ${todo.length}`);
           const got = await readTitles({ title: r.title, size: r.size || "" }, listings);
           if (got.model) model = got.model;
           if (Object.keys(got.reads).length) setResults((cur) => cur.map((row) => (row.key === r.key ? withAiReads(row, got.reads) : row)));
@@ -2317,7 +2331,7 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
         aiBusy.current = false;
         if (paused) {
           // Every model out of quota or without a key: the title rules only; try again in 15 minutes
-          setAiNote(`AI paused - every model is out of quota or has no key, so the title rules work alone; listings they are not sure about show "Check pack". Trying again in 15 minutes. (${failed})`);
+          setAiNote(`AI paused - every model is out of quota or has no key, so the title rules work alone; listings whose pack count is unclear show "Pack unclear · Check now". Trying again in 15 minutes. (${failed})`);
           window.setTimeout(() => { void aiEnabled().then(setAiOn); setAiTick((t) => t + 1); }, 15 * 60_000);
         } else {
           setAiNote(failed || (model ? `AI title reader: last read by ${model}` : ""));
@@ -2326,7 +2340,7 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
         }
       }
     })();
-  }, [results, aiOn, aiTick]);
+  }, [results, aiOn, aiTick, extVersion]);
   const sellerTried = useRef<Set<string>>(new Set());
   const sellerAttempts = useRef<Map<string, number>>(new Map());
   const needSize = useRef<Set<string>>(new Set()); // ASINs read for their product-page size (Other sizes)
@@ -3128,10 +3142,21 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
         const d = info[c.asin];
         if (!d) return c;
         const price = !c.price && d.price && /^£/.test(d.price) ? { price: d.price, priceSource: "product page" } : {};
-        // "30 x 20cm": count or measurement? The product page's number of items decides (owner, 14 Dec 2026)
-        const count = d.hasSize && d.units && !c.countFrom && !c.addedByYou && lengthPair(c.amazonTitle || c.title)
-          ? { packCount: unitsForItems(d.units, result.size || ""), amazonPackCount: unitsForItems(d.units, result.size || ""), countFrom: `product page: ${d.units} item${d.units === 1 ? "" : "s"}` } : {};
-        return { ...c, ...price, ...count, brandOnPage: d.brand, soldBy: d.soldBy, offers: d.offers, sellerChecked: true, sellerError: undefined };
+        // "30 x 20cm": count or measurement? The product page's number of items decides (owner, 14 Dec 2026). Same for any
+        // title the title reader is not sure about (owner, 15 Dec 2026), then the "About this item" bullets
+        const title = c.amazonTitle || c.title, tr = titleReadOf(result, c);
+        const unsure = !c.countFrom && !c.addedByYou && (lengthPair(title) || !tr.sure);
+        let count: Partial<AmazonSearchCandidate> = {};
+        // "Number of items: 1" on a multipack page is common: a 1 does not overrule a title that names a count
+        if (unsure && d.hasSize && d.units && !(d.units === 1 && tr.counted)) {
+          const u = unitsForItems(d.units, result.size || "");
+          count = { packCount: u, amazonPackCount: u, countFrom: `product page: ${d.units} item${d.units === 1 ? "" : "s"}` };
+        } else if (unsure && d.bullets) {
+          const b = readTitle(d.bullets, result.size || "");
+          if (b.sure && b.counted) count = { packCount: b.units, amazonPackCount: b.units, countFrom: `product page, About this item: ${b.why}`.slice(0, 160) };
+        }
+        return { ...c, ...price, ...count, brandOnPage: d.brand, soldBy: d.soldBy, offers: d.offers, sellerChecked: true, sellerError: undefined,
+          pageBullets: d.bullets ?? c.pageBullets };
       });
       return { ...result, candidates };
     }));
@@ -3147,7 +3172,8 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
     }
     const items = Object.entries(details).filter(([, d]) => d && d.sellerChecked)
       .map(([asin, d]) => ({ asin, brand: d.brand || "", soldBy: d.soldBy || "", offers: d.offers || 0,
-        ...(typeof d.sizeText === "string" ? { hasSize: true, sizeText: d.sizeText, units: d.units || 0, price: /^£/.test(d.price || "") ? d.price : "" } : {}) }));
+        ...(typeof d.sizeText === "string" ? { hasSize: true, sizeText: d.sizeText, units: d.units || 0, price: /^£/.test(d.price || "") ? d.price : "" } : {}),
+        ...(typeof d.bullets === "string" ? { bullets: d.bullets } : {}) }));
     if (!items.length) return;
     applySellerInfo(Object.fromEntries(items.map(({ asin, ...i }) => [asin, i])));
     fetch("/api/seller-checks", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "put", items }) }).catch(() => {});
@@ -3166,9 +3192,10 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
       const sup = supplierCostFor(r, regalCosts, profitSettings);
       for (const c of brandAndSizeMatches(r)) {
         if (!c.asin || sellerTried.current.has(c.asin)) continue;
-        const countUnknown = !c.countFrom && !c.addedByYou && lengthPair(c.amazonTitle || c.title) && versionAtLeast(extVersion, "1.8.4");
-        if (c.sellerChecked && !countUnknown) continue;
-        if (countUnknown) needSize.current.add(c.asin);
+        const countUnknown = !c.countFrom && !c.addedByYou && !c.ai && (lengthPair(c.amazonTitle || c.title) || !titleReadOf(r, c).sure) && versionAtLeast(extVersion, "1.8.4");
+        // read before: again only to get the "About this item" bullets (extension 1.8.8) for an unclear pack count
+        if (c.sellerChecked && !(countUnknown && versionAtLeast(extVersion, "1.8.8") && c.pageBullets === undefined)) continue;
+        if (countUnknown) { needSize.current.add(c.asin); todo.unshift(c.asin); continue; } // pack count not clear from the title: first
         // Every match gets its brand read (owner, 9 Dec 2026): the ones that make money first
         const k = listingProfit(r, c, sup, profitSettings);
         if (k.calc && k.calc.net > 0) todo.unshift(c.asin); else todo.push(c.asin);
@@ -3193,10 +3220,11 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
           if (j && j.ok) saved = j.checks || {};
         } catch { /* no database: read the pages */ }
         applySellerInfo(saved);
-        const rest = asins.filter((a) => !saved[a] || (needSize.current.has(a) && !saved[a].hasSize));
+        const bulletsToo = versionAtLeast(extVersion, "1.8.8");
+        const rest = asins.filter((a) => !saved[a] || (needSize.current.has(a) && (!saved[a].hasSize || (bulletsToo && saved[a].bullets === undefined))));
         for (let i = 0; i < rest.length; i += 5) {
           if (runningRef.current) { stopped = "Seller check paused while searching; it continues afterwards."; rest.slice(i).forEach((a) => sellerTried.current.delete(a)); break; }
-          setSellerNote(`Reading Amazon product pages (brand, sellers, size): ${Math.min(i + 5, rest.length)} of ${rest.length}`);
+          setSellerNote(`Reading Amazon product pages for brand, seller and pack count: ${Math.min(i + 5, rest.length)} of ${rest.length} (a few seconds each)`);
           const chunk = rest.slice(i, i + 5);
           const details = await requestDetails(chunk);
           saveSellerInfo(details);
@@ -3226,6 +3254,17 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
 
   // "Read product pages" on Other sizes (owner, 11 Dec 2026): size, number of items and price from each product page,
   // 5 at a time; saved in Neon so each listing is read once
+  // "Check now" on a listing whose pack count is unclear (owner, 15 Dec 2026: one click): its product page is read now
+  // (Number of items, About this item); the AI reader then picks it up if the page doesn't settle it
+  async function checkPacks(asins: string[]) {
+    if (!versionAtLeast(extVersion, "1.8.4")) { setErrorMessage("Reading pack counts from product pages needs the Chrome extension 1.8.8: install it, reload it in chrome://extensions, then reload this page."); return; }
+    asins.forEach((a) => { needSize.current.add(a); sellerTried.current.add(a); });
+    const details = await requestDetails(asins);
+    saveSellerInfo(details);
+    if (Object.values(details).some((d) => d && d.error && /check page/i.test(d.error))) setErrorMessage("Amazon showed a check page, so the product page could not be read. Open amazon.co.uk in Chrome, then try again.");
+    else if (asins.every((a) => !details[a])) setErrorMessage("The Chrome extension did not answer: make sure the Amazon tab is open, then try again.");
+  }
+
   async function readOtherPages(asins: string[]) {
     if (!versionAtLeast(extVersion, "1.8.0")) { setErrorMessage("Reading sizes from product pages needs the Chrome extension 1.8.0: install it, reload it in chrome://extensions, then reload this page."); return; }
     let saved: Record<string, SellerInfo> = {};
@@ -3553,7 +3592,7 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
             {sellerNote ? <p className="side-muted" role="status">{sellerNote}</p> : null}
             {aiNote ? <p className={`side-muted${/^AI (title reader: (?!last read)|paused)/.test(aiNote) ? " warn-text" : ""}`} role="status">{aiNote}</p> : null}
             {aiOn?.today.length ? <p className="side-muted" title="AI requests today (counted on the server, all users)">AI today: {aiOn.today.map((u) => `${u.provider} ${u.listings} titles in ${u.requests} requests (${Math.round((u.input + u.output) / 1000)}k tokens)`).join(" · ")}</p> : null}
-            {extVersion && versionAtLeast(extVersion, "1.6.8") && !versionAtLeast(extVersion, "1.8.7") ? <p className="side-muted warn-text" role="alert">Update the Chrome extension to 1.8.7: it restarts a stuck search by itself and reads sizes from product pages when a title has none. Install the new Product Finder zip, press Reload in chrome://extensions, then reload this page.</p> : null}
+            {extVersion && versionAtLeast(extVersion, "1.6.8") && !versionAtLeast(extVersion, "1.8.8") ? <p className="side-muted warn-text" role="alert">Update the Chrome extension to 1.8.8: it reads the pack count from the product page (Number of items and “About this item”) when a title doesn’t make it clear, restarts a stuck search by itself and reads sizes from product pages when a title has none. Install the new Product Finder zip, press Reload in chrome://extensions, then reload this page.</p> : null}
             {extVersion && !versionAtLeast(extVersion, "1.6.8") ? <p className="side-muted warn-text" role="alert">Brands can&apos;t be checked: the Chrome extension is v{extVersion}. Install the latest Product Finder extension (1.8.0), reload it in chrome://extensions, then reload this page. Until then no listing is counted as profitable.</p> : null}
           </section>
 
@@ -3663,7 +3702,7 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
                   queueAhead={queueAheadOf.get(result.rowNumber)}
                   queued={againQueue.includes(result.rowNumber)}
                   onPriceOk={(asin, ok) => markPrice(result, asin, ok)}
-                  onReadPages={readOtherPages}
+                  onReadPages={readOtherPages} onCheckPack={checkPacks}
                   onSetImage={(url) => setResults((cur) => cur.map((row) => (row.ean === result.ean && !row.regalImageUrl ? { ...row, regalImageUrl: url, supplierImageFrom: "link you pasted" } : row)))}
                 />
               ))}

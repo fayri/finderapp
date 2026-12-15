@@ -68,7 +68,10 @@ function finderRun(PRODUCTS, BRANDS, OPTS) {
       if (/^(volume|item volume|capacity|size|net quantity|units|net content|liquid volume)$/.test(label) && /\d/.test(value) && sizeParts.length < 4) sizeParts.push(`${label0.trim().replace(/[:\s\u200e\u200f]+$/, "")}: ${unitWord(value)}`);
       if (/^(number of items|item package quantity|unit count|number of pieces)$/.test(label)) { const n = parseInt(value, 10); if (n > 0 && !/ml|g\b|litre|gram/i.test(value)) units = Math.max(units, n); }
     }
-    return { price, category, breadcrumb, image, brand: brand.slice(0, 80), soldBy, offers, sellerChecked: true, sizeText: sizeParts.join(" · ").slice(0, 200), units };
+    // "About this item" bullets (owner, 15 Dec 2026: the pack count is sometimes only there, e.g. "Contains 6 x 500ml bottles")
+    const bullets = [...new Set([...doc.querySelectorAll("#feature-bullets li, #featurebullets_feature_div li")]
+      .map((li) => li.textContent.replace(/\s+/g, " ").trim()).filter((x) => x && !/^see more/i.test(x)))].slice(0, 6).join(" | ").slice(0, 600);
+    return { price, category, breadcrumb, image, brand: brand.slice(0, 80), soldBy, offers, sellerChecked: true, sizeText: sizeParts.join(" · ").slice(0, 200), units, bullets };
   }
   if (window.__finder && window.__finder.state === "running") return "already running";
 
@@ -626,7 +629,10 @@ async function finderDetails(asins) {
       if (/^(volume|item volume|capacity|size|net quantity|units|net content|liquid volume)$/.test(label) && /\d/.test(value) && sizeParts.length < 4) sizeParts.push(`${label0.trim().replace(/[:\s\u200e\u200f]+$/, "")}: ${unitWord(value)}`);
       if (/^(number of items|item package quantity|unit count|number of pieces)$/.test(label)) { const n = parseInt(value, 10); if (n > 0 && !/ml|g\b|litre|gram/i.test(value)) units = Math.max(units, n); }
     }
-    return { price, category, breadcrumb, image, brand: brand.slice(0, 80), soldBy, offers, sellerChecked: true, sizeText: sizeParts.join(" · ").slice(0, 200), units };
+    // "About this item" bullets (owner, 15 Dec 2026: the pack count is sometimes only there, e.g. "Contains 6 x 500ml bottles")
+    const bullets = [...new Set([...doc.querySelectorAll("#feature-bullets li, #featurebullets_feature_div li")]
+      .map((li) => li.textContent.replace(/\s+/g, " ").trim()).filter((x) => x && !/^see more/i.test(x)))].slice(0, 6).join(" | ").slice(0, 600);
+    return { price, category, breadcrumb, image, brand: brand.slice(0, 80), soldBy, offers, sellerChecked: true, sizeText: sizeParts.join(" · ").slice(0, 200), units, bullets };
   }
   const out = {};
   for (const [i, asin] of asins.entries()) {
