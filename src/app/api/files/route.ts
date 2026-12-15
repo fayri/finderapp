@@ -28,7 +28,7 @@ function sql() {
   }
   return { q, ready };
 }
-const page = (p: unknown) => (p === "regal" ? "regal" : "amazon");
+const page = (p: unknown) => (p === "regal" ? "regal" : p === "offers" ? "offers" : "amazon");
 const str = (v: unknown, max: number) => String(v ?? "").slice(0, max);
 
 type Row = { id: string; name: string; row_count: number; browser_id: string; uploaded_at: string | Date; scanned_at: string | Date | null; searched: number; total: number;

@@ -2716,3 +2716,18 @@ a.row-note { display: inline-flex; align-items: center; gap: 2px; font-size: 11p
 .pc-chip-btn { border: 1px solid #f59e0b; cursor: pointer; font-family: inherit; }
 .pc-chip-btn:hover:not(:disabled) { background: #fde68a; }
 .pc-chip-btn:disabled { cursor: progress; opacity: 0.75; }
+/* Supplier offers: the offer table (owner, 15 Dec 2026) */
+.offer-table-box { margin: 0 0 14px; border: 1px solid #e2e8f0; border-radius: 10px; background: #fff; padding: 10px 12px; }
+.offer-table-box > summary { cursor: pointer; font-size: 14px; }
+.offer-missing { color: #b45309; font-weight: 700; }
+.offer-ok { color: #15803d; }
+.offer-hint { font-size: 13px; color: #475569; margin: 8px 0; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.offer-fill { display: inline-flex; gap: 4px; align-items: center; }
+.offer-fill input { width: 110px; padding: 4px 6px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 13px; }
+.offer-table-wrap { max-height: 420px; overflow: auto; margin-top: 8px; }
+.offer-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.offer-table th { position: sticky; top: 0; background: #f8fafc; text-align: left; padding: 6px 8px; border-bottom: 1px solid #e2e8f0; }
+.offer-table td { padding: 4px 8px; border-bottom: 1px solid #f1f5f9; vertical-align: middle; }
+.offer-table td:first-child { color: #94a3b8; width: 36px; }
+.offer-table input { width: 100%; min-width: 70px; padding: 4px 6px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 13px; }
+.offer-table input.offer-empty { border-color: #f59e0b; background: #fffbeb; }

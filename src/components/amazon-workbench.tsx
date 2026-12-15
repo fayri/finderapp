@@ -124,6 +124,7 @@ interface ColumnMapping {
   image: number | null;
   cost: number | null;
   weight?: number | null;
+  costIs?: "unit" | "pack"; // what the price column holds (Supplier offers: chosen by the owner)
 }
 
 interface MappedProduct extends AmazonProductInput {
@@ -159,6 +160,29 @@ function initialMapping(source: ParsedSource): ColumnMapping {
   };
 }
 
+// Supplier offers (owner, 15 Dec 2026): title, size, pack and price are required. A required column the file does not
+// have is added as a typed column (an input box on every row); empty cells of a mapped column get a box too.
+const OFFER_FIELDS = [["title", "Title"], ["size", "Size"], ["pack", "Pack"], ["cost", "Price"]] as const;
+type OfferField = (typeof OFFER_FIELDS)[number][0];
+const TYPED = " (typed)";
+function prepareOffer(source: ParsedSource, mapping: ColumnMapping): [ParsedSource, ColumnMapping] {
+  const headers = [...source.headers], map: ColumnMapping = { ...mapping };
+  let rows = source.rows;
+  for (const [field, label] of OFFER_FIELDS) {
+    if (map[field] !== null && map[field] !== undefined) continue;
+    const existing = headers.indexOf(`${field === "cost" ? "Unit price" : label}${TYPED}`);
+    if (existing >= 0) { map[field] = existing; continue; }
+    headers.push(`${field === "cost" ? "Unit price" : label}${TYPED}`);
+    rows = rows.map((r) => [...r, ""]);
+    map[field] = headers.length - 1;
+  }
+  if (!map.costIs) map.costIs = map.cost !== null && /unit|piece|each|ea\b/i.test(headers[map.cost!] ?? "") ? "unit" : map.cost !== null && headers[map.cost!]?.endsWith(TYPED) ? "unit" : "pack";
+  return [{ ...source, headers, rows }, map];
+}
+function offerMissing(source: ParsedSource, mapping: ColumnMapping): number {
+  return source.rows.filter((r) => OFFER_FIELDS.some(([f]) => !cell(r, mapping[f] ?? null))).length;
+}
+
 function cell(row: string[], index: number | null): string {
   return index === null ? "" : (row[index] ?? "").trim();
 }
@@ -180,7 +204,7 @@ function mappedProducts(source: ParsedSource, mapping: ColumnMapping): MappedPro
       regalImageUrl: cell(row, mapping.image).slice(0, 2048),
       cost: cell(row, mapping.cost ?? null).slice(0, 20),
       weightKg: cell(row, mapping.weight ?? null).slice(0, 20),
-      costIsUnit: mapping.cost !== null && /unit|piece/i.test(source.headers[mapping.cost] ?? ""),
+      costIsUnit: mapping.cost !== null && (mapping.costIs ? mapping.costIs === "unit" : /unit|piece/i.test(source.headers[mapping.cost] ?? "")),
     };
     const key = JSON.stringify([
       input.ean,
@@ -413,10 +437,24 @@ function agentResultsToRows(data: unknown): AmazonMatchRow[] {
     };
     // "6 x 3 Vac Sacs" for a 3pk sat in Other sizes before extension 1.8.7: it is a match of 6 units (owner, 14 Dec 2026)
     const packsOf = (title: string) => packsOfSupplierCount(title, supplierCount(r.size || ""));
-    const promoted: AgentCandidate[] = (Array.isArray(r.otherSizes) ? r.otherSizes : []).filter((o) => o && /^[A-Z0-9]{10}$/.test(o.asin) && packsOf(o.title) > 0
+    // Other sizes that are really the product (owner, 15 Dec 2026: "the most irritating thing is ... add it, then move it
+    // back"): same brand, a close title (two-thirds of the words) and a count that converts exactly into the supplier's
+    // units ("12 Rolls" for a 4pk = 3, "6 x 3 Vac Sacs" for a 3pk = 6), or the supplier's own size in the title. They move
+    // to the matches by themselves and go to Profitable / Not profitable (or Other variants) by the usual rules.
+    const brand = r.brand || brandFromTitle(r.title || "");
+    const autoMove = (o: { title: string; titleHit?: number }): { units: number; why: string } | null => {
+      const packs = packsOf(o.title);
+      if (packs > 0) return { units: packs, why: "N x supplier count (Other sizes)" };
+      if ((o.titleHit ?? 0) < CLOSE_HIT || !brandInTitle(brand, o.title) || !r.size) return null;
+      const t = readTitle(o.title, r.size);
+      if (!t.sure) return null;
+      if (supplierCount(r.size) > 1 ? t.counted : sizeInText(r.size, o.title)) return { units: t.units, why: `close match moved from Other sizes: ${t.why}`.slice(0, 120) };
+      return null;
+    };
+    const promoted: AgentCandidate[] = (Array.isArray(r.otherSizes) ? r.otherSizes : []).filter((o) => o && /^[A-Z0-9]{10}$/.test(o.asin) && !!autoMove(o)
       && !(r.candidates ?? []).some((c) => c.asin === o.asin))
-      .map((o) => ({ asin: o.asin, title: o.title, url: o.url, image: o.image, price: o.price, titleHit: o.titleHit, packCount: packsOf(o.title),
-        searchedBy: "N x supplier count (Other sizes)", bought: o.bought }));
+      .map((o) => ({ asin: o.asin, title: o.title, url: o.url, image: o.image, price: o.price, titleHit: o.titleHit, packCount: autoMove(o)!.units,
+        searchedBy: autoMove(o)!.why, bought: o.bought }));
     const candidates: AmazonSearchCandidate[] = [...(r.candidates ?? []), ...promoted].map((c) => ({
       asin: c.asin, title: c.title, amazonTitle: c.title, imageUrl: c.image, productUrl: c.url, price: c.price,
       tier: (c.titleHit ?? 0) >= 0.66 ? "high" : "low", reason: "", titleScore: c.titleHit ?? 0, eanMatch: false,
@@ -433,7 +471,7 @@ function agentResultsToRows(data: unknown): AmazonMatchRow[] {
       message: r.message ?? "", bestCandidate: candidates[0] ?? null, candidates, decision: null,
       scannedCandidateCount: (r.searches ?? []).reduce((sum, s) => sum + (s.listings ?? 0), 0),
       option: used.join(" + "), searchedQueries: r.searches, sizeChecked: r.sizeChecked,
-      otherSizes: Array.isArray(r.otherSizes) ? r.otherSizes.filter((o) => o && /^[A-Z0-9]{10}$/.test(o.asin) && !packsOf(o.title)) : [],
+      otherSizes: Array.isArray(r.otherSizes) ? r.otherSizes.filter((o) => o && /^[A-Z0-9]{10}$/.test(o.asin) && !autoMove(o)) : [],
     };
   });
 }
@@ -735,7 +773,7 @@ const SUPPLIER_FIELDS = ["New", "Category", "No", "Description", "Size", "Pack",
   "PO", "Due Date", "EAN", "Case Barcode", "Origin", "Weight (kg)", "Width (m)", "Length (m)", "Height (m)", "Languages", "First Addresses"];
 type SheetRow = Record<string, string | number>;
 
-function sheetRowsFor(results: AmazonMatchRow[], source: ParsedSource | null, s: ProfitSettings, regal: RegalCosts, regalSheet: RegalSheet | null): SheetRow[] {
+function sheetRowsFor(results: AmazonMatchRow[], source: ParsedSource | null, s: ProfitSettings, regal: RegalCosts, regalSheet: RegalSheet | null, offerName = ""): SheetRow[] {
   const today = new Date().toLocaleDateString("en-GB");
   const seen = new Set<string>();
   return results.flatMap((result) => {
@@ -755,6 +793,10 @@ function sheetRowsFor(results: AmazonMatchRow[], source: ParsedSource | null, s:
     });
     supplier["Description"] ||= result.title; supplier["Size"] ||= result.size; supplier["Pack"] ||= String(sup.pack);
     supplier["EAN"] ||= result.ean;
+    if (offerName) { // the offer's own price, never the Regal list's (owner, 15 Dec 2026)
+      if (Number.isFinite(sup.packPrice)) supplier["Sterling Price"] = Math.round(sup.packPrice * 10000) / 10000;
+      if (Number.isFinite(sup.unit)) supplier["Sterling Unit"] = Math.round(sup.unit * 10000) / 10000;
+    }
     if (Number.isFinite(sup.packPrice)) supplier["Sterling Price"] ||= sup.packPrice;
     if (Number.isFinite(sup.unit)) supplier["Sterling Unit"] ||= sup.unit;
     return selectedListings(result).flatMap((candidate) => {
@@ -764,7 +806,7 @@ function sheetRowsFor(results: AmazonMatchRow[], source: ParsedSource | null, s:
       const k = listingProfit(result, candidate, sup, s);
       const c = k.calc;
       const notes = [
-        `Finder ${today}`, k.modeText, `fee ${PRESETS[k.preset].name}${candidate.category ? ` (${candidate.category})` : ""}`,
+        `Finder ${today}`, offerName ? `Offer: ${offerName}` : "", k.modeText, `fee ${PRESETS[k.preset].name}${candidate.category ? ` (${candidate.category})` : ""}`,
         c ? `margin ${c.margin.toFixed(1)}%, ROI ${c.roi.toFixed(1)}%` : "no £ price",
         usedBuiltIn ? `supplier columns from the Regal sheet of ${regalSheet?.date}` : "",
       ].filter(Boolean).join("; ");
@@ -2119,6 +2161,62 @@ function AmazonDetailsButton({
   );
 }
 
+// Supplier offers: the file's rows with title, size, pack and price; anything missing is an input box (owner, 15 Dec 2026)
+function OfferTable({ source, mapping, open, disabled, onCell, onFillAll }: {
+  source: ParsedSource; mapping: ColumnMapping; open: boolean; disabled?: boolean;
+  onCell: (rowIndex: number, col: number, value: string) => void; onFillAll: (col: number, value: string) => void;
+}) {
+  const cols = OFFER_FIELDS.map(([f, label]) => {
+    const col = mapping[f as OfferField] ?? null;
+    const typed = col !== null && (source.headers[col] ?? "").endsWith(TYPED);
+    return { f, label: f === "cost" ? `Price ${mapping.costIs === "unit" ? "per unit" : "per case"}` : label, col, typed };
+  });
+  const missing = offerMissing(source, mapping);
+  const [all, setAll] = useState<Record<string, string>>({});
+  return (
+    <details className="offer-table-box" open={open}>
+      <summary>
+        <strong>Offer table</strong> · {source.rows.length} row{source.rows.length === 1 ? "" : "s"}
+        {missing ? <span className="offer-missing"> · {missing} row{missing === 1 ? "" : "s"} still need a value</span> : <span className="offer-ok"> · every row has a title, size, pack and price</span>}
+      </summary>
+      {cols.some((c) => c.typed) ? (
+        <p className="offer-hint">Your file has no {cols.filter((c) => c.typed).map((c) => c.label.toLowerCase()).join(", ")} column: type it on each row, or fill every empty box at once:{" "}
+          {cols.filter((c) => c.typed).map((c) => (
+            <span key={c.f} className="offer-fill">
+              <input type="text" inputMode={c.f === "cost" || c.f === "pack" ? "decimal" : "text"} placeholder={c.label} value={all[c.f] ?? ""} disabled={disabled}
+                onChange={(e) => setAll((a) => ({ ...a, [c.f]: e.target.value }))} />
+              <button type="button" className="pc-small-btn" disabled={disabled || !(all[c.f] ?? "").trim()} onClick={() => onFillAll(c.col!, (all[c.f] ?? "").trim())}>Fill empty</button>
+            </span>
+          ))}
+        </p>
+      ) : null}
+      <div className="offer-table-wrap">
+        <table className="offer-table">
+          <thead><tr><th>#</th>{cols.map((c) => <th key={c.f}>{c.label}{c.typed ? " (typed)" : ""}</th>)}</tr></thead>
+          <tbody>
+            {source.rows.slice(0, 1000).map((r, i) => (
+              <tr key={i}>
+                <td>{i + 1}</td>
+                {cols.map((c) => {
+                  const v = c.col === null ? "" : r[c.col] ?? "";
+                  if (c.col !== null && !c.typed && v.trim()) return <td key={c.f}>{v}</td>;
+                  return (
+                    <td key={c.f}>
+                      <input type="text" className={v.trim() ? "" : "offer-empty"} inputMode={c.f === "cost" || c.f === "pack" ? "decimal" : "text"}
+                        aria-label={`${c.label}, row ${i + 1}`} placeholder={c.f === "cost" ? "£" : c.label} value={v} disabled={disabled || c.col === null}
+                        onChange={(e) => c.col !== null && onCell(i, c.col, e.target.value)} />
+                    </td>
+                  );
+                })}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </details>
+  );
+}
+
 function ColumnSelect({
   field,
   label,
@@ -2153,7 +2251,8 @@ function ColumnSelect({
   );
 }
 
-export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
+export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersion: string; mode?: "amazon" | "offers" }) {
+  const offers = mode === "offers"; // Supplier offers page (owner, 15 Dec 2026)
   const inputRef = useRef<HTMLInputElement>(null);
   const controllerRef = useRef<AbortController | null>(null);
   const detailWaiters = useRef(new Map<string, (details: Record<string, ListingDetails>) => void>());
@@ -2498,6 +2597,12 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
     setIsParsing(true);
     try {
       const parsed = await parseSpreadsheet(file);
+      if (offers) {
+        // offers: always searched fresh; the file (with what you type) is saved when the search starts
+        const [src, map] = prepareOffer(parsed, initialMapping(parsed));
+        setSource(src); setMapping(map); setUploadedFile(file); setFileId("");
+        return;
+      }
       setSource(parsed);
       setMapping(initialMapping(parsed));
       setUploadedFile(file);
@@ -2520,6 +2625,11 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
     try {
       const info = await loadFileInfo(f.id);
       if (!info) { setErrorMessage("That file could not be opened."); return; }
+      if (offers) {
+        const [src, map] = prepareOffer(info.source, initialMapping(info.source));
+        setSource(src); setMapping(map); setUploadedFile(null); setFileId(f.id);
+        return;
+      }
       const parsed = info.source, map = initialMapping(parsed);
       setSource(parsed);
       setMapping(map);
@@ -2582,6 +2692,14 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
     window.setTimeout(go, 100);
   }
 
+  // Supplier offers: a value typed in the offer table (one box per row; "all rows" fills the empty ones)
+  function setOfferCell(rowIndex: number, col: number, value: string) {
+    setSource((cur) => cur ? { ...cur, rows: cur.rows.map((r, i) => (i === rowIndex ? r.map((c, j) => (j === col ? value : c)) : r)) } : cur);
+  }
+  function fillOfferColumn(col: number, value: string) {
+    setSource((cur) => cur ? { ...cur, rows: cur.rows.map((r) => (r[col]?.trim() ? r : r.map((c, j) => (j === col ? value : c)))) } : cur);
+  }
+
   function clearFile() {
     controllerRef.current?.abort();
     setIsRunning(false);
@@ -2602,7 +2720,11 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
   function updateMapping(field: keyof ColumnMapping, value: number | null) {
     if (!mapping) return;
     if (field === "ean" && value === null) return;
-    setMapping({ ...mapping, [field]: value });
+    if (offers && source) {
+      // a required column taken off gets its typed column back; the price type follows the new column's name
+      const [src, map] = prepareOffer(source, { ...mapping, [field]: value, ...(field === "cost" ? { costIs: undefined } : {}) });
+      setSource(src); setMapping(map);
+    } else setMapping({ ...mapping, [field]: value });
     loadToken.current++;
     setResumeAt(null);
     setResults([]);
@@ -2772,7 +2894,13 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
         setErrorMessage("Install the Product Finder Chrome extension to search (it runs in your own Chrome with your UK address and £ prices), then reload this page.");
         return;
       }
-      const startAt = opts.skipChecked === false ? 1 : Math.max(1, parseInt(optStartRow, 10) || 1); // a typed single product ignores it
+      if (offers) {
+        const missing = offerMissing(source, mapping);
+        if (missing) { setErrorMessage(`Fill in the missing title, size, pack or price on ${missing} row${missing === 1 ? "" : "s"} of the offer table first.`); return; }
+        opts = { ...opts, skipChecked: false }; // offers are searched fresh every time (owner, 15 Dec 2026)
+        void saveFileInfo("offers", source).then((r) => { setFileId(r.id); setFilesTick((t) => t + 1); });
+      }
+      const startAt = opts.skipChecked === false && !offers ? 1 : Math.max(1, parseInt(optStartRow, 10) || 1); // a typed single product ignores it
       const fileAll = mappedProducts(source, mapping).filter((p) => p.title || p.ean).slice(startAt - 1);
       if (!opts.resume) runStartedAt.current = Date.now();
       // "Search again products searched before": saved results count only if made in this run (so Resume carries on)
@@ -2865,7 +2993,7 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
       setProgress({ completed: 0, total, activeProducts: [] });
       for (const [i, p] of queue.entries()) {
         if (gateStop.current) { stopHere(); return; }
-        if (!supplierGate || p.regalImageUrl || !p.ean) {
+        if (!supplierGate || offers || p.regalImageUrl || !p.ean) { // offers: the products need not be on Regal's site
           batch.push(p);
           if (batch.length >= EXTENSION_BATCH && !(await flush())) return;
           continue;
@@ -3459,7 +3587,7 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
           <span className="brand-mark" aria-hidden="true"><Sparkles size={18} strokeWidth={2.3} /></span>
           <span className="brand-name">finder<span>app</span></span>
         </Link>
-        <ToolNavigation active="amazon" buildVersion={buildVersion} />
+        <ToolNavigation active={offers ? "offers" : "amazon"} buildVersion={buildVersion} />
         <button type="button" className="finder-toggle" onClick={() => setSettingsOpen(true)} title="Google Sheet link, profit settings, search options">
           <Settings size={17} aria-hidden="true" /><span>Settings</span>
         </button>
@@ -3476,7 +3604,7 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
               setup: the Settings popup (owner, 3 Dec 2026 15:14). */}
           <section className="side-section side-static">
             <div className="side-title">
-              <strong>Supplier file</strong>
+              <strong>{offers ? "Supplier offer file" : "Supplier file"}</strong>
               <span className={`side-dot ${extVersion || serverSearch ? "ok" : "warn"}`} title={extVersion ? `Chrome extension v${extVersion} connected` : "Chrome extension not found"}>
                 {extVersion ? `extension v${extVersion}` : serverSearch ? "server" : "no extension"}
               </span>
@@ -3535,19 +3663,28 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
                   <span className="upload-format-note">.xlsx or .csv · up to 5 MB</span>
                 </div>
               )}
-            <SavedFiles page="amazon" refreshKey={filesTick} activeId={fileId} onOpen={(f) => void openSavedFile(f)} disabled={isRunning || isParsing} />
+            <SavedFiles page={offers ? "offers" : "amazon"} refreshKey={filesTick} activeId={fileId} onOpen={(f) => void openSavedFile(f)} disabled={isRunning || isParsing} />
             {source && mapping ? (
               <details className="side-sub">
                 <summary>Columns ({source.rows.length} rows)</summary>
             <div className="amazon-column-grid">
-              <ColumnSelect field="ean" label="EAN / barcode" required source={source} value={mapping.ean} onChange={updateMapping} />
-              <ColumnSelect field="title" label="Product title" source={source} value={mapping.title} onChange={updateMapping} />
+              <ColumnSelect field="ean" label="EAN / barcode" required={!offers} source={source} value={mapping.ean} onChange={updateMapping} />
+              <ColumnSelect field="title" label="Product title" required={offers} source={source} value={mapping.title} onChange={updateMapping} />
               <ColumnSelect field="brand" label="Brand" source={source} value={mapping.brand} onChange={updateMapping} />
               <ColumnSelect field="variant" label="Variant" source={source} value={mapping.variant} onChange={updateMapping} />
-              <ColumnSelect field="size" label="Size" source={source} value={mapping.size} onChange={updateMapping} />
-              <ColumnSelect field="pack" label="Pack" source={source} value={mapping.pack} onChange={updateMapping} />
+              <ColumnSelect field="size" label="Size" required={offers} source={source} value={mapping.size} onChange={updateMapping} />
+              <ColumnSelect field="pack" label="Pack" required={offers} source={source} value={mapping.pack} onChange={updateMapping} />
               <ColumnSelect field="image" label="Regal/source image" source={source} value={mapping.image} onChange={updateMapping} />
-              <ColumnSelect field="cost" label="Unit cost (optional)" source={source} value={mapping.cost ?? null} onChange={updateMapping} />
+              <ColumnSelect field="cost" label={offers ? "Price" : "Unit cost (optional)"} required={offers} source={source} value={mapping.cost ?? null} onChange={updateMapping} />
+              {offers ? (
+                <label className="amazon-column-field">
+                  <span>The price is *</span>
+                  <select value={mapping.costIs ?? "pack"} onChange={(e) => setMapping({ ...mapping, costIs: e.target.value === "unit" ? "unit" : "pack" })}>
+                    <option value="unit">per unit (one item)</option>
+                    <option value="pack">per case (the whole Pack)</option>
+                  </select>
+                </label>
+              ) : null}
             </div>
               </details>
             ) : null}
@@ -3555,7 +3692,7 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
               <button type="button" className="secondary-button side-wide" onClick={stopSearch} disabled={stopAsked}>{stopAsked ? "Stopping…" : "Stop"}</button>
             ) : (
               <>
-              {source && !canResume ? (
+              {source && !canResume && !offers ? (
                 <details className="side-sub search-options" open={!!(optStartRow || optForce || optRefresh)}>
                   <summary>Search options{optStartRow || optForce || optRefresh ? " (on)" : ""}</summary>
                   <label>Start at product <input type="number" min={1} max={queueSize || undefined} placeholder="1" value={optStartRow} onChange={(e) => setOptStartRow(e.target.value)} /></label>
@@ -3564,7 +3701,7 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
                     <input type="number" min={0} value={optRefreshDays} disabled={optForce || !optRefresh} onChange={(e) => setOptRefreshDays(e.target.value)} /> days</label>
                 </details>
               ) : null}
-              <button type="button" className="primary-button start-button side-wide" onClick={() => { const resume = canResume; setCanResume(false); void startMatching(undefined, undefined, { resume }); }} disabled={!source || isParsing || queueSize === 0}
+              <button type="button" className="primary-button start-button side-wide" onClick={() => { const resume = canResume; setCanResume(false); void startMatching(undefined, undefined, { resume }); }} disabled={!source || isParsing || (queueSize === 0 && !offers)}
                 title={canResume ? "Carry on with the file: products already searched are shown from the saved results, only the rest are searched" : undefined}>
                 {canResume ? `Resume search (${results.filter((r) => r.status === "pending" || /not searched/i.test(r.message || "")).length} left)`
                   : resumeAt?.next && !optStartRow && !optForce && !optRefresh ? `Start search · carry on from product ${resumeAt.next}`
@@ -3605,7 +3742,7 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
               </div>
               <span className="side-muted">{results.filter((r, i) => r.status !== "pending" && profitableFlags[i]).length} of {results.length} products have a profitable match ({gbp(minProfitOf(profitSettings))}+ per unit)</span>
               <strong className="side-label">Google Sheet</strong>
-              <SheetSaver rows={() => sheetRowsFor(results, source, profitSettings, regalCosts, regalSheet)} savedKeys={savedKeys} onSaved={(keys) => { markSaved(keys); noteReviewed(keys); }}
+              <SheetSaver rows={() => sheetRowsFor(results, source, profitSettings, regalCosts, regalSheet, offers ? (uploadedFile?.name || source?.fileName || "offer file") : "")} savedKeys={savedKeys} onSaved={(keys) => { markSaved(keys); noteReviewed(keys); }}
                 cfg={sheetCfg} onOpenSettings={() => setSettingsOpen(true)} />
               <button type="button" className="secondary-button export-button side-wide" onClick={() => downloadSelected(results, uploadedFile?.name ?? source?.fileName ?? "amazon-matches", profitSettings, regalCosts)} disabled={!selectedTotal}>
                 <Download size={15} aria-hidden="true" /> Download ticked ({selectedTotal})
@@ -3644,6 +3781,10 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
         </aside>
 
         <section className="finder-main" aria-label="Search results">
+          {offers && source && mapping ? (
+            <OfferTable source={source} mapping={mapping} open={!hasRun || offerMissing(source, mapping) > 0} disabled={isRunning}
+              onCell={setOfferCell} onFillAll={fillOfferColumn} />
+          ) : null}
           {isRunning ? (
             <div className="finder-progress" role="status" aria-live="polite">
               <Clock3 size={15} aria-hidden="true" />
@@ -3712,8 +3853,9 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
             <div className="finder-empty">
               <span className="empty-icon"><ExternalLink size={18} /></span>
               <div>
-                <strong>Your Amazon comparison will appear here</strong>
-                <p>Add a supplier file in the panel and press Start search. To search one product, open More in the panel.</p>
+                <strong>{offers ? "Your offer check will appear here" : "Your Amazon comparison will appear here"}</strong>
+                <p>{offers ? "Add the supplier's offer file (.xlsx or .csv) in the panel, check the columns, type anything missing in the table, then press Start search. Every product is searched fresh."
+                  : "Add a supplier file in the panel and press Start search. To search one product, open More in the panel."}</p>
               </div>
             </div>
           )}
