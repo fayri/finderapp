@@ -27,9 +27,11 @@ function sql() {
 }
 
 const str = (v: unknown, max: number) => String(v ?? "").replace(/\s+/g, " ").trim().slice(0, max);
-const keyOf = (asin: string, size: string, title: string) =>
-  // v2 (15 Dec 2026): answers also say whether it is the same product; older answers are read again
-  `v2|${asin}|${size.toLowerCase().replace(/\s+/g, "")}|${createHash("sha1").update(title.toLowerCase()).digest("hex").slice(0, 12)}`;
+const hash = (t: string) => createHash("sha1").update(t.toLowerCase().replace(/\s+/g, " ").trim()).digest("hex").slice(0, 12);
+// v3 (15 Dec 2026): the supplier's title is part of the key. Before, a read for one supplier product was reused for another
+// with the same ASIN and size (Alberto Balsam Coconut SHAMPOO got the answer made for the Coconut CONDITIONER).
+const keyOf = (asin: string, size: string, title: string, supplierTitle: string) =>
+  `v3|${asin}|${size.toLowerCase().replace(/\s+/g, "")}|${hash(title)}|${hash(supplierTitle)}`;
 
 const SYSTEM = `You read Amazon UK listing titles for a reseller. The reseller buys a product from a supplier and wants to know,
 for each Amazon listing, how many of the SUPPLIER'S UNITS one Amazon listing (one purchase) contains.
@@ -106,7 +108,7 @@ export async function POST(req: Request) {
     asin: str(l.asin, 10), title: str(l.title, 300), page: str(l.page, 300) })).filter((l) => /^[A-Z0-9]{10}$/.test(l.asin) && l.title);
   if (!supplier.title || !listings.length) return Response.json({ ok: true, reads: {} });
   const reads: Record<string, AiRead> = {};
-  const keys = new Map(listings.map((l) => [l.asin, keyOf(l.asin, supplier.size, l.title)]));
+  const keys = new Map(listings.map((l) => [l.asin, keyOf(l.asin, supplier.size, l.title, supplier.title)]));
   // saved answers first
   let db: ReturnType<typeof sql> | null = null;
   if (dbUrl()) {
