@@ -18,11 +18,28 @@ function hasEanHeader(value: string): boolean {
   return /ean|gtin|upc|bar\s?code|barcode/i.test(value);
 }
 
+// Excel column letters: 0 -> A, 25 -> Z, 26 -> AA
+export function columnLetter(index: number): string {
+  let n = index + 1, out = "";
+  while (n > 0) { const r = (n - 1) % 26; out = String.fromCharCode(65 + r) + out; n = Math.floor((n - 1) / 26); }
+  return out;
+}
+
+const HEADER_WORDS = /^(?:.*\b)?(ean|barcode|bar code|gtin|upc|description|product|title|name|item|brand|size|pack|qty|quantity|price|cost|rsp|rrp|code|sku|case|unit|units|stock|available|image|photo|weight|expiry|category|variant|languages|moq|minimum)(?:\b.*)?$/i;
 function findHeaderRow(rows: string[][]): { index: number; headerless: boolean; eanColumn: number } {
   const firstNonEmpty = rows.findIndex((row) => row.some((cell) => cell.trim()));
   if (firstNonEmpty < 0) {
     throw new Error("This file does not contain any rows to read.");
   }
+  // The row that reads most like column names (owner, 15 Dec 2026: supplier files put a logo, dates or notes above
+  // them): text cells with header words, no numbers
+  let best = -1, bestScore = 0;
+  for (let i = firstNonEmpty; i < Math.min(rows.length, firstNonEmpty + 30); i++) {
+    const cells = rows[i].map((c) => c.trim()).filter(Boolean);
+    const score = cells.filter((c) => HEADER_WORDS.test(c) && c.length < 40 && !/^[\d.,£$€%\s-]+$/.test(c)).length;
+    if (score > bestScore) { best = i; bestScore = score; }
+  }
+  if (best >= 0 && bestScore >= 3) return { index: best, headerless: false, eanColumn: Math.max(0, rows[best].findIndex(hasEanHeader)) };
 
   const searchEnd = Math.min(rows.length, firstNonEmpty + 10);
   for (let rowIndex = firstNonEmpty; rowIndex < searchEnd; rowIndex += 1) {
@@ -40,7 +57,9 @@ function findHeaderRow(rows: string[][]): { index: number; headerless: boolean; 
   return { index: firstNonEmpty, headerless: false, eanColumn: 0 };
 }
 
-export async function parseSpreadsheet(file: File, opts: { images?: boolean } = {}): Promise<ParsedSource> {
+// headerRow: the sheet row (1-based) with the column names, chosen by the owner; noHeader: the file has none, the data
+// starts on headerRow and the columns are called by their letters (owner, 15 Dec 2026)
+export async function parseSpreadsheet(file: File, opts: { images?: boolean; headerRow?: number; noHeader?: boolean } = {}): Promise<ParsedSource> {
   if (file.size > MAX_FILE_SIZE_BYTES) {
     throw new Error("Files must be 25 MB or smaller.");
   }
@@ -109,16 +128,20 @@ export async function parseSpreadsheet(file: File, opts: { images?: boolean } = 
     throw new Error(`This file has more than ${MAX_ROWS.toLocaleString()} rows.`);
   }
 
-  const { index: headerIndex, headerless, eanColumn } = findHeaderRow(matrix);
+  const auto = findHeaderRow(matrix);
+  const chosen = opts.headerRow && opts.headerRow > 0 && opts.headerRow <= matrix.length ? opts.headerRow - 1 : -1;
+  const { index: headerIndex, headerless, eanColumn } = chosen < 0 ? auto
+    : opts.noHeader ? { index: chosen, headerless: true, eanColumn: Math.max(0, (matrix[chosen] ?? []).findIndex((c) => normalizeEan(c) !== null)) }
+    : { index: chosen, headerless: false, eanColumn: Math.max(0, (matrix[chosen] ?? []).findIndex(hasEanHeader)) };
   const columnCount = Math.max(...matrix.map((row) => row?.length ?? 0));
   if (!columnCount || columnCount > 100) {
     throw new Error("This file needs between 1 and 100 columns.");
   }
 
   const headers = headerless
-    ? Array.from({ length: columnCount }, (_, index) => `Column ${index + 1}`)
+    ? Array.from({ length: columnCount }, (_, index) => `Column ${columnLetter(index)}`)
     : Array.from({ length: columnCount }, (_, index) =>
-        matrix[headerIndex][index]?.trim() || `Column ${index + 1}`,
+        matrix[headerIndex][index]?.trim() || `Column ${columnLetter(index)}`,
       );
   const dataStart = headerless ? headerIndex : headerIndex + 1;
   const kept = matrix
@@ -148,6 +171,8 @@ export async function parseSpreadsheet(file: File, opts: { images?: boolean } = 
     eanColumnIndex: detectedColumn >= 0 ? detectedColumn : 0,
     headerRowNumber: headerless ? null : headerIndex + 1,
     ...(Object.keys(images).length ? { images } : {}),
+    // the top of the sheet as it is, for "which row has the column names?"
+    preview: matrix.slice(0, 25).map((row) => Array.from({ length: Math.min(columnCount, 30) }, (_, i) => String(row?.[i] ?? "").slice(0, 60))),
   };
 }
 

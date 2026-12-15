@@ -15,6 +15,7 @@ export interface ParsedSource {
   headerRowNumber: number | null;
   // Photos embedded in the sheet, by data row index (Supplier offers: the IMAGE column of a clearance list), as data: URLs
   images?: Record<number, string>;
+  preview?: string[][]; // the first 25 rows of the sheet as they are (header row step)
 }
 
 export interface LookupResult {
