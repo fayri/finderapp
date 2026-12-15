@@ -1241,7 +1241,8 @@ function amazonSizeText(title: string): string {
     || t.match(/\b\d+\s*[x×]\s*\d+(?:\s+[a-z-]+){0,2}/i) // "3 x 3 Vac Sacs"
     || t.match(new RegExp(`\\bpack of \\d+(?:\\s+(?:${PIECE_WORDS})\\b)?`, "i")) // "Pack of 3 Satchets" (owner, 14 Dec 2026)
     || t.match(new RegExp(`\\b\\d+\\s*(?:'s|pk|pack|pcs|count|ct)\\b|\\b\\d+\\s+(?:[a-z-]+\\s+)?(?:${PIECE_WORDS})\\b`, "i"));
-  return m ? m[0].replace(/\s+/g, " ") : "—";
+  // one item's size (owner, 15 Dec 2026: "6 x 200 ML" -> 200 ML; the 6 is shown as the pack)
+  return m ? m[0].replace(/\s+/g, " ").replace(/^\d+\s*[x×]\s*(?=\d+(?:[.,]\d+)?\s*(?:ml|cl|l|ltr|g|kg|oz)\b)/i, "") : "—";
 }
 // Pieces named in an Amazon title for a count size: "Pack of 3 Satchets" = 3, "15 Bags" = 15 (0 when none)
 function amazonPieces(title: string): number {
@@ -1314,7 +1315,9 @@ function SupplierPanel({ result, sup, onSetImage }: { result: AmazonMatchRow; su
           ) : null}
         </div>
       ) : null}
-      {result.ean && result.supplierSite?.status !== "missing" && result.supplierSite?.status !== "failed" ? (
+      {/* only for Regal products: the cost came from Regal's list, or Regal's site was checked (owner, 15 Dec 2026: "it's
+          not regalsales always") */}
+      {result.ean && result.supplierSite?.status !== "missing" && result.supplierSite?.status !== "failed" && (/^Regal/.test(sup.source) || !!result.supplierSite) ? (
         <a className="pc-link" href={regalSearchUrl(String(result.ean).replace(/\D/g, ""))} target="_blank" rel="noreferrer" title="Check this EAN on the supplier's website by hand">Check on REGALSALES.CO.UK <ExternalLink size={12} aria-hidden="true" /></a>
       ) : null}
       <a className="pc-link" href={amazonSearchUrl(result)} target="_blank" rel="noreferrer">Open the Amazon UK search <ExternalLink size={12} aria-hidden="true" /></a>
