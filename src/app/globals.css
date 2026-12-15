@@ -2740,3 +2740,12 @@ a.row-note { display: inline-flex; align-items: center; gap: 2px; font-size: 11p
 .offer-columns-head { display: flex; flex-direction: column; gap: 3px; margin-bottom: 10px; font-size: 13px; color: #475569; }
 .offer-columns-head strong { font-size: 15px; color: #0f172a; }
 .offer-column-grid { grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); }
+.header-step { margin: 0 0 14px; border: 2px solid #2563eb; border-radius: 10px; background: #fff; padding: 12px 14px; }
+.header-step-controls { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; font-size: 13px; margin: 6px 0 10px; }
+.header-step-controls input[type=number] { width: 70px; padding: 5px 7px; border: 1px solid #cbd5e1; border-radius: 6px; margin-left: 6px; }
+.header-step-controls .primary-button { width: auto; padding: 8px 16px; }
+.header-step-table td { white-space: nowrap; max-width: 220px; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
+.header-step-table tr.is-header td { background: #dbeafe; font-weight: 700; }
+.header-step-table tr.is-first-data td { background: #dcfce7; }
+.header-step-table tr.is-above td { color: #94a3b8; }
+.header-step-table th { text-align: center; color: #64748b; }

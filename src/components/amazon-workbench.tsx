@@ -39,7 +39,7 @@ import type { ParsedSource } from "@/lib/types";
 import { fallbackCategory } from "@/lib/amazon-categories";
 import { getApiErrorMessage } from "@/lib/amazon-api-errors";
 import { verifyAmazonCandidates, updateAmazonTitleMatch } from "@/lib/amazon-visual-matching";
-import { normalizeEan, parseSpreadsheet } from "@/lib/spreadsheet";
+import { columnLetter, normalizeEan, parseSpreadsheet } from "@/lib/spreadsheet";
 import { checkedKey, lookupChecked, markChecked } from "@/lib/checked";
 import { lookupAdded, removeAdded, saveAdded, type AddedMatch } from "@/lib/added-matches";
 import { SavedFiles } from "@/components/saved-files";
@@ -2140,6 +2140,46 @@ function AmazonDetailsButton({
   );
 }
 
+// Which row has the column names? (owner, 15 Dec 2026: "headers are not at row 1 ... ask the user the header row number")
+// The top of the sheet as it is in Excel, with row numbers and column letters; click a row or type its number.
+function HeaderRowStep({ fileName, preview, detected, busy, onUse, onCancel }: {
+  fileName: string; preview: string[][]; detected: number | null; busy?: boolean;
+  onUse: (row: number, noHeader: boolean) => void; onCancel: () => void;
+}) {
+  const [row, setRow] = useState(String(detected ?? 1));
+  const [noHeader, setNoHeader] = useState(detected === null);
+  const n = Math.max(1, Math.min(preview.length || 1, parseInt(row, 10) || 1));
+  const cols = Math.max(0, ...preview.map((r) => r.length));
+  return (
+    <section className="header-step" aria-label="Choose the header row">
+      <div className="offer-columns-head">
+        <strong>Which row has the column names?</strong>
+        <span><b>{fileName}</b> as it is in Excel. Click the row that holds the column names (Description, Barcode, Price…) or type its number.{detected ? ` Row ${detected} looks like it, so it is filled in.` : ""}</span>
+      </div>
+      <div className="header-step-controls">
+        <label>{noHeader ? "Data starts on row" : "Column names are on row"} <input type="number" min={1} max={preview.length || undefined} value={row} onChange={(e) => setRow(e.target.value)} /></label>
+        <label><input type="checkbox" checked={noHeader} onChange={(e) => setNoHeader(e.target.checked)} /> My file has no column-names row (use the letters A, B, C…)</label>
+        <button type="button" className="primary-button" disabled={busy} onClick={() => onUse(n, noHeader)}>{busy ? "Reading…" : `Use row ${n} →`}</button>
+        <button type="button" className="pc-small-btn" onClick={onCancel} disabled={busy}>Cancel</button>
+      </div>
+      <div className="offer-table-wrap">
+        <table className="offer-table header-step-table">
+          <thead><tr><th></th>{Array.from({ length: cols }, (_, i) => <th key={i}>{columnLetter(i)}</th>)}</tr></thead>
+          <tbody>
+            {preview.map((r, i) => (
+              <tr key={i} className={i + 1 === n ? (noHeader ? "is-first-data" : "is-header") : i + 1 < n ? "is-above" : ""} onClick={() => setRow(String(i + 1))} title={`Row ${i + 1}: click to choose`}>
+                <td>{i + 1}</td>
+                {Array.from({ length: cols }, (_, j) => <td key={j}>{r[j] ?? ""}</td>)}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <p className="offer-hint">Rows above it are skipped. The dropdowns then show each column as “C - Description”.</p>
+    </section>
+  );
+}
+
 // Supplier offers: the file's rows with title, size, pack and price; anything missing is an input box (owner, 15 Dec 2026)
 function OfferTable({ source, mapping, open, disabled, onCell, onFillAll }: {
   source: ParsedSource; mapping: ColumnMapping; open: boolean; disabled?: boolean;
@@ -2226,9 +2266,9 @@ function ColumnSelect({
         onChange={(event) => onChange(field, event.target.value === "" ? null : Number(event.target.value))}
       >
         {!required || noneLabel ? <option value="">{noneLabel || "Not provided"}</option> : null}
-        {source.headers.map((header, index) => (
+        {source.headers.map((header, index) => (/^Column [A-Z]+$/.test(header) && index !== value && !source.rows.some((r) => (r[index] ?? "").trim())) ? null : (
           <option key={`${field}-${index}`} value={index}>
-            {header || `Column ${index + 1}`}
+            {/\((typed|from [^)]*|supplier website)\)$/.test(header) || header === "Section" ? `+ ${header}` : `${columnLetter(index)} - ${header || "(no name)"}`}
           </option>
         ))}
       </select>
@@ -2581,7 +2621,28 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
     setUploadedFile(null);
     setIsParsing(true);
     try {
+      // Supplier files often have a logo, dates or notes above the column names (owner, 15 Dec 2026): show the top of the
+      // sheet and ask which row has them, with the row found by itself already filled in
       const parsed = await parseSpreadsheet(file, { images: offers });
+      setHeaderAsk({ file, parsed, row: parsed.headerRowNumber ?? 1, noHeader: parsed.headerRowNumber === null });
+    } catch (error) {
+      setErrorMessage(error instanceof Error ? error.message : "This file could not be read.");
+    } finally {
+      setIsParsing(false);
+      if (inputRef.current) inputRef.current.value = "";
+    }
+  }
+  const [headerAsk, setHeaderAsk] = useState<{ file: File; parsed: ParsedSource; row: number; noHeader: boolean } | null>(null);
+  async function applyHeaderRow(row: number, noHeader: boolean) {
+    if (!headerAsk) return;
+    const { file } = headerAsk;
+    setErrorMessage("");
+    setIsParsing(true);
+    try {
+      const same = !noHeader && row === headerAsk.parsed.headerRowNumber;
+      const parsed0 = same ? headerAsk.parsed : await parseSpreadsheet(file, { images: offers, headerRow: row, noHeader });
+      const parsed = { ...parsed0, preview: undefined };
+      setHeaderAsk(null);
       if (offers) {
         // offers: always searched fresh; the file (with what you type) is saved when the search starts. Photos in the
         // sheet are stored first so the rows carry a short link to each
@@ -2722,6 +2783,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
   }
 
   function clearFile() {
+    setHeaderAsk(null);
     controllerRef.current?.abort();
     setIsRunning(false);
     setSource(null);
@@ -3813,6 +3875,10 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
         </aside>
 
         <section className="finder-main" aria-label="Search results">
+          {headerAsk ? (
+            <HeaderRowStep fileName={headerAsk.file.name} preview={headerAsk.parsed.preview ?? []} detected={headerAsk.parsed.headerRowNumber}
+              busy={isParsing} onUse={(row, noHeader) => void applyHeaderRow(row, noHeader)} onCancel={() => setHeaderAsk(null)} />
+          ) : null}
           {offers && source && mapping ? (
             <section className="offer-columns" aria-label="Match your columns">
               <div className="offer-columns-head">
