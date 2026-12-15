@@ -2207,6 +2207,7 @@ function ColumnSelect({
   source,
   value,
   onChange,
+  noneLabel,
 }: {
   field: keyof ColumnMapping;
   label: string;
@@ -2214,6 +2215,7 @@ function ColumnSelect({
   source: ParsedSource;
   value: number | null;
   onChange: (field: keyof ColumnMapping, value: number | null) => void;
+  noneLabel?: string; // a required column that can be typed instead (Supplier offers)
 }) {
   return (
     <label className="amazon-column-field" htmlFor={`amazon-column-${field}`}>
@@ -2223,7 +2225,7 @@ function ColumnSelect({
         value={value ?? ""}
         onChange={(event) => onChange(field, event.target.value === "" ? null : Number(event.target.value))}
       >
-        {!required ? <option value="">Not provided</option> : null}
+        {!required || noneLabel ? <option value="">{noneLabel || "Not provided"}</option> : null}
         {source.headers.map((header, index) => (
           <option key={`${field}-${index}`} value={index}>
             {header || `Column ${index + 1}`}
@@ -2689,7 +2691,10 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
     let found = 0, login = "", failed = 0;
     for (const [k, [r, i]] of need.entries()) {
       setPhotoNote(`Getting product photos from the supplier's website: ${k + 1} of ${need.length}`);
-      const tries = [normalizeEan(r[map.ean] ?? "") ?? "", cleanSupplierText(r[map.title ?? -1] ?? "")].filter(Boolean);
+      // EAN, then the supplier's product code (trade sites file products under it), then the title
+      const codeCol = headers.findIndex((x) => /^(product\s*)?code$|^sku$|item\s*code|stock\s*code/i.test(x.trim()));
+      const code = codeCol >= 0 ? (r[codeCol] ?? "").trim() : "";
+      const tries = [normalizeEan(r[map.ean] ?? "") ?? "", /\d/.test(code) && code.length >= 5 ? code : "", cleanSupplierText(r[map.title ?? -1] ?? "")].filter(Boolean);
       let image = "";
       for (const q of tries) {
         try {
@@ -3691,7 +3696,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
               </label>
             ) : null}
             <SavedFiles page={offers ? "offers" : "amazon"} refreshKey={filesTick} activeId={fileId} onOpen={(f) => void openSavedFile(f)} disabled={isRunning || isParsing} />
-            {source && mapping ? (
+            {source && mapping && !offers ? (
               <details className="side-sub">
                 <summary>Columns ({source.rows.length} rows)</summary>
             <div className="amazon-column-grid">
@@ -3808,6 +3813,30 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
         </aside>
 
         <section className="finder-main" aria-label="Search results">
+          {offers && source && mapping ? (
+            <section className="offer-columns" aria-label="Match your columns">
+              <div className="offer-columns-head">
+                <strong>Match your columns</strong>
+                <span>For each field, pick the column of <b>{uploadedFile?.name || source.fileName}</b> that holds it. * = required; a required field your file doesn&apos;t have can be typed in the table below.</span>
+              </div>
+              <div className="amazon-column-grid offer-column-grid">
+                <ColumnSelect field="title" label="Product title" required source={source} value={mapping.title} onChange={updateMapping} noneLabel="Not in my file (type it below)" />
+                <ColumnSelect field="cost" label="Unit cost" required source={source} value={mapping.cost ?? null} onChange={updateMapping} noneLabel="Not in my file (type it below)" />
+                <label className="amazon-column-field">
+                  <span>The cost is *</span>
+                  <select value={mapping.costIs ?? "unit"} onChange={(e) => setMapping({ ...mapping, costIs: e.target.value === "pack" ? "pack" : "unit" })}>
+                    <option value="unit">per unit (one item)</option>
+                    <option value="pack">per case (the whole Pack)</option>
+                  </select>
+                </label>
+                <ColumnSelect field="size" label="Size" required source={source} value={mapping.size} onChange={updateMapping} noneLabel="Not in my file (type it below)" />
+                <ColumnSelect field="pack" label="Pack (case qty)" required source={source} value={mapping.pack} onChange={updateMapping} noneLabel="Not in my file (type it below)" />
+                <ColumnSelect field="ean" label="EAN / barcode" source={source} value={mapping.ean} onChange={updateMapping} />
+                <ColumnSelect field="brand" label="Brand (else read from the title)" source={source} value={mapping.brand} onChange={updateMapping} />
+                <ColumnSelect field="image" label="Photo" source={source} value={mapping.image} onChange={updateMapping} />
+              </div>
+            </section>
+          ) : null}
           {offers && source && mapping ? (
             <OfferTable source={source} mapping={mapping} open={!hasRun || offerMissing(source, mapping) > 0} disabled={isRunning}
               onCell={setOfferCell} onFillAll={fillOfferColumn} />

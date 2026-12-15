@@ -2,7 +2,7 @@
 // image from the supplier using title or EAN, then search on Amazon"; "photos are usually there without a login - if a
 // login is needed, skip it and say so"). The server opens the site's search page for the EAN or title, then the first
 // product page that fits, and takes its main photo (og:image / product data).
-//   GET ?site=<supplier address or a search page address>&q=<EAN or title>
+//   GET ?site=<supplier address or a search page address>&q=<EAN, product code or title>
 //     -> {ok:true, image, page} | {ok:false, login?:true, error}
 export const maxDuration = 45;
 
@@ -17,7 +17,7 @@ function searchUrls(site: string, q: string): string[] {
   const key = ["q", "s", "search", "query", "keyword", "keywords", "k", "term", "text", "search_query"].find((k) => u.searchParams.has(k));
   if (key) { u.searchParams.set(key, q); return [u.toString()]; }
   const o = u.origin;
-  return [`${o}/search?q=${enc}`, `${o}/search?type=product&q=${enc}`, `${o}/?s=${enc}&post_type=product`, `${o}/catalogsearch/result/?q=${enc}`, `${o}/search?query=${enc}`];
+  return [`${o}/search?q=${enc}`, `${o}/catalogsearch/result/?q=${enc}`, `${o}/search?type=product&q=${enc}`, `${o}/?s=${enc}&post_type=product`, `${o}/search?query=${enc}`];
 }
 
 async function get(url: string): Promise<{ html: string; url: string; status: number }> {
@@ -27,9 +27,11 @@ async function get(url: string): Promise<{ html: string; url: string; status: nu
   return { html, url: r.url || url, status: r.status };
 }
 
+// A login is needed only when the site sends you to its login page or says products are for customers only. A "Log in"
+// link or form in the header is normal on trade sites that show products to everyone (Pricecheck: "Log In for prices").
 const needsLogin = (p: { html: string; url: string; status: number }) =>
-  p.status === 401 || p.status === 403 && /log ?in|sign ?in/i.test(p.html) || LOGIN.test(new URL(p.url).pathname)
-  || (/<input[^>]+type=["']?password/i.test(p.html) && !/<meta[^>]+og:type[^>]+product/i.test(p.html) && /log ?in|sign ?in/i.test(p.html.slice(0, 200_000)) && !/product/i.test(new URL(p.url).pathname));
+  p.status === 401 || LOGIN.test(new URL(p.url).pathname)
+  || /(log ?in|sign ?in|register)\s+(to|in order to)\s+(view|see|browse|access)\s+(our\s+)?(products|catalogue|catalog|the site|this page)|(trade|registered)\s+customers\s+only|members\s+only/i.test(p.html.replace(/<[^>]+>/g, " "));
 
 const abs = (href: string, base: string) => { try { return new URL(href.replace(/&amp;/g, "&"), base).toString(); } catch { return ""; } };
 function productPhoto(html: string, base: string): string {
@@ -49,6 +51,7 @@ const words = (t: string) => t.toLowerCase().replace(/[^a-z0-9 ]+/g, " ").split(
 function fits(html: string, q: string): boolean {
   const text = (html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] || "") + " " + (html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i)?.[1] || "");
   if (/^\d{8,14}$/.test(q)) return html.includes(q) || html.includes(q.replace(/^0+/, ""));
+  if (/^[A-Za-z0-9-]{5,20}$/.test(q) && /\d/.test(q)) return html.toLowerCase().includes(q.toLowerCase()); // supplier product code
   const want = words(q), have = new Set(words(text.replace(/<[^>]+>/g, " ")));
   return want.length > 0 && want.filter((w) => have.has(w)).length / want.length >= 0.5;
 }
@@ -73,9 +76,22 @@ export async function GET(req: Request) {
         if (image) return Response.json({ ok: true, image, page: page.url });
       }
       // first few product links on the results page
+      // links to products: by the words / code / EAN in the link or its text first, then the usual product addresses
       const origin = new URL(page.url).origin, seen = new Set<string>();
-      const links = [...page.html.matchAll(/<a[^>]+href=["']([^"'#]+)["']/gi)].map((m) => abs(m[1], page.url))
-        .filter((h) => h.startsWith(origin) && /\/(products?|p|item|items|shop|product-page)\/|\.html?(\?|$)|[?&](product_id|pid|id)=/i.test(h) && !/\/(cart|basket|account|login|search|category|categories|collections\/?$)/i.test(h))
+      const want = /^\d{8,14}$/.test(q) ? [] : words(q), code = q.toLowerCase();
+      const links = [...page.html.matchAll(/(<a\b[^>]*href=["']([^"'#]+)["'][^>]*>)([\s\S]{0,600}?)<\/a>/gi)]
+        .map((m) => ({ href: abs(m[2], page.url), text: (m[1].match(/title=["']([^"']*)/i)?.[1] || "") + " " + m[3].replace(/<[^>]+>/g, " "),
+          tile: /class=["'][^"']*product/i.test(m[1]) || /<img\b/i.test(m[3]) }))
+        .filter((l) => l.href.startsWith(origin) && !/\/(cart|basket|checkout|account|customer|login|search|catalogsearch|wishlist|compare)(\/|\?|$)/i.test(l.href))
+        .map((l) => {
+          const hay = (l.href + " " + l.text).toLowerCase().replace(/[^a-z0-9]+/g, " ");
+          const hits = want.filter((w) => hay.includes(w)).length;
+          const score = (code.length >= 5 && !/\s/.test(code) && hay.replace(/\s/g, "").includes(code.replace(/[^a-z0-9]/g, "")) ? 10 : 0)
+            + (want.length ? hits / want.length : 0) * 5 + (/\/(products?|p|item|items|product-page)\/|\.html?(\?|$)/i.test(l.href) ? 1 : 0)
+            + (l.tile ? 1.5 : 0); // a product tile on the results page (photo / "product" link)
+          return { href: l.href, score };
+        })
+        .filter((l) => l.score >= (want.length ? 2.5 : 1)).sort((a, b) => b.score - a.score).map((l) => l.href)
         .filter((h) => (seen.has(h) ? false : (seen.add(h), true))).slice(0, 4);
       for (const link of links) {
         let prod;
