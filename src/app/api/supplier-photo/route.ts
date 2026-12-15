@@ -101,7 +101,7 @@ export async function GET(req: Request) {
         const image = productPhoto(prod.html, prod.url);
         if (image) return Response.json({ ok: true, image, page: prod.url });
       }
-      if (links.length) break; // the search worked but nothing fitted: don't try other search addresses
+      // nothing fitted: the next search address (Pricecheck's /search?q= shows no results; /catalogsearch/result/?q= does)
     }
     return Response.json({ ok: false, error: "no matching product found on the supplier's website" });
   } catch (e) {
