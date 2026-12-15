@@ -2736,3 +2736,7 @@ a.row-note { display: inline-flex; align-items: center; gap: 2px; font-size: 11p
 .offer-site small { color: #64748b; }
 .offer-photo { width: 56px; } .offer-photo img { width: 44px; height: 44px; object-fit: contain; display: block; }
 .finder-side .offer-site input { display: block; width: 100%; padding: 7px 9px; border: 1px solid #cbd5e1; border-radius: 6px; background: #fff; font-size: 13px; }
+.offer-columns { margin: 0 0 14px; border: 1px solid #e2e8f0; border-radius: 10px; background: #fff; padding: 12px 14px; }
+.offer-columns-head { display: flex; flex-direction: column; gap: 3px; margin-bottom: 10px; font-size: 13px; color: #475569; }
+.offer-columns-head strong { font-size: 15px; color: #0f172a; }
+.offer-column-grid { grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); }
