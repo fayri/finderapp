@@ -2492,7 +2492,7 @@ label:focus-visible {
 .pc-good { color: #15803d; }
 .pc-low { color: #b45309; }
 .pc-other-note { margin: 10px 16px 4px; font-size: 13px; color: #64748b; }
-.pc-row.pc-other-row { display: grid; grid-template-columns: 72px minmax(0, 1fr); gap: 14px; align-items: start; cursor: default; }
+.pc-row.pc-other-row { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 14px; align-items: start; cursor: pointer; } /* photo 96 px since 14 Dec 2026 (owner, 15 Dec: it overlapped the title) */
 .pc-num { font-size: 12px; font-weight: 700; color: #1b2a4d; background: #eef2ff; border-radius: 10px; padding: 1px 8px; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .pc-activity { font-size: 13px; color: #475569; }
 .pc-countdown { color: #1d4ed8; font-variant-numeric: tabular-nums; }

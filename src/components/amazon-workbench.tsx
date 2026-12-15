@@ -483,8 +483,16 @@ function unitSizeOthers(result: AmazonMatchRow): OtherSizeListing[] {
     .map((c) => ({ asin: c.asin, title: c.amazonTitle || c.title, url: c.productUrl, image: c.imageUrl, price: c.price, titleHit: c.titleHit ?? 0, bought: c.bought }));
 }
 // Matches: right brand and size, not another variant of the brand (those are under "Other variants"), best words first.
+// The AI title reader's view on the product (high confidence only) overrules the title-word check (owner, 15 Dec 2026)
+const aiSameProduct = (c: AmazonSearchCandidate) => (c.ai && c.ai.confidence === "high" && c.ai.sameProduct !== undefined ? c.ai.sameProduct : undefined);
+const isVariant = (result: AmazonMatchRow, c: AmazonSearchCandidate) => {
+  if (c.addedByYou) return false;
+  const ai = aiSameProduct(c);
+  if (ai !== undefined) return !ai;
+  return dictionaryReady() && titleMatchOf(result, c).label === "variant";
+};
 function brandAndSizeMatches(result: AmazonMatchRow): AmazonSearchCandidate[] {
-  const list = allBrandAndSize(result).filter((c) => c.addedByYou || !dictionaryReady() || titleMatchOf(result, c).label !== "variant");
+  const list = allBrandAndSize(result).filter((c) => !isVariant(result, c));
   if (!dictionaryReady()) return list;
   return list.map((c, i) => [c, i] as const)
     .sort(([a, i], [b, j]) => (LABEL_ORDER[titleMatchOf(result, a).label] - LABEL_ORDER[titleMatchOf(result, b).label]) || i - j)
@@ -492,7 +500,7 @@ function brandAndSizeMatches(result: AmazonMatchRow): AmazonSearchCandidate[] {
 }
 function otherVariants(result: AmazonMatchRow): AmazonSearchCandidate[] {
   if (!dictionaryReady()) return [];
-  return allBrandAndSize(result).filter((c) => !c.addedByYou && titleMatchOf(result, c).label === "variant");
+  return allBrandAndSize(result).filter((c) => isVariant(result, c));
 }
 // Private label tab (owner, 9 Dec 2026): right brand in the title and right size, but left out by the brand check.
 function privateListings(result: AmazonMatchRow): Array<{ c: AmazonSearchCandidate; reason: string }> {
@@ -1581,7 +1589,7 @@ function ProductCard({
                       {candidate.ai ? (
                         <span className={`pc-chip ${candidate.ai.sameSize ? (aiUnitsOf(candidate) ? "ok" : "") : "warn"}`}
                           title={`AI title reader (${candidate.ai.confidence} confidence): ${candidate.ai.reason}${candidate.ai.confidence === "low" ? " · low confidence, not used" : ""}`}>
-                          <b>AI</b> {candidate.ai.units} of your units{candidate.ai.perItem ? ` · ${candidate.ai.perItem} each` : ""}{candidate.ai.sameSize ? "" : " · other size?"}
+                          <b>AI</b> {candidate.ai.units} of your units{candidate.ai.perItem ? ` · ${candidate.ai.perItem} each` : ""}{candidate.ai.sameSize ? "" : " · other size?"}{aiSameProduct(candidate) === true && dictionaryReady() && titleMatchOf(result, candidate).label === "variant" ? " · same product (title words say otherwise)" : ""}
                         </span>
                       ) : null}
                       <span className="pc-chip"><b>Price</b> {Number.isFinite(k.listingPrice) ? gbp(k.listingPrice) : "—"}{candidate.buyBox && candidate.buyBox !== candidate.price ? <small> Buy Box {candidate.buyBox}</small> : null}</span>
@@ -1598,7 +1606,7 @@ function ProductCard({
                           {fetching.has(candidate.asin) ? "Reading brand from the Amazon page…" : candidate.sellerError ? `Brand not read: ${candidate.sellerError}` : "Brand not checked yet"}
                           {extensionReady && !fetching.has(candidate.asin) ? <> · <button type="button" className="pc-linkbtn" onClick={(e) => { e.stopPropagation(); void fetchDetails([candidate.asin]); }} title="Read the brand from this listing's Amazon page now">check now</button></> : null}</span>}
                       {unitStatus(result, candidate) === "unknown" && unitOf(result)?.kind !== "sht" ? <span className="pc-chip warn" title={`Your unit is ${unitOf(result)?.value}${unitOf(result)?.kind === "wt" ? "g" : unitOf(result)?.kind === "vol" ? "ml" : " sheets"}; this title shows none: check by eye`}>Unit size not in title</span> : null}
-                      {dictionaryReady() && !candidate.addedByYou ? <TitleChips m={titleMatchOf(result, candidate)} /> : null}
+                      {dictionaryReady() && !candidate.addedByYou && aiSameProduct(candidate) !== true ? <TitleChips m={titleMatchOf(result, candidate)} /> : null}
                     </div>
                   </div>
                   <div className="pc-profit" onClick={(e) => { if (!c) e.stopPropagation(); }}>

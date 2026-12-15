@@ -28,7 +28,8 @@ function sql() {
 
 const str = (v: unknown, max: number) => String(v ?? "").replace(/\s+/g, " ").trim().slice(0, max);
 const keyOf = (asin: string, size: string, title: string) =>
-  `${asin}|${size.toLowerCase().replace(/\s+/g, "")}|${createHash("sha1").update(title.toLowerCase()).digest("hex").slice(0, 12)}`;
+  // v2 (15 Dec 2026): answers also say whether it is the same product; older answers are read again
+  `v2|${asin}|${size.toLowerCase().replace(/\s+/g, "")}|${createHash("sha1").update(title.toLowerCase()).digest("hex").slice(0, 12)}`;
 
 const SYSTEM = `You read Amazon UK listing titles for a reseller. The reseller buys a product from a supplier and wants to know,
 for each Amazon listing, how many of the SUPPLIER'S UNITS one Amazon listing (one purchase) contains.
@@ -48,12 +49,19 @@ How to read titles:
 - "30 x 20cm Towels" usually means 30 pieces of 20 cm, unless it reads as one item's dimensions.
 - "2 X Brand ..." at the start = 2 items.
 - Product page details (e.g. "Number of items: 6", "Volume: 50 ml") are facts: prefer them when they are clear.
+Same product: is the listing the same product as the supplier's - same brand, same product line and the same variant
+(scent, flavour, colour, formula)? Supplier titles carry trade words that Amazon titles often leave out: pack type ("maxi
+pack", "value pack", "twin"), "plastic free", "(wsl)", "(P)", "CO:PL", "NEW", price marks ("pm1.49", "£2.99") - their
+absence does NOT make it another product. Examples: "HUGGIES BABY WIPES - PURE MAXI PLASTIC FREE" vs "Huggies Pure Wipes
+12 x 60 wipes" = same product; vs "Huggies Natural Care Wipes" = different product; "RADOX SHOWER GEL - REFRESHED" vs
+"Radox Feel Refreshed Shower Gel" = same; vs "Radox Feel Revived" = different.
+
 If the listing is a different size per item than the supplier's unit (e.g. 90g vs a 3pk of sachets, 250ml vs 185ml), set
 sameSize false and give your best units anyway (units of the listing's own items).
 
 Answer ONLY with a JSON array, one object per listing, in the same order:
 [{"id": "<id>", "units": <whole number >= 1>, "perItem": "<what one listing item is, e.g. '3 sachets' or '185 ml'>",
-  "sameSize": <true|false>, "confidence": "high"|"medium"|"low", "reason": "<max 12 words>"}]`;
+  "sameSize": <true|false>, "sameProduct": <true|false>, "confidence": "high"|"medium"|"low", "reason": "<max 12 words>"}]`;
 
 let lastReply = "";
 async function askModel(supplier: { title: string; size: string }, listings: Array<{ id: string; title: string; page: string }>) {
@@ -77,7 +85,7 @@ async function askModel(supplier: { title: string; size: string }, listings: Arr
     const units = Math.round(Number(a.units));
     if (a.id == null || !Number.isFinite(units) || units < 1 || units > 500) continue;
     const confidence = a.confidence === "high" || a.confidence === "medium" ? a.confidence : "low";
-    out.set(String(a.id ?? ""), { units, perItem: str(a.perItem, 60), sameSize: a.sameSize !== false, confidence, reason: str(a.reason, 120) });
+    out.set(String(a.id ?? ""), { units, perItem: str(a.perItem, 60), sameSize: a.sameSize !== false, sameProduct: a.sameProduct !== false, confidence, reason: str(a.reason, 120) });
   }
   return out;
 }

@@ -1,5 +1,7 @@
 // AI title reader, page side (see /api/ai-read). Owner, 14 Dec 2026.
-export type AiRead = { units: number; perItem: string; sameSize: boolean; confidence: "high" | "medium" | "low"; reason: string };
+// sameProduct: the same product line / variant / scent as the supplier's (owner, 15 Dec 2026: "Huggies Pure Wipes 12 x 60"
+// was put under Other variants for HUGGIES BABY WIPES - PURE MAXI PLASTIC FREE); undefined in reads saved before then
+export type AiRead = { units: number; perItem: string; sameSize: boolean; sameProduct?: boolean; confidence: "high" | "medium" | "low"; reason: string };
 
 export async function readTitles(supplier: { title: string; size: string }, listings: Array<{ asin: string; title: string; page?: string }>):
   Promise<{ reads: Record<string, AiRead>; error: string }> {
