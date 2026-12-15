@@ -13,6 +13,8 @@ export interface ParsedSource {
   rows: string[][];
   eanColumnIndex: number;
   headerRowNumber: number | null;
+  // Photos embedded in the sheet, by data row index (Supplier offers: the IMAGE column of a clearance list), as data: URLs
+  images?: Record<number, string>;
 }
 
 export interface LookupResult {

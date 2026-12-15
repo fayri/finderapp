@@ -48,6 +48,7 @@ import { brandInTitle, buildVariantIndex, dictionaryReady, highlightParts, impor
 import { measures, sizeInText, supplierUnit, titleHasSize, unitCheck } from "@/lib/unit-size";
 import { readTitles, aiEnabled, type AiRead, type AiStatus } from "@/lib/ai-read";
 import { readTitle } from "@/lib/title-reader";
+import { OFFER_FIELDS, TYPED, offerMissing, prepareOffer, readOfferFile, storeOfferPhotos, type OfferField } from "@/lib/offer-file";
 import { lengthCount, lengthPair, missedByOldReader, nTimesWord, packCountOf, packsOfSupplierCount, timesToX } from "@/lib/pack-count";
 import { AMAZON_BRAND, brandReason, privateLabelReason, setBrandVerdicts, setKnownBrands } from "@/lib/private-label";
 import { buildAmazonProductSearchQuery, buildAmazonSearchUrl } from "@/lib/amazon-search-url";
@@ -160,28 +161,6 @@ function initialMapping(source: ParsedSource): ColumnMapping {
   };
 }
 
-// Supplier offers (owner, 15 Dec 2026): title, size, pack and price are required. A required column the file does not
-// have is added as a typed column (an input box on every row); empty cells of a mapped column get a box too.
-const OFFER_FIELDS = [["title", "Title"], ["size", "Size"], ["pack", "Pack"], ["cost", "Price"]] as const;
-type OfferField = (typeof OFFER_FIELDS)[number][0];
-const TYPED = " (typed)";
-function prepareOffer(source: ParsedSource, mapping: ColumnMapping): [ParsedSource, ColumnMapping] {
-  const headers = [...source.headers], map: ColumnMapping = { ...mapping };
-  let rows = source.rows;
-  for (const [field, label] of OFFER_FIELDS) {
-    if (map[field] !== null && map[field] !== undefined) continue;
-    const existing = headers.indexOf(`${field === "cost" ? "Unit price" : label}${TYPED}`);
-    if (existing >= 0) { map[field] = existing; continue; }
-    headers.push(`${field === "cost" ? "Unit price" : label}${TYPED}`);
-    rows = rows.map((r) => [...r, ""]);
-    map[field] = headers.length - 1;
-  }
-  if (!map.costIs) map.costIs = map.cost !== null && /unit|piece|each|ea\b/i.test(headers[map.cost!] ?? "") ? "unit" : map.cost !== null && headers[map.cost!]?.endsWith(TYPED) ? "unit" : "pack";
-  return [{ ...source, headers, rows }, map];
-}
-function offerMissing(source: ParsedSource, mapping: ColumnMapping): number {
-  return source.rows.filter((r) => OFFER_FIELDS.some(([f]) => !cell(r, mapping[f] ?? null))).length;
-}
 
 function cell(row: string[], index: number | null): string {
   return index === null ? "" : (row[index] ?? "").trim();
@@ -2172,12 +2151,15 @@ function OfferTable({ source, mapping, open, disabled, onCell, onFillAll }: {
     return { f, label: f === "cost" ? `Price ${mapping.costIs === "unit" ? "per unit" : "per case"}` : label, col, typed };
   });
   const missing = offerMissing(source, mapping);
+  const noSize = mapping.size === null ? 0 : source.rows.filter((r) => !(r[mapping.size!] ?? "").trim()).length;
+  const photoCol = mapping.image;
   const [all, setAll] = useState<Record<string, string>>({});
   return (
     <details className="offer-table-box" open={open}>
       <summary>
         <strong>Offer table</strong> · {source.rows.length} row{source.rows.length === 1 ? "" : "s"}
-        {missing ? <span className="offer-missing"> · {missing} row{missing === 1 ? "" : "s"} still need a value</span> : <span className="offer-ok"> · every row has a title, size, pack and price</span>}
+        {missing ? <span className="offer-missing"> · {missing} row{missing === 1 ? "" : "s"} still need a title or unit cost</span> : <span className="offer-ok"> · every row has a title and a unit cost</span>}
+        {noSize ? <span className="offer-missing"> · {noSize} without a size (type it if you know it; else the search goes by the title)</span> : null}
       </summary>
       {cols.some((c) => c.typed) ? (
         <p className="offer-hint">Your file has no {cols.filter((c) => c.typed).map((c) => c.label.toLowerCase()).join(", ")} column: type it on each row, or fill every empty box at once:{" "}
@@ -2192,11 +2174,12 @@ function OfferTable({ source, mapping, open, disabled, onCell, onFillAll }: {
       ) : null}
       <div className="offer-table-wrap">
         <table className="offer-table">
-          <thead><tr><th>#</th>{cols.map((c) => <th key={c.f}>{c.label}{c.typed ? " (typed)" : ""}</th>)}</tr></thead>
+          <thead><tr><th>#</th>{photoCol !== null ? <th>Photo</th> : null}{cols.map((c) => <th key={c.f}>{c.label}{c.typed ? " (typed)" : ""}</th>)}</tr></thead>
           <tbody>
             {source.rows.slice(0, 1000).map((r, i) => (
               <tr key={i}>
                 <td>{i + 1}</td>
+                {photoCol !== null ? <td className="offer-photo">{/^https?:/.test(r[photoCol] ?? "") ? <PhotoBox src={r[photoCol]} alt="" size={44} /> : null}</td> : null}
                 {cols.map((c) => {
                   const v = c.col === null ? "" : r[c.col] ?? "";
                   if (c.col !== null && !c.typed && v.trim()) return <td key={c.f}>{v}</td>;
@@ -2596,10 +2579,12 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
     setUploadedFile(null);
     setIsParsing(true);
     try {
-      const parsed = await parseSpreadsheet(file);
+      const parsed = await parseSpreadsheet(file, { images: offers });
       if (offers) {
-        // offers: always searched fresh; the file (with what you type) is saved when the search starts
-        const [src, map] = prepareOffer(parsed, initialMapping(parsed));
+        // offers: always searched fresh; the file (with what you type) is saved when the search starts. Photos in the
+        // sheet are stored first so the rows carry a short link to each
+        const photoUrls = parsed.images ? await storeOfferPhotos(parsed.images) : {};
+        const [src, map] = readOfferFile(parsed, photoUrls);
         setSource(src); setMapping(map); setUploadedFile(file); setFileId("");
         return;
       }
@@ -2626,7 +2611,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
       const info = await loadFileInfo(f.id);
       if (!info) { setErrorMessage("That file could not be opened."); return; }
       if (offers) {
-        const [src, map] = prepareOffer(info.source, initialMapping(info.source));
+        const [src, map] = readOfferFile(info.source);
         setSource(src); setMapping(map); setUploadedFile(null); setFileId(f.id);
         return;
       }
@@ -2690,6 +2675,37 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
       else if (Date.now() - started < 10000) window.setTimeout(go, 250);
     };
     window.setTimeout(go, 100);
+  }
+
+  // Supplier offers: product photos from the supplier's website for rows with none in the file (owner, 15 Dec 2026: usually
+  // there without a login; if the site needs one, skip and say so)
+  const [supplierSite, setSupplierSite] = useState(() => { try { return typeof window === "undefined" ? "" : localStorage.getItem("finder.supplierSite") || ""; } catch { return ""; } });
+  const [photoNote, setPhotoNote] = useState("");
+  async function supplierPhotos(src: ParsedSource, map: ColumnMapping): Promise<[ParsedSource, ColumnMapping]> {
+    let headers = src.headers, rows = src.rows, col = map.image;
+    if (col === null) { headers = [...headers, "Photo (supplier website)"]; rows = rows.map((r) => [...r, ""]); col = headers.length - 1; }
+    const need = rows.map((r, i) => [r, i] as const).filter(([r]) => !(r[col!] ?? "").trim() && (r[map.title ?? -1] || r[map.ean]));
+    if (!need.length) return [src, map];
+    let found = 0, login = "", failed = 0;
+    for (const [k, [r, i]] of need.entries()) {
+      setPhotoNote(`Getting product photos from the supplier's website: ${k + 1} of ${need.length}`);
+      const tries = [normalizeEan(r[map.ean] ?? "") ?? "", cleanSupplierText(r[map.title ?? -1] ?? "")].filter(Boolean);
+      let image = "";
+      for (const q of tries) {
+        try {
+          const j = await fetch(`/api/supplier-photo?site=${encodeURIComponent(supplierSite.trim())}&q=${encodeURIComponent(q)}`).then((x) => x.json());
+          if (j?.ok && j.image) { image = j.image; break; }
+          if (j?.login) { login = j.error || "the website needs a login"; break; }
+        } catch { /* try the title */ }
+      }
+      if (login) break;
+      if (image) { found++; rows = rows.map((row, j) => (j === i ? row.map((c, x) => (x === col ? image : c)) : row)); } else failed++;
+    }
+    setPhotoNote(login ? `No photos from the supplier's website: ${login}. Searching without them.`
+      : `Supplier website: photos found for ${found} of ${need.length} product${need.length === 1 ? "" : "s"}${failed ? ` (${failed} not found there)` : ""}.`);
+    const out: [ParsedSource, ColumnMapping] = [{ ...src, headers, rows }, { ...map, image: col }];
+    setSource(out[0]); setMapping(out[1]);
+    return out;
   }
 
   // Supplier offers: a value typed in the offer table (one box per row; "all rows" fills the empty ones)
@@ -2887,7 +2903,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
 
   async function startMatching(srcArg?: ParsedSource, mapArg?: ColumnMapping, opts: { skipChecked?: boolean; resume?: boolean } = {}) {
     if (!serverSearch) {
-      const source = srcArg ?? sourceState, mapping = mapArg ?? mappingState;
+      let source = srcArg ?? sourceState, mapping = mapArg ?? mappingState;
       if (!source || !mapping || isRunning) return;
       loadToken.current++; // a saved-results preview still loading must not replace this search
       if (!extVersion) {
@@ -2896,8 +2912,10 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
       }
       if (offers) {
         const missing = offerMissing(source, mapping);
-        if (missing) { setErrorMessage(`Fill in the missing title, size, pack or price on ${missing} row${missing === 1 ? "" : "s"} of the offer table first.`); return; }
+        if (missing) { setErrorMessage(`Type the missing title or unit cost on ${missing} row${missing === 1 ? "" : "s"} of the offer table first.`); return; }
         opts = { ...opts, skipChecked: false }; // offers are searched fresh every time (owner, 15 Dec 2026)
+        // No photo in the file: the supplier's website first, by EAN then title (owner, 15 Dec 2026)
+        if (supplierSite.trim()) [source, mapping] = await supplierPhotos(source, mapping);
         void saveFileInfo("offers", source).then((r) => { setFileId(r.id); setFilesTick((t) => t + 1); });
       }
       const startAt = opts.skipChecked === false && !offers ? 1 : Math.max(1, parseInt(optStartRow, 10) || 1); // a typed single product ignores it
@@ -3663,6 +3681,15 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
                   <span className="upload-format-note">.xlsx or .csv · up to 5 MB</span>
                 </div>
               )}
+            {offers ? (
+              <label className="side-sub offer-site">
+                <span>Supplier website <small>(for rows with no photo)</small></span>
+                <input type="url" placeholder="https://www.supplier.co.uk" value={supplierSite} disabled={isRunning}
+                  onChange={(e) => { setSupplierSite(e.target.value); try { localStorage.setItem("finder.supplierSite", e.target.value); } catch { /* ignore */ } }} />
+                <small>Before the Amazon search, each product without a photo is looked up there by EAN, then title. Sites that need a login are skipped.</small>
+                {photoNote ? <small className={/^No photos/.test(photoNote) ? "warn-text" : ""} role="status">{photoNote}</small> : null}
+              </label>
+            ) : null}
             <SavedFiles page={offers ? "offers" : "amazon"} refreshKey={filesTick} activeId={fileId} onOpen={(f) => void openSavedFile(f)} disabled={isRunning || isParsing} />
             {source && mapping ? (
               <details className="side-sub">
