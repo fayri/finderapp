@@ -2749,3 +2749,18 @@ a.row-note { display: inline-flex; align-items: center; gap: 2px; font-size: 11p
 .header-step-table tr.is-first-data td { background: #dcfce7; }
 .header-step-table tr.is-above td { color: #94a3b8; }
 .header-step-table th { text-align: center; color: #64748b; }
+/* Fit to the screen (owner, 15 Dec 2026: "left bar got a horizontal scroll, make everything fit") */
+.finder-side { overflow-x: hidden; grid-template-columns: minmax(0, 1fr); }
+.finder-side > *, .finder-side details, .finder-side section, .finder-side label { min-width: 0; max-width: 100%; }
+.finder-side input, .finder-side select, .finder-side textarea, .finder-side button { box-sizing: border-box; max-width: 100%; }
+.finder-side .source-card, .finder-side .source-card * { min-width: 0; }
+.finder-side p, .finder-side small, .finder-side span, .finder-side a { overflow-wrap: anywhere; }
+.finder-main { overflow-x: hidden; }
+.pc-head > * { min-width: 0; max-width: 100%; }
+.pc-head-tools, .pc-seg { max-width: 100%; flex-wrap: wrap; }
+.pc-seg { border-radius: 12px; }
+.pc-photo { max-width: 100%; }
+.pc-supplier, .pc-supplier * { min-width: 0; overflow-wrap: anywhere; }
+.offer-columns, .header-step, .offer-table-box { max-width: 100%; box-sizing: border-box; }
+.offer-column-grid { grid-template-columns: repeat(auto-fill, minmax(min(210px, 100%), 1fr)); }
+.amazon-column-field select { max-width: 100%; }
