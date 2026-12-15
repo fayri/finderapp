@@ -46,7 +46,8 @@ import { SavedFiles } from "@/components/saved-files";
 import { browserId, loadFileInfo, reportProgress, reportReviewed, saveFileInfo, type SavedFile } from "@/lib/saved-files";
 import { brandInTitle, buildVariantIndex, dictionaryReady, highlightParts, importantWords, loadDictionary, matchTitle, type TitleMatch, type VariantIndex } from "@/lib/title-match";
 import { measures, sizeInText, supplierUnit, titleHasSize, unitCheck } from "@/lib/unit-size";
-import { readTitles, aiEnabled, type AiRead } from "@/lib/ai-read";
+import { readTitles, aiEnabled, type AiRead, type AiStatus } from "@/lib/ai-read";
+import { readTitle } from "@/lib/title-reader";
 import { lengthCount, lengthPair, missedByOldReader, nTimesWord, packCountOf, packsOfSupplierCount, timesToX } from "@/lib/pack-count";
 import { AMAZON_BRAND, brandReason, privateLabelReason, setBrandVerdicts, setKnownBrands } from "@/lib/private-label";
 import { buildAmazonProductSearchQuery, buildAmazonSearchUrl } from "@/lib/amazon-search-url";
@@ -639,7 +640,7 @@ const isPriceOk = (result: AmazonMatchRow, c: AmazonSearchCandidate) => priceOk.
 function listingProfit(result: AmazonMatchRow, candidate: AmazonSearchCandidate, sup: SupplierCost, s: ProfitSettings): ListingProfit {
   const o = result.overrides?.[candidateKeyOf(candidate)] ?? {};
   // Units: yours (typed) > the AI title reader (high/medium confidence) > the rules / product page
-  const amazonPack = o.units && o.units > 0 ? o.units : aiUnitsOf(candidate) || (candidate.packCount && candidate.packCount > 0 ? candidate.packCount : 1);
+  const amazonPack = o.units && o.units > 0 ? o.units : unitsOf(result, candidate);
   const preset = (o.preset as FeePreset | undefined) ?? (candidate.category ? presetFor(candidate.category) : s.preset);
   const presetFrom = o.preset ? "chosen by you" : candidate.category ? `Amazon category: ${candidate.category}` : "default (no category read yet)";
   const listingPrice = o.price && o.price > 0 ? o.price : parsePounds(candidate.price);
@@ -982,6 +983,26 @@ type SellerInfo = { brand: string; soldBy: string; offers: number; hasSize?: boo
 const CLOSE_HIT = 0.66;
 // AI title reader (owner, 14 Dec 2026): its units count unless low confidence or the listing was added by hand
 const aiUnitsOf = (c: AmazonSearchCandidate) => (c.ai && c.ai.confidence !== "low" && !c.addedByYou ? c.ai.units : 0);
+// Units of one listing (owner, 15 Dec 2026): the product page's "Number of items" > the AI > the title reader when it is
+// sure > the extension's count. The title reader handles most titles, so the AI only reads the ones it is not sure about.
+const titleReadOf = (result: AmazonMatchRow, c: AmazonSearchCandidate) => readTitle(c.amazonTitle || c.title, result.size || "");
+function unitsOf(result: AmazonMatchRow, c: AmazonSearchCandidate): number {
+  const ext = c.packCount && c.packCount > 0 ? c.packCount : 1;
+  if (c.countFrom || c.addedByYou) return ext;
+  const ai = aiUnitsOf(c);
+  if (ai) return ai;
+  const t = titleReadOf(result, c);
+  return t.sure ? t.units : ext;
+}
+// The AI reads a listing only when the title reader is not sure of its count, or the title words say it may be another
+// variant (owner, 15 Dec 2026: "AI will simply pick the data what we need" - not every listing of every product)
+function needsAi(result: AmazonMatchRow, c: AmazonSearchCandidate): boolean {
+  if (c.ai || c.addedByYou) return false;
+  if (!c.countFrom && !titleReadOf(result, c).sure) return true;
+  if (!dictionaryReady()) return false;
+  const m = titleMatchOf(result, c);
+  return m.label === "variant" || m.label === "mixed" || m.giftSet;
+}
 // Apply AI reads to one product: matches get their units; an Other sizes listing the AI is sure is the supplier's size
 // moves to the matches
 function withAiReads(result: AmazonMatchRow, reads: Record<string, AiRead>): AmazonMatchRow {
@@ -1586,9 +1607,11 @@ function ProductCard({
                           return <span className={`pc-chip${same ? " ok" : ""}`} title={same ? `Same unit as your ${result.size}` : undefined}><b>Size</b> {amazonSizeText(title)}{same ? ` · same as your ${result.size}` : ""}</span>;
                         })()}
                       <span className={`pc-chip ${k.mode === "same" ? "ok" : "warn"}`} title={candidate.countFrom ? `Number of items read on the Amazon product page (${candidate.countFrom})` : undefined}><b>Pack</b> {k.amazonPack}{k.mode === "same" ? " · same" : ` · supplier ${sup.pack}`}{candidate.countFrom ? " · from product page" : ""}</span>
+                      {!candidate.ai && !candidate.countFrom && !candidate.addedByYou && !(result.overrides?.[candidateKeyOf(candidate)]?.units) && !titleReadOf(result, candidate).sure
+                        ? <span className="pc-chip warn" title={`The title reader is not sure: ${titleReadOf(result, candidate).why}. The AI reads it when a model is free; until then check the pack by eye.`}>Check pack</span> : null}
                       {candidate.ai ? (
                         <span className={`pc-chip ${candidate.ai.sameSize ? (aiUnitsOf(candidate) ? "ok" : "") : "warn"}`}
-                          title={`AI title reader (${candidate.ai.confidence} confidence): ${candidate.ai.reason}${candidate.ai.confidence === "low" ? " · low confidence, not used" : ""}`}>
+                          title={`AI title reader${candidate.ai.by ? ` · ${candidate.ai.by}` : ""} (${candidate.ai.confidence} confidence): ${candidate.ai.reason}${candidate.ai.confidence === "low" ? " · low confidence, not used" : ""}`}>
                           <b>AI</b> {candidate.ai.units} of your units{candidate.ai.perItem ? ` · ${candidate.ai.perItem} each` : ""}{candidate.ai.sameSize ? "" : " · other size?"}{aiSameProduct(candidate) === true && dictionaryReady() && titleMatchOf(result, candidate).label === "variant" ? " · same product (title words say otherwise)" : ""}
                         </span>
                       ) : null}
@@ -2257,38 +2280,50 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
   // AI title reader (owner, 14 Dec 2026): every product's listings are read once by Claude (saved in Neon), in the
   // background, also while the search runs (it does not touch Amazon)
   const [aiNote, setAiNote] = useState("");
-  const [aiOn, setAiOn] = useState<{ enabled: boolean; model: string } | null>(null);
+  const [aiOn, setAiOn] = useState<AiStatus | null>(null);
   const aiTried = useRef<Set<string>>(new Set());
   const aiBusy = useRef(false);
   const [aiTick, setAiTick] = useState(0); // look again for products finished while the reader was busy
   useEffect(() => { void aiEnabled().then(setAiOn); }, []);
   useEffect(() => {
     if (!aiOn?.enabled || aiBusy.current) return;
+    // Only listings the title reader is not sure about (owner, 15 Dec 2026): Other sizes with a close title too
+    const otherNeedsAi = (r: AmazonMatchRow, o: OtherSizeListing) => !o.ai && (o.titleHit ?? 0) >= CLOSE_HIT && !readTitle(o.title, r.size || "").sure;
     const todo = results.filter((r) => r.status !== "pending" && !aiTried.current.has(`${r.key}|${r.candidates.length}|${(r.otherSizes ?? []).length}`)
-      && (r.candidates.some((c) => !c.ai) || (r.otherSizes ?? []).some((o) => !o.ai && (o.titleHit ?? 0) >= 0.5)));
+      && (r.candidates.some((c) => needsAi(r, c)) || (r.otherSizes ?? []).some((o) => otherNeedsAi(r, o))));
     if (!todo.length) return;
     aiBusy.current = true;
     void (async () => {
-      let failed = "";
+      let failed = "", paused = false, model = "";
       try {
         for (const [i, r] of todo.entries()) {
-          aiTried.current.add(`${r.key}|${r.candidates.length}|${(r.otherSizes ?? []).length}`);
-          setAiNote(`AI reading listing titles: product ${i + 1} of ${todo.length}`);
+          const tried = `${r.key}|${r.candidates.length}|${(r.otherSizes ?? []).length}`;
+          aiTried.current.add(tried);
+          setAiNote(`AI reading the titles the rules are not sure about: product ${i + 1} of ${todo.length}`);
           const listings = [
-            ...r.candidates.filter((c) => !c.ai).map((c) => ({ asin: c.asin, title: c.amazonTitle || c.title,
+            ...r.candidates.filter((c) => needsAi(r, c)).map((c) => ({ asin: c.asin, title: c.amazonTitle || c.title,
               page: [c.sizeFrom, c.countFrom].filter(Boolean).join("; ") })),
-            ...(r.otherSizes ?? []).filter((o) => !o.ai && (o.titleHit ?? 0) >= 0.5).map((o) => ({ asin: o.asin, title: o.title,
+            ...(r.otherSizes ?? []).filter((o) => otherNeedsAi(r, o)).map((o) => ({ asin: o.asin, title: o.title,
               page: [o.pageSize ? `size ${o.pageSize}` : "", o.pageUnits ? `${o.pageUnits} units` : ""].filter(Boolean).join("; ") })),
           ].filter((l) => l.asin).slice(0, 30);
           if (!listings.length) continue;
-          const { reads, error } = await readTitles({ title: r.title, size: r.size || "" }, listings);
-          if (Object.keys(reads).length) setResults((cur) => cur.map((row) => (row.key === r.key ? withAiReads(row, reads) : row)));
-          if (error) { failed = `AI title reader: ${error}`; if (/ANTHROPIC_API_KEY|401|403|credit|billing/i.test(error)) break; }
+          const got = await readTitles({ title: r.title, size: r.size || "" }, listings);
+          if (got.model) model = got.model;
+          if (Object.keys(got.reads).length) setResults((cur) => cur.map((row) => (row.key === r.key ? withAiReads(row, got.reads) : row)));
+          if (got.allDown) { aiTried.current.delete(tried); paused = true; failed = got.error; break; }
+          if (got.error) failed = `AI title reader: ${got.error}`;
         }
       } finally {
         aiBusy.current = false;
-        setAiNote(failed);
-        if (!failed) setAiTick((t) => t + 1);
+        if (paused) {
+          // Every model out of quota or without a key: the title rules only; try again in 15 minutes
+          setAiNote(`AI paused - every model is out of quota or has no key, so the title rules work alone; listings they are not sure about show "Check pack". Trying again in 15 minutes. (${failed})`);
+          window.setTimeout(() => { void aiEnabled().then(setAiOn); setAiTick((t) => t + 1); }, 15 * 60_000);
+        } else {
+          setAiNote(failed || (model ? `AI title reader: last read by ${model}` : ""));
+          void aiEnabled().then(setAiOn); // today's usage
+          if (!failed) setAiTick((t) => t + 1);
+        }
       }
     })();
   }, [results, aiOn, aiTick]);
@@ -3516,7 +3551,8 @@ export function AmazonWorkbench({ buildVersion }: { buildVersion: string }) {
             {!serverSearch && skippedBefore ? <p className="side-muted">{skippedBefore} product(s) searched before with the same EAN, title, size, pack and brand: saved results shown, not searched again. Use Search again on a product for fresh prices.</p> : null}
             {checkedNote ? <p className="side-muted warn-text">{checkedNote}</p> : null}
             {sellerNote ? <p className="side-muted" role="status">{sellerNote}</p> : null}
-            {aiNote ? <p className={`side-muted${/AI title reader:/.test(aiNote) ? " warn-text" : ""}`} role="status">{aiNote}</p> : null}
+            {aiNote ? <p className={`side-muted${/^AI (title reader: (?!last read)|paused)/.test(aiNote) ? " warn-text" : ""}`} role="status">{aiNote}</p> : null}
+            {aiOn?.today.length ? <p className="side-muted" title="AI requests today (counted on the server, all users)">AI today: {aiOn.today.map((u) => `${u.provider} ${u.listings} titles in ${u.requests} requests (${Math.round((u.input + u.output) / 1000)}k tokens)`).join(" · ")}</p> : null}
             {extVersion && versionAtLeast(extVersion, "1.6.8") && !versionAtLeast(extVersion, "1.8.7") ? <p className="side-muted warn-text" role="alert">Update the Chrome extension to 1.8.7: it restarts a stuck search by itself and reads sizes from product pages when a title has none. Install the new Product Finder zip, press Reload in chrome://extensions, then reload this page.</p> : null}
             {extVersion && !versionAtLeast(extVersion, "1.6.8") ? <p className="side-muted warn-text" role="alert">Brands can&apos;t be checked: the Chrome extension is v{extVersion}. Install the latest Product Finder extension (1.8.0), reload it in chrome://extensions, then reload this page. Until then no listing is counted as profitable.</p> : null}
           </section>
