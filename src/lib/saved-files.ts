@@ -1,7 +1,7 @@
 // Saved uploads (owner, 9 Dec 2026), see /api/files.
 import type { ParsedSource } from "@/lib/types";
 
-export type FilePage = "amazon" | "regal";
+export type FilePage = "amazon" | "regal" | "offers"; // offers: supplier offer files (owner, 15 Dec 2026)
 export interface SavedFile { id: string; name: string; rows: number; browserId: string; uploadedAt: number; scannedAt: number; searched: number; total: number;
   lastSavedPos?: number; lastSavedAt?: number } // furthest product saved to the Google Sheet (1-based position in the file)
 

@@ -40,7 +40,7 @@ function findHeaderRow(rows: string[][]): { index: number; headerless: boolean; 
   return { index: firstNonEmpty, headerless: false, eanColumn: 0 };
 }
 
-export async function parseSpreadsheet(file: File): Promise<ParsedSource> {
+export async function parseSpreadsheet(file: File, opts: { images?: boolean } = {}): Promise<ParsedSource> {
   if (file.size > MAX_FILE_SIZE_BYTES) {
     throw new Error("Files must be 25 MB or smaller.");
   }
@@ -48,6 +48,7 @@ export async function parseSpreadsheet(file: File): Promise<ParsedSource> {
   const extension = file.name.split(".").pop()?.toLowerCase();
   let fileKind: FileKind;
   let matrix: string[][];
+  const sheetImages = new Map<number, string>(); // sheet row index (0-based) -> data: URL
 
   if (extension === "csv") {
     fileKind = "csv";
@@ -80,9 +81,29 @@ export async function parseSpreadsheet(file: File): Promise<ParsedSource> {
         textValue(row.getCell(index + 1).text),
       );
     });
+    // Product photos placed in the cells (owner, 15 Dec 2026: supplier clearance lists have one per row)
+    if (opts.images) {
+      for (const img of worksheet.getImages()) {
+        const row = Math.round(Number(img.range?.tl?.nativeRow ?? (img.range?.tl as { row?: number } | undefined)?.row ?? -1));
+        const media = workbook.getImage(Number(img.imageId)) as { buffer?: ArrayBuffer | Uint8Array; base64?: string; extension?: string } | undefined;
+        if (row < 0 || !media || sheetImages.has(row)) continue;
+        const ext = String(media.extension || "png").toLowerCase().replace("jpg", "jpeg");
+        let b64 = media.base64 || "";
+        if (!b64 && media.buffer) {
+          const bytes = media.buffer instanceof Uint8Array ? media.buffer : new Uint8Array(media.buffer);
+          let bin = "";
+          for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+          b64 = btoa(bin);
+        }
+        if (b64) sheetImages.set(row, b64.startsWith("data:") ? b64 : `data:image/${ext};base64,${b64}`);
+      }
+    }
   } else {
     throw new Error("Choose an .xlsx or .csv file.");
   }
+
+  // empty rows in an .xlsx are holes in the list (a sheet starting on row 2 failed to read: owner's clearance list, 15 Dec 2026)
+  matrix = Array.from(matrix, (row) => row ?? []);
 
   if (matrix.length > MAX_ROWS + 10) {
     throw new Error(`This file has more than ${MAX_ROWS.toLocaleString()} rows.`);
@@ -100,10 +121,13 @@ export async function parseSpreadsheet(file: File): Promise<ParsedSource> {
         matrix[headerIndex][index]?.trim() || `Column ${index + 1}`,
       );
   const dataStart = headerless ? headerIndex : headerIndex + 1;
-  const rows = matrix
+  const kept = matrix
+    .map((row, sheetRow) => ({ row, sheetRow }))
     .slice(dataStart)
-    .filter((row) => row?.some((cell) => cell.trim()))
-    .map((row) => Array.from({ length: columnCount }, (_, index) => row?.[index] ?? ""));
+    .filter(({ row }) => row?.some((cell) => cell.trim()));
+  const rows = kept.map(({ row }) => Array.from({ length: columnCount }, (_, index) => row?.[index] ?? ""));
+  const images: Record<number, string> = {};
+  kept.forEach(({ sheetRow }, i) => { const url = sheetImages.get(sheetRow); if (url) images[i] = url; });
 
   if (!rows.length) {
     throw new Error("No data rows were found below the header.");
@@ -123,6 +147,7 @@ export async function parseSpreadsheet(file: File): Promise<ParsedSource> {
     rows,
     eanColumnIndex: detectedColumn >= 0 ? detectedColumn : 0,
     headerRowNumber: headerless ? null : headerIndex + 1,
+    ...(Object.keys(images).length ? { images } : {}),
   };
 }
 

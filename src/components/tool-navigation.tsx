@@ -1,10 +1,11 @@
 import Link from "next/link";
 
-type ToolId = "regal" | "amazon";
+type ToolId = "regal" | "amazon" | "offers";
 
 const tools: ReadonlyArray<{ id: ToolId; href: string; label: string }> = [
   { id: "regal", href: "/", label: "Regal lookup" },
   { id: "amazon", href: "/amazon", label: "Amazon matching" },
+  { id: "offers", href: "/offers", label: "Supplier offers" },
 ];
 
 export function ToolNavigation({
