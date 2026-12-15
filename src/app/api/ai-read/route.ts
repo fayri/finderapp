@@ -47,21 +47,29 @@ How to read titles:
 - "Pack of 15" for a 15's supplier = 1 unit.
 - Measurements are not counts: "(200x150mm)", "50 x 70 cm", "30 x 20 x 10 cm" describe one item's size.
 - "30 x 20cm Towels" usually means 30 pieces of 20 cm, unless it reads as one item's dimensions.
-- "2 X Brand ..." at the start = 2 items.
+- "2 X Brand ..." at the start = 2 items. "3x Umbro ...", "2 Packs of ...", "Case of 12", "(12)" after the size,
+  "Pack (3)" = that many items.
+- "9 x 25ml Sachets (3 Pack)" for a "3 Sachets" supplier = 3 units; "12 Sachets" for "3 Sachets" = 4 units;
+  "2 x ... 3 x 25ml Sachets" = 2 units; "3 x 25ml Sachets (2)" = 2 units.
+- "+50% free", "XL", "Mega value", "Bonus pack" do not add items: one bottle is 1 item.
 - Product page details (e.g. "Number of items: 6", "Volume: 50 ml") are facts: prefer them when they are clear.
 Same product: is the listing the same product as the supplier's - same brand, same product line and the same variant
 (scent, flavour, colour, formula)? Supplier titles carry trade words that Amazon titles often leave out: pack type ("maxi
 pack", "value pack", "twin"), "plastic free", "(wsl)", "(P)", "CO:PL", "NEW", price marks ("pm1.49", "£2.99") - their
 absence does NOT make it another product. Examples: "HUGGIES BABY WIPES - PURE MAXI PLASTIC FREE" vs "Huggies Pure Wipes
 12 x 60 wipes" = same product; vs "Huggies Natural Care Wipes" = different product; "RADOX SHOWER GEL - REFRESHED" vs
-"Radox Feel Refreshed Shower Gel" = same; vs "Radox Feel Revived" = different.
+"Radox Feel Refreshed Shower Gel" = same; vs "Radox Feel Revived" = different. Another scent or variant name is a
+different product ("UMBRO ... ROLL ON - IGNITE" vs "Umbro Power Roll-on" = different; "CUSSONS CREATION BODYWASH MALLOW
+MAGIC" vs "Cussons Creations Panda-monium" = different). Another product type of the brand is different (carpet powder vs
+vacuum sachets, self-tanning wipes vs intimate wipes, "Color Retouch" vs "Color Sensation"). Bundles, gift sets and mixed
+packs of several different products are sameProduct false.
 
 If the listing is a different size per item than the supplier's unit (e.g. 90g vs a 3pk of sachets, 250ml vs 185ml), set
 sameSize false and give your best units anyway (units of the listing's own items).
 
-Answer ONLY with a JSON array, one object per listing, in the same order:
+Answer ONLY with a compact JSON array on one line (no code fences, no other text), one object per listing, in order:
 [{"id": "<id>", "units": <whole number >= 1>, "perItem": "<what one listing item is, e.g. '3 sachets' or '185 ml'>",
-  "sameSize": <true|false>, "sameProduct": <true|false>, "confidence": "high"|"medium"|"low", "reason": "<max 12 words>"}]`;
+  "sameSize": <true|false>, "sameProduct": <true|false>, "confidence": "high"|"medium"|"low", "reason": "<max 10 words>"}]`;
 
 let lastReply = "";
 async function askModel(supplier: { title: string; size: string }, listings: Array<{ id: string; title: string; page: string }>) {
@@ -70,7 +78,7 @@ async function askModel(supplier: { title: string; size: string }, listings: Arr
   const r = await fetch("https://api.anthropic.com/v1/messages", {
     method: "POST",
     headers: { "content-type": "application/json", "x-api-key": apiKey(), "anthropic-version": "2023-06-01" },
-    body: JSON.stringify({ model: model(), max_tokens: 200 + listings.length * 90, system: SYSTEM, messages: [{ role: "user", content: user }] }),
+    body: JSON.stringify({ model: model(), max_tokens: Math.min(4096, 400 + listings.length * 160), system: SYSTEM, messages: [{ role: "user", content: user }] }),
     signal: AbortSignal.timeout(45_000),
   });
   const j = (await r.json().catch(() => ({}))) as { content?: Array<{ type: string; text?: string }>; error?: { message?: string } };
@@ -113,16 +121,24 @@ export async function POST(req: Request) {
   if (!todo.length) return Response.json({ ok: true, reads, model: model() });
   if (!apiKey()) return Response.json({ ok: false, reads, error: "No ANTHROPIC_API_KEY in Render: the AI title reader is off." });
   try {
-    const got = await askModel(supplier, todo.map((l, i) => ({ id: String(i + 1), title: l.title, page: l.page })));
-    if (!got.size) return Response.json({ ok: false, reads, error: `the AI answer could not be read: ${lastReply}` });
-    for (const [id, read] of got) {
-      // "1", 1, "id 1": the number in it; a single listing takes the single answer
-      const l = todo[(parseInt(String(id).replace(/\D+/g, ""), 10) || (todo.length === 1 ? 1 : 0)) - 1];
-      if (!l) continue;
-      reads[l.asin] = read;
-      if (db) await db.q`insert into ai_reads (key, asin, result, model) values (${keys.get(l.asin)!}, ${l.asin}, ${JSON.stringify(read)}::jsonb, ${model()})
-        on conflict (key) do update set result = excluded.result, model = excluded.model, read_at = now()`.catch(() => {});
+    // 10 listings a request, and one more try for a request whose answer can't be read (owner, 15 Dec 2026: 6 of 40
+    // products in a test got a cut-off or empty answer)
+    let failed = "";
+    for (let i = 0; i < todo.length; i += 10) {
+      const part = todo.slice(i, i + 10);
+      let got = await askModel(supplier, part.map((l, k) => ({ id: String(k + 1), title: l.title, page: l.page })));
+      if (!got.size) got = await askModel(supplier, part.map((l, k) => ({ id: String(k + 1), title: l.title, page: l.page })));
+      if (!got.size) { failed = `the AI answer could not be read: ${lastReply}`; continue; }
+      for (const [id, read] of got) {
+        // "1", 1, "id 1": the number in it; a single listing takes the single answer
+        const l = part[(parseInt(String(id).replace(/\D+/g, ""), 10) || (part.length === 1 ? 1 : 0)) - 1];
+        if (!l) continue;
+        reads[l.asin] = read;
+        if (db) await db.q`insert into ai_reads (key, asin, result, model) values (${keys.get(l.asin)!}, ${l.asin}, ${JSON.stringify(read)}::jsonb, ${model()})
+          on conflict (key) do update set result = excluded.result, model = excluded.model, read_at = now()`.catch(() => {});
+      }
     }
+    if (failed && !todo.some((l) => reads[l.asin])) return Response.json({ ok: false, reads, error: failed });
     return Response.json({ ok: true, reads, model: model() });
   } catch (e) {
     return Response.json({ ok: false, reads, error: String((e as Error)?.message || e).slice(0, 300) });
