@@ -23,8 +23,8 @@ export interface AmazonSearchCandidate {
   addedByYou?: boolean;
   sizeFrom?: string; // the size was read on the product page (title has none), e.g. "product page: Volume: 50 ml"
   countFrom?: string; // the number of items was read on the product page ("30 x 20cm": count or size?)
-  ai?: { units: number; perItem: string; sameSize: boolean; sameProduct?: boolean; confidence: "high" | "medium" | "low"; reason: string }; // AI title reader
-  brandOnPage?: string; soldBy?: string; offers?: number; sellerChecked?: boolean; sellerError?: string; // from the product page (private label) // moved from "Other sizes" into the matches by the owner after checking it by eye
+  ai?: { units: number; perItem: string; sameSize: boolean; sameProduct?: boolean; confidence: "high" | "medium" | "low"; reason: string; by?: string }; // AI title reader
+  brandOnPage?: string; soldBy?: string; offers?: number; sellerChecked?: boolean; sellerError?: string; pageBullets?: string; // from the product page (private label; bullets: "About this item") // moved from "Other sizes" into the matches by the owner after checking it by eye
   bought?: string; // Amazon's "100+ bought in past month" label, when the search card shows it
   title: string;
   imageUrl: string;
@@ -126,5 +126,5 @@ export interface OtherSizeListing {
   bought?: string; // Amazon's "100+ bought in past month" label, when the search card shows it
   pageSize?: string; // size read on the listing's product page ("Volume: 50 ml"), when its title has none
   pageUnits?: number; // supplier units in the listing, from the product page's "Number of items"
-  ai?: { units: number; perItem: string; sameSize: boolean; sameProduct?: boolean; confidence: "high" | "medium" | "low"; reason: string }; // AI title reader
+  ai?: { units: number; perItem: string; sameSize: boolean; sameProduct?: boolean; confidence: "high" | "medium" | "low"; reason: string; by?: string }; // AI title reader
 }
