@@ -2555,6 +2555,10 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
           });
         });
       }
+      // While the extension is still starting (opening / reloading its Amazon tab, up to 45 s) its answer to the page's
+      // "are you there" ping is "idle" or the last run's "done": not about this search (owner, 16 Dec 2026: Pantene
+      // offer "Not searched: the search stopped" / "the Chrome extension had no search running" right after Start)
+      if (m.type === "FINDER_PROGRESS" && m.statusOnly && pageStarted.current && !extAnswered.current) return;
       if (m.type === "FINDER_PROGRESS" || m.type === "FINDER_RESULTS" || m.type === "FINDER_ERROR") extAnswered.current = true;
       if (m.type === "FINDER_ERROR" && segRun.current) { const seg = segRun.current; segRun.current = null; seg.resolve("error"); }
       if (m.type === "FINDER_PROGRESS") {
