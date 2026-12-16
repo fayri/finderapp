@@ -2530,7 +2530,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
         const why = String(m.error || "error");
         setErrorMessage(/press Start again/.test(why) ? `The Chrome extension could not search: ${why}` : `The Chrome extension could not search: ${why}. Check that amazon.co.uk opens in Chrome, then press Start again.`);
         setIsRunning(false);
-        setResults((current) => current.map((row) => (row.status === "pending" ? { ...row, status: "error", message: "Not searched: the search stopped." } : row)));
+        setResults((current) => current.map((row) => (row.status === "pending" ? { ...row, status: "error", message: `Not searched: the Chrome extension could not search (${why.slice(0, 140)}). Use Search again.` } : row)));
       }
       if (m.type === "FINDER_RESULTS" && Array.isArray(m.results)) {
         const rows = agentResultsToRows(m.results);
@@ -2555,6 +2555,10 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
           });
         });
       }
+      // While the extension is still starting (opening / reloading its Amazon tab, up to 45 s) its answer to the page's
+      // "are you there" ping is "idle" or the last run's "done": not about this search (owner, 16 Dec 2026: Pantene
+      // offer "Not searched: the search stopped" / "the Chrome extension had no search running" right after Start)
+      if (m.type === "FINDER_PROGRESS" && m.statusOnly && pageStarted.current && !extAnswered.current) return;
       if (m.type === "FINDER_PROGRESS" || m.type === "FINDER_RESULTS" || m.type === "FINDER_ERROR") extAnswered.current = true;
       if (m.type === "FINDER_ERROR" && segRun.current) { const seg = segRun.current; segRun.current = null; seg.resolve("error"); }
       if (m.type === "FINDER_PROGRESS") {
@@ -2828,6 +2832,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
   // Pressed again while waiting (owner, 10 Dec 2026: "clicking again and again but no response"): every product
   // pressed is queued, shown as "Queued" on its card, and all are searched together once the running search stops.
   const [againQueue, setAgainQueue] = useState<number[]>([]);
+  const autoRetried = useRef<Set<number>>(new Set()); // rows searched once more by themselves after a run
   const [canResume, setCanResume] = useState(false);
 
   function searchAgain(rowNumber: number) {
@@ -2990,7 +2995,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
       }
       const startAt = opts.skipChecked === false && !offers ? 1 : Math.max(1, parseInt(optStartRow, 10) || 1); // a typed single product ignores it
       const fileAll = mappedProducts(source, mapping).filter((p) => p.title || p.ean).slice(startAt - 1);
-      if (!opts.resume) runStartedAt.current = Date.now();
+      if (!opts.resume) { runStartedAt.current = Date.now(); autoRetried.current.clear(); }
       // "Search again products searched before": saved results count only if made in this run (so Resume carries on)
       const freshSince = optForce ? runStartedAt.current : optRefresh ? Date.now() - Math.max(0, parseFloat(optRefreshDays) || 0) * 86400000 : 0;
       let all = fileAll;
@@ -3106,6 +3111,19 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
       setProgress({ completed: total, total, activeProducts: [] });
       const skipped = total - searched;
       setExtStatus(`Finished: ${searched} product(s) searched${skipped ? `, ${skipped} skipped (not on regalsales.co.uk)` : ""}.`);
+      // Products the extension had to skip (the Amazon tab stopped answering on them) are searched once more by
+      // themselves at the end (owner, 16 Dec 2026: "after searching why it says not searched?")
+      window.setTimeout(() => setResults((cur) => {
+        const retry = cur.filter((r) => r.status === "error" && /^Not searched/i.test(r.message || "") && !autoRetried.current.has(r.rowNumber)).map((r) => r.rowNumber);
+        if (retry.length) {
+          retry.forEach((n) => autoRetried.current.add(n));
+          window.setTimeout(() => {
+            setExtStatus(`Finished. ${retry.length} product${retry.length === 1 ? "" : "s"} the Amazon tab got stuck on: searching ${retry.length === 1 ? "it" : "them"} once more…`);
+            setAgainQueue((q) => [...new Set([...q, ...retry])]);
+          }, 0);
+        }
+        return cur;
+      }), 1500);
       return;
     }
     if (!source || !mapping || isRunning) return;
