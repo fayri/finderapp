@@ -4,7 +4,9 @@
 // product page that fits, and takes its main photo (og:image / product data).
 //   GET ?site=<supplier address or a search page address>&q=<EAN, product code or title>
 //     -> {ok:true, image, page} | {ok:false, login?:true, error}
-export const maxDuration = 45;
+import { neon } from "@neondatabase/serverless";
+
+export const maxDuration = 60;
 
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36";
 const PRIVATE = /^(localhost|127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.|0\.|\[?::1\]?|\[?f[cd])/i;
@@ -56,24 +58,18 @@ function fits(html: string, q: string): boolean {
   return want.length > 0 && want.filter((w) => have.has(w)).length / want.length >= 0.5;
 }
 
-export async function GET(req: Request) {
-  const p = new URL(req.url).searchParams;
-  const q = (p.get("q") || "").trim().slice(0, 200);
-  let site = (p.get("site") || "").trim();
-  if (site && !/^https?:\/\//i.test(site)) site = "https://" + site;
-  let host = "";
-  try { host = new URL(site).hostname; } catch { /* checked below */ }
-  if (!q || !host || PRIVATE.test(host)) return Response.json({ ok: false, error: "Type the supplier's website address (https://…)." });
-  try {
+type Found = { image: string; page: string } | { login: true } | null;
+const LOGIN_ERR = "the supplier's website needs a login to show products";
+async function findPhoto(site: string, q: string): Promise<Found> {
     for (const url of searchUrls(site, q)) {
       let page;
       try { page = await get(url); } catch { continue; }
-      if (needsLogin(page)) return Response.json({ ok: false, login: true, error: "the supplier's website needs a login to show products" });
+      if (needsLogin(page)) return { login: true };
       if (page.status >= 400) continue;
       // the search went straight to the product
       if (isProductPage(page.html) && fits(page.html, q)) {
         const image = productPhoto(page.html, page.url);
-        if (image) return Response.json({ ok: true, image, page: page.url });
+        if (image) return { image, page: page.url };
       }
       // first few product links on the results page
       // links to products: by the words / code / EAN in the link or its text first, then the usual product addresses
@@ -96,12 +92,55 @@ export async function GET(req: Request) {
       for (const link of links) {
         let prod;
         try { prod = await get(link); } catch { continue; }
-        if (needsLogin(prod)) return Response.json({ ok: false, login: true, error: "the supplier's website needs a login to show products" });
+        if (needsLogin(prod)) return { login: true };
         if (!fits(prod.html, q)) continue;
         const image = productPhoto(prod.html, prod.url);
-        if (image) return Response.json({ ok: true, image, page: prod.url });
+        if (image) return { image, page: prod.url };
       }
       // nothing fitted: the next search address (Pricecheck's /search?q= shows no results; /catalogsearch/result/?q= does)
+    }
+  return null;
+}
+
+// Photos found are kept in Neon by website + EAN / product code / title (owner, 17 Dec 2026: a restart must not look
+// up every photo again); "not found" is not kept, so those are tried again next time
+const dbUrl = () => (process.env.DATABASE_URL || "").trim();
+let ready: Promise<unknown> | null = null;
+function sql() {
+  const db = neon(dbUrl());
+  if (!ready) ready = db`create table if not exists supplier_photos (key text primary key, image text not null, page text not null default '', found_at timestamptz not null default now())`
+    .catch((e) => { ready = null; throw e; });
+  return { db, ready };
+}
+const cacheKey = (host: string, q: string) => `${host.replace(/^www\./, "")}|${q.toLowerCase().replace(/\s+/g, " ").trim()}`;
+
+//   GET ?site=<address>&q=<EAN>&q=<code>&q=<title>  (tried in that order) -> {ok, image, page, saved?} | {ok:false, login?, error}
+export async function GET(req: Request) {
+  const p = new URL(req.url).searchParams;
+  const qs = [...new Set(p.getAll("q").map((x) => x.trim().slice(0, 200)).filter(Boolean))].slice(0, 4);
+  let site = (p.get("site") || "").trim();
+  if (site && !/^https?:\/\//i.test(site)) site = "https://" + site;
+  let host = "";
+  try { host = new URL(site).hostname; } catch { /* checked below */ }
+  if (!qs.length || !host || PRIVATE.test(host)) return Response.json({ ok: false, error: "Type the supplier's website address (https://…)." });
+  const keys = qs.map((q) => cacheKey(host, q));
+  let cache: ReturnType<typeof sql> | null = null;
+  if (dbUrl()) {
+    try {
+      cache = sql(); await cache.ready;
+      const rows = (await cache.db`select key, image, page from supplier_photos where key = any(${keys})`) as Array<{ key: string; image: string; page: string }>;
+      const hit = keys.map((k) => rows.find((r) => r.key === k)).find(Boolean);
+      if (hit) return Response.json({ ok: true, image: hit.image, page: hit.page, saved: true });
+    } catch { cache = null; }
+  }
+  try {
+    for (const q of qs) {
+      const f = await findPhoto(site, q);
+      if (f && "login" in f) return Response.json({ ok: false, login: true, error: LOGIN_ERR });
+      if (f) {
+        if (cache) for (const k of keys) await cache.db`insert into supplier_photos (key, image, page) values (${k}, ${f.image}, ${f.page}) on conflict (key) do update set image = excluded.image, page = excluded.page, found_at = now()`.catch(() => {});
+        return Response.json({ ok: true, image: f.image, page: f.page });
+      }
     }
     return Response.json({ ok: false, error: "no matching product found on the supplier's website" });
   } catch (e) {

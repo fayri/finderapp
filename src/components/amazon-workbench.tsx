@@ -2751,35 +2751,49 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
   // there without a login; if the site needs one, skip and say so)
   const [supplierSite, setSupplierSite] = useState(() => { try { return typeof window === "undefined" ? "" : localStorage.getItem("finder.supplierSite") || ""; } catch { return ""; } });
   const [photoNote, setPhotoNote] = useState("");
-  async function supplierPhotos(src: ParsedSource, map: ColumnMapping): Promise<[ParsedSource, ColumnMapping]> {
-    let headers = src.headers, rows = src.rows, col = map.image;
-    if (col === null) { headers = [...headers, "Photo (supplier website)"]; rows = rows.map((r) => [...r, ""]); col = headers.length - 1; }
-    const need = rows.map((r, i) => [r, i] as const).filter(([r]) => !(r[col!] ?? "").trim() && (r[map.title ?? -1] || r[map.ean]));
-    if (!need.length) return [src, map];
-    let found = 0, login = "", failed = 0;
-    for (const [k, [r, i]] of need.entries()) {
-      setPhotoNote(`Getting product photos from the supplier's website: ${k + 1} of ${need.length}`);
-      // EAN, then the supplier's product code (trade sites file products under it), then the title
-      const codeCol = headers.findIndex((x) => /^(product\s*)?code$|^sku$|item\s*code|stock\s*code/i.test(x.trim()));
-      const code = codeCol >= 0 ? (r[codeCol] ?? "").trim() : "";
-      const tries = [normalizeEan(r[map.ean] ?? "") ?? "", /\d/.test(code) && code.length >= 5 ? code : "", cleanSupplierText(r[map.title ?? -1] ?? "")].filter(Boolean);
-      let image = "";
-      for (const q of tries) {
-        try {
-          const j = await fetch(`/api/supplier-photo?site=${encodeURIComponent(supplierSite.trim())}&q=${encodeURIComponent(q)}`).then((x) => x.json());
-          if (j?.ok && j.image) { image = j.image; break; }
-          if (j?.login) { login = j.error || "the website needs a login"; break; }
-        } catch { /* try the title */ }
-      }
-      if (login) break;
-      if (image) { found++; rows = rows.map((row, j) => (j === i ? row.map((c, x) => (x === col ? image : c)) : row)); } else failed++;
-    }
-    setPhotoNote(login ? `No photos from the supplier's website: ${login}. Searching without them.`
-      : `Supplier website: photos found for ${found} of ${need.length} product${need.length === 1 ? "" : "s"}${failed ? ` (${failed} not found there)` : ""}.`);
-    const out: [ParsedSource, ColumnMapping] = [{ ...src, headers, rows }, { ...map, image: col }];
-    setSource(out[0]); setMapping(out[1]);
-    return out;
-  }
+  // In the background, while the Amazon search runs (owner, 17 Dec 2026: 1,663 rows took too long when every photo was
+  // fetched before the search): 4 at a time, from the top of the file. The search never waits for a photo; a photo
+  // found shows on its card. Photos found are kept on the server, so a restart gets them at once; "not found" is
+  // skipped and not kept.
+  const photoTried = useRef<Set<string>>(new Set());
+  const photoBusy = useRef(false);
+  const photoCount = useRef({ found: 0, missing: 0, login: "" });
+  const [photoTick, setPhotoTick] = useState(0);
+  useEffect(() => {
+    const site = supplierSite.trim();
+    if (!offers || !site || photoBusy.current || !source || !mapping || !results.length) return;
+    let host = "";
+    try { host = new URL(/^https?:\/\//i.test(site) ? site : `https://${site}`).hostname.replace(/^www\./, ""); } catch { return; }
+    if (photoCount.current.login === host) return;
+    const need = (r: AmazonMatchRow) => !r.regalImageUrl || /^internet/i.test(r.supplierImageFrom || "");
+    const todo = results.filter((r) => need(r) && (r.ean || r.title) && !photoTried.current.has(`${host}|${r.key}`)).slice(0, 40);
+    if (!todo.length) return;
+    photoBusy.current = true;
+    const codeCol = source.headers.findIndex((x) => /^(product\s*)?code$|^sku$|item\s*code|stock\s*code/i.test(x.trim()));
+    const one = async (r: AmazonMatchRow) => {
+      photoTried.current.add(`${host}|${r.key}`);
+      const code = codeCol >= 0 ? (source.rows[r.rowNumber - 1]?.[codeCol] ?? "").trim() : "";
+      const tries = [normalizeEan(r.ean || "") ?? "", /\d/.test(code) && code.length >= 5 ? code : "", cleanSupplierText(r.title || "")].filter(Boolean);
+      try {
+        const j = await fetch(`/api/supplier-photo?site=${encodeURIComponent(site)}${tries.map((q) => `&q=${encodeURIComponent(q)}`).join("")}`).then((x) => x.json());
+        if (j?.login) { photoCount.current.login = host; return; }
+        if (j?.ok && j.image) {
+          photoCount.current.found++;
+          setResults((cur) => cur.map((row) => (row.key === r.key && need(row) ? { ...row, regalImageUrl: j.image, supplierImageFrom: `supplier website (${host})` } : row)));
+        } else photoCount.current.missing++;
+      } catch { photoCount.current.missing++; }
+    };
+    void (async () => {
+      for (let i = 0; i < todo.length && photoCount.current.login !== host; i += 4) await Promise.all(todo.slice(i, i + 4).map(one));
+    })().finally(() => {
+      photoBusy.current = false;
+      const c = photoCount.current, left = results.filter((r) => need(r) && !photoTried.current.has(`${host}|${r.key}`)).length;
+      setPhotoNote(c.login === host ? `No photos from ${host}: the website needs a login to show products. The search carries on without them.`
+        : `Photos from ${host}: ${c.found} found${c.missing ? `, ${c.missing} not on the site (skipped)` : ""}${left > todo.length ? `, ${left - todo.length} to go` : ""}.`);
+      if (c.login !== host) setPhotoTick((t) => t + 1);
+    });
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [results, offers, supplierSite, photoTick]);
 
   // Supplier offers: a value typed in the offer table (one box per row; "all rows" fills the empty ones)
   function setOfferCell(rowIndex: number, col: number, value: string) {
@@ -2978,7 +2992,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
 
   async function startMatching(srcArg?: ParsedSource, mapArg?: ColumnMapping, opts: { skipChecked?: boolean; resume?: boolean } = {}) {
     if (!serverSearch) {
-      let source = srcArg ?? sourceState, mapping = mapArg ?? mappingState;
+      const source = srcArg ?? sourceState, mapping = mapArg ?? mappingState;
       if (!source || !mapping || isRunning) return;
       loadToken.current++; // a saved-results preview still loading must not replace this search
       if (!extVersion) {
@@ -2989,8 +3003,6 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
         const missing = offerMissing(source, mapping);
         if (missing) { setErrorMessage(`Type the missing title or unit cost on ${missing} row${missing === 1 ? "" : "s"} of the offer table first.`); return; }
         opts = { ...opts, skipChecked: false }; // offers are searched fresh every time (owner, 15 Dec 2026)
-        // No photo in the file: the supplier's website first, by EAN then title (owner, 15 Dec 2026)
-        if (supplierSite.trim()) [source, mapping] = await supplierPhotos(source, mapping);
         void saveFileInfo("offers", source).then((r) => { setFileId(r.id); setFilesTick((t) => t + 1); });
       }
       const startAt = opts.skipChecked === false && !offers ? 1 : Math.max(1, parseInt(optStartRow, 10) || 1); // a typed single product ignores it
@@ -3774,7 +3786,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
                 <span>Supplier website <small>(for rows with no photo)</small></span>
                 <input type="url" placeholder="https://www.supplier.co.uk" value={supplierSite} disabled={isRunning}
                   onChange={(e) => { setSupplierSite(e.target.value); try { localStorage.setItem("finder.supplierSite", e.target.value); } catch { /* ignore */ } }} />
-                <small>Before the Amazon search, each product without a photo is looked up there by EAN, then title. Sites that need a login are skipped.</small>
+                <small>While the Amazon search runs, products without a photo are looked up there (EAN, product code, then title), 4 at a time. The search never waits for them; photos found are kept for next time. Sites that need a login are skipped.</small>
                 {photoNote ? <small className={/^No photos/.test(photoNote) ? "warn-text" : ""} role="status">{photoNote}</small> : null}
               </label>
             ) : null}
