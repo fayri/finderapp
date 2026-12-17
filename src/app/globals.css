@@ -2764,3 +2764,5 @@ a.row-note { display: inline-flex; align-items: center; gap: 2px; font-size: 11p
 .offer-columns, .header-step, .offer-table-box { max-width: 100%; box-sizing: border-box; }
 .offer-column-grid { grid-template-columns: repeat(auto-fill, minmax(min(210px, 100%), 1fr)); }
 .amazon-column-field select { max-width: 100%; }
+/* long files (owner, 17 Dec 2026: 1,663+ products): the browser draws only the cards near the screen */
+.pc-card { content-visibility: auto; contain-intrinsic-size: auto 640px; }
