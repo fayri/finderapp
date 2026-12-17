@@ -109,7 +109,10 @@ function imageSource(src: string): string {
   return src;
 }
 
-const MAX_PRODUCTS_PER_RUN = 1000; // owner, 1 Dec 2026: 500 to 1,000+ products per run
+// No size limit (owner, 17 Dec 2026: "get the complete file even with more than 10k products ... make batches
+// yourself"): the extension gets the products in batches of EXTENSION_BATCH, one after another; only the file
+// reader's own cap applies
+const MAX_PRODUCTS_PER_RUN = 50_000;
 // The extension gets at most this many products at a time (owner, 7 Dec 2026): each batch is saved before the next
 // starts, so a shut-down PC or a dropped connection loses little, and Start again carries on with the rest.
 const EXTENSION_BATCH = 500;
@@ -908,7 +911,7 @@ function SettingsPopup({ onClose, cfg, onCfg, profit, onProfit, supplierGate, on
         <section>
           <h3>How the search works</h3>
           <p className="side-muted">
-            For each product: brand + title + size, then brand + size, then brand + size + pack + title (and the brand as Amazon spells it). Brand and size must match and the listing must share at least one product word; a different pack size is the same product. Every results page is read. Selling price = lowest new offer. Amazon requests stay 3 seconds apart in a pinned Amazon tab in your Chrome; a CAPTCHA stops the run. Up to {MAX_PRODUCTS_PER_RUN} products per run.
+            For each product: brand + title + size, then brand + size, then brand + size + pack + title (and the brand as Amazon spells it). Brand and size must match and the listing must share at least one product word; a different pack size is the same product. Every results page is read. Selling price = lowest new offer. Amazon requests stay 3 seconds apart in a pinned Amazon tab in your Chrome; a CAPTCHA stops the run. Any file size: the products go to the extension in batches of {EXTENSION_BATCH}.
           </p>
         </section>
       </div>
