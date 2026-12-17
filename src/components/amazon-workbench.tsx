@@ -1286,7 +1286,9 @@ function brandLabel(result: AmazonMatchRow): string {
   return guess ? `${guess} (from title)` : "—";
 }
 
-function SupplierPanel({ result, sup, onSetImage }: { result: AmazonMatchRow; sup: SupplierCost; onSetImage?: (url: string) => void }) {
+function SupplierPanel({ result, sup, onSetImage, onPhotoNow }: { result: AmazonMatchRow; sup: SupplierCost; onSetImage?: (url: string) => void; onPhotoNow?: () => Promise<string> }) {
+  const [photoBusy, setPhotoBusy] = useState(false);
+  const [photoMsg, setPhotoMsg] = useState("");
   const [pasted, setPasted] = useState("");
   const kgPack = sup.unitKg ? sup.unitKg * sup.pack : NaN;
   const facts: [string, string][] = [
@@ -1315,6 +1317,13 @@ function SupplierPanel({ result, sup, onSetImage }: { result: AmazonMatchRow; su
         </p>
       ) : !result.regalImageUrl ? (
         <div className="pc-note bad">
+          {onPhotoNow ? (
+            <p style={{ margin: "0 0 6px" }}>
+              <button type="button" className="pc-small-btn" disabled={photoBusy} onClick={() => { setPhotoBusy(true); setPhotoMsg(""); void onPhotoNow().then((m) => setPhotoMsg(m)).finally(() => setPhotoBusy(false)); }}>
+                {photoBusy ? "Getting the photo…" : "Get photo from supplier website now"}
+              </button>{photoMsg ? <> {photoMsg}</> : null}
+            </p>
+          ) : null}
           No supplier photo found.{" "}
           {result.ean ? <a href={`https://www.google.com/search?tbm=isch&q=${encodeURIComponent(String(result.ean).replace(/\D/g, ""))}`} target="_blank" rel="noreferrer">By EAN</a> : null}
           {" · "}
@@ -1439,7 +1448,7 @@ function Heartbeat({ at, stopping }: { at: number; stopping: boolean }) {
 function ProductCard({
   result, profit, sup, onToggle, onToggleAll, onOverride, onFetchDetails, extensionReady, savedKeys, defaultFilter, onSetImage, onSearchAgain, busy,
   position, total, activity, queueAhead, queued, onPriceOk, onReadPages, onAddOther, onRemoveAdded, listingSort = "profit", onListingSort, onConfirmBrand, onKeepListing,
-  onCheckPack,
+  onCheckPack, onPhotoNow,
 }: {
   result: AmazonMatchRow; profit: ProfitSettings; sup: SupplierCost; savedKeys?: Set<string>; defaultFilter: ListingFilter;
   onToggle: (key: string) => void; onToggleAll: (keys: string[], select: boolean) => void;
@@ -1454,6 +1463,7 @@ function ProductCard({
   onPriceOk?: (asin: string, ok: boolean) => void; // £3+ profit: the owner checked the price
   onReadPages?: (asins: string[]) => Promise<void>; // Other sizes: read their product pages for the size
   onCheckPack?: (asins: string[]) => Promise<void>; // "Check pack": read the product page now, then the AI if still unclear
+  onPhotoNow?: () => Promise<string>; // Supplier offers: this product's photo from the supplier's website now
   queueAhead?: number; // still waiting: products to be searched before this one
 }) {
   const [open, setOpen] = useState<string | null>(null);
@@ -1490,7 +1500,7 @@ function ProductCard({
   }
   return (
     <article className="pc-card" id={position ? `product-${position}` : undefined}>
-      <SupplierPanel result={result} sup={sup} onSetImage={onSetImage} />
+      <SupplierPanel result={result} sup={sup} onSetImage={onSetImage} onPhotoNow={onPhotoNow} />
       <section className="pc-listings" aria-label={`Amazon listings for ${result.title}`}>
         <header className="pc-head">
           <div className="pc-head-title">
@@ -2768,6 +2778,32 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
   // found shows on its card. Photos found are kept on the server, so a restart gets them at once; "not found" is
   // skipped and not kept.
   const photoTried = useRef<Set<string>>(new Set());
+  const siteHost = (site: string) => { try { return new URL(/^https?:\/\//i.test(site) ? site : `https://${site}`).hostname.replace(/^www\./, ""); } catch { return ""; } };
+  // One product's photo from the supplier's website (EAN, product code, title); a photo found shows on its card
+  async function lookupPhoto(r: AmazonMatchRow): Promise<"found" | "missing" | "login" | "error"> {
+    const site = supplierSite.trim(), host = siteHost(site);
+    if (!host || !source) return "error";
+    const codeCol = source.headers.findIndex((x) => /^(product\s*)?code$|^sku$|item\s*code|stock\s*code/i.test(x.trim()));
+    const code = codeCol >= 0 ? (source.rows[r.rowNumber - 1]?.[codeCol] ?? "").trim() : "";
+    const tries = [normalizeEan(r.ean || "") ?? "", /\d/.test(code) && code.length >= 5 ? code : "", cleanSupplierText(r.title || "")].filter(Boolean);
+    try {
+      const j = await fetch(`/api/supplier-photo?site=${encodeURIComponent(site)}${tries.map((q) => `&q=${encodeURIComponent(q)}`).join("")}`,
+        { signal: AbortSignal.timeout(90_000) }).then((x) => x.json());
+      if (j?.login) { photoCount.current.login = host; return "login"; }
+      if (j?.ok && j.image) {
+        setResults((cur) => cur.map((row) => (row.key === r.key ? { ...row, regalImageUrl: j.image, supplierImageFrom: `supplier website (${host})` } : row)));
+        return "found";
+      }
+      return "missing";
+    } catch { return "error"; }
+  }
+  // "Get photo now" on a card (owner, 17 Dec 2026): that product first, whatever the background is doing
+  async function photoNow(r: AmazonMatchRow): Promise<string> {
+    if (!supplierSite.trim()) return "Type the supplier's website in the panel first.";
+    photoTried.current.add(`${siteHost(supplierSite.trim())}|${r.key}`);
+    const got = await lookupPhoto(r);
+    return got === "found" ? "" : got === "login" ? "The supplier's website needs a login to show products." : got === "missing" ? "Not found on the supplier's website." : "The supplier's website did not answer: try again.";
+  }
   const photoBusy = useRef(false);
   const photoCount = useRef({ found: 0, missing: 0, login: "" });
   const [photoTick, setPhotoTick] = useState(0);
@@ -2781,22 +2817,17 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
     const todo = results.filter((r) => need(r) && (r.ean || r.title) && !photoTried.current.has(`${host}|${r.key}`)).slice(0, 40);
     if (!todo.length) return;
     photoBusy.current = true;
-    const codeCol = source.headers.findIndex((x) => /^(product\s*)?code$|^sku$|item\s*code|stock\s*code/i.test(x.trim()));
     const one = async (r: AmazonMatchRow) => {
       photoTried.current.add(`${host}|${r.key}`);
-      const code = codeCol >= 0 ? (source.rows[r.rowNumber - 1]?.[codeCol] ?? "").trim() : "";
-      const tries = [normalizeEan(r.ean || "") ?? "", /\d/.test(code) && code.length >= 5 ? code : "", cleanSupplierText(r.title || "")].filter(Boolean);
-      try {
-        const j = await fetch(`/api/supplier-photo?site=${encodeURIComponent(site)}${tries.map((q) => `&q=${encodeURIComponent(q)}`).join("")}`).then((x) => x.json());
-        if (j?.login) { photoCount.current.login = host; return; }
-        if (j?.ok && j.image) {
-          photoCount.current.found++;
-          setResults((cur) => cur.map((row) => (row.key === r.key && need(row) ? { ...row, regalImageUrl: j.image, supplierImageFrom: `supplier website (${host})` } : row)));
-        } else photoCount.current.missing++;
-      } catch { photoCount.current.missing++; }
+      const got = await lookupPhoto(r);
+      if (got === "found") photoCount.current.found++;
+      else if (got === "missing" || got === "error") photoCount.current.missing++;
     };
+    // 4 lookups at a time, each starting as soon as one ends (a slow one no longer holds up the other three)
     void (async () => {
-      for (let i = 0; i < todo.length && photoCount.current.login !== host; i += 4) await Promise.all(todo.slice(i, i + 4).map(one));
+      let next = 0;
+      const worker = async () => { while (next < todo.length && photoCount.current.login !== host) await one(todo[next++]); };
+      await Promise.all([worker(), worker(), worker(), worker()]);
     })().finally(() => {
       photoBusy.current = false;
       const c = photoCount.current, left = results.filter((r) => need(r) && !photoTried.current.has(`${host}|${r.key}`)).length;
@@ -4011,6 +4042,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
                   queued={againQueue.includes(result.rowNumber)}
                   onPriceOk={(asin, ok) => markPrice(result, asin, ok)}
                   onReadPages={readOtherPages} onCheckPack={checkPacks}
+                  onPhotoNow={offers && supplierSite.trim() ? () => photoNow(result) : undefined}
                   onSetImage={(url) => setResults((cur) => cur.map((row) => (row.ean === result.ean && !row.regalImageUrl ? { ...row, regalImageUrl: url, supplierImageFrom: "link you pasted" } : row)))}
                 />
               ))}
