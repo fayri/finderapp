@@ -1242,14 +1242,23 @@ function amazonSizeText(title: string): string {
   const t = title || "";
   const m = t.match(/\d+\s*[x×]\s*\d+(?:[.,]\d+)?\s*(?:ml|cl|l|ltr|g|kg|oz)\b/i) || t.match(/\d+(?:[.,]\d+)?\s*(?:ml|cl|ltr|litres?|l|g|kg|oz)\b/i)
     || t.match(/\b\d+\s*[x×]\s*\d+(?:\s+[a-z-]+){0,2}/i) // "3 x 3 Vac Sacs"
-    || t.match(new RegExp(`\\bpack of \\d+(?:\\s+(?:${PIECE_WORDS})\\b)?`, "i")) // "Pack of 3 Satchets" (owner, 14 Dec 2026)
-    || t.match(new RegExp(`\\b\\d+\\s*(?:'s|pk|pack|pcs|count|ct)\\b|\\b\\d+\\s+(?:[a-z-]+\\s+)?(?:${PIECE_WORDS})\\b`, "i"));
+    || itemCount(t) // "Refills (3) - Pack of 2": one item holds 3 refills; the 2 is the pack (owner, 17 Dec 2026)
+    || t.match(new RegExp(`\\bpack of \\d+\\s+(?:${PIECE_WORDS})\\b`, "i")) // "Pack of 3 Satchets" (owner, 14 Dec 2026)
+    || t.match(new RegExp(`\\b\\d+\\s+(?:[a-z-]+\\s+)?(?:${PIECE_WORDS})\\b|\\b\\d+\\s*(?:'s|pcs|count|ct)\\b`, "i"))
+    || t.match(/\bpack of \d+|\b\d+\s*-?\s*(?:pk|pack)\b/i); // only a pack count: that is the Pack, shown as the size last
   // one item's size (owner, 15 Dec 2026: "6 x 200 ML" -> 200 ML; the 6 is shown as the pack)
   return m ? m[0].replace(/\s+/g, " ").replace(/^\d+\s*[x×]\s*(?=\d+(?:[.,]\d+)?\s*(?:ml|cl|l|ltr|g|kg|oz)\b)/i, "") : "—";
+}
+// "Refills (3)", "Sponges (10)": pieces in one item, written as a number in brackets after the piece word
+function itemCount(t: string): [string] | null {
+  const m = t.match(new RegExp(`\\b(${PIECE_WORDS})\\s*\\((\\d+)\\)`, "i"));
+  return m && !/^packs?$/i.test(m[1]) ? [`${m[2]} ${m[1].toLowerCase()}`] : null;
 }
 // Pieces named in an Amazon title for a count size: "Pack of 3 Satchets" = 3, "15 Bags" = 15 (0 when none)
 function amazonPieces(title: string): number {
   const t = title || "";
+  const ic = itemCount(t);
+  if (ic) return parseInt(ic[0], 10);
   const m = t.match(new RegExp(`\\bpack of (\\d+)(?:\\s+(?:${PIECE_WORDS}))?\\b`, "i")) || t.match(new RegExp(`\\b(\\d+)\\s+(?:[a-z-]+\\s+)?(?:${PIECE_WORDS})\\b`, "i"))
     || t.match(/\b(\d+)\s*(?:'s|pk|pcs|count|ct)\b/i);
   return m ? +m[1] : 0;

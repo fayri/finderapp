@@ -45,7 +45,15 @@ export function readTitle(title: string, supplierSize: string): TitleRead {
     else signals.push({ units: p, why: `${why} (not whole packs of your ${n})`, weak: true });
   };
   // packs or items: for a count supplier "10 pack" for 10pk is the supplier's own pack (neutral), 12-pack for 3pk = 4
+  // "Refills (3) - Pack of 2" for a 3pk: one item is the supplier's unit, so "pack of 2" = 2 units (owner, 17 Dec 2026)
+  const perItem = sup.kind === "count" ? new RegExp(`\\b(${PIECE})\\s*\\((\\d+)\\)`).exec(t) : null;
+  const itemIsUnit = !!perItem && +perItem[2] === n;
+  if (perItem) {
+    if (itemIsUnit) neutral = `${perItem[2]} ${perItem[1]} an item`;
+    t = t.slice(0, perItem.index) + " ".repeat(perItem[0].length) + t.slice(perItem.index + perItem[0].length);
+  }
   const items = (k: number, why: string) => {
+    if (sup.kind === "count" && itemIsUnit) { signals.push({ units: k, why: `${why} of your ${n}` }); return; }
     if (sup.kind === "count" && k >= n) return pieces(k, why);
     if (sup.kind === "count" && k < n) { signals.push({ units: k, why: `${why} (packs or pieces?)`, weak: true }); return; }
     signals.push({ units: k, why });
