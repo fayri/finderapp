@@ -2766,3 +2766,26 @@ a.row-note { display: inline-flex; align-items: center; gap: 2px; font-size: 11p
 .amazon-column-field select { max-width: 100%; }
 /* long files (owner, 17 Dec 2026: 1,663+ products): the browser draws only the cards near the screen */
 .pc-card { content-visibility: auto; contain-intrinsic-size: auto 640px; }
+/* Fit everything (owner, 18 Dec 2026: "where's the buttons? ... no overlapping") */
+/* Uploaded files: name and details on top, buttons wrap under them when the panel is narrow */
+.saved-files ul { grid-template-columns: minmax(0, 1fr); }
+.saved-files li { flex-wrap: wrap; min-width: 0; }
+.saved-files .sf-main { flex: 1 1 150px; }
+.saved-files .sf-actions { flex-wrap: wrap; }
+/* Product cards follow the width of the results area, not of the window (the panel takes 330 px of it) */
+.finder-main { container-type: inline-size; container-name: results; }
+.pc-head-title { flex-wrap: wrap; min-width: 0; row-gap: 4px; }
+.pc-saved-at { white-space: normal; }
+@container results (max-width: 900px) {
+  .pc-card { grid-template-columns: minmax(0, 1fr); max-height: none; }
+  .pc-supplier { border-right: 0; border-bottom: 1px solid #e2e8f0; grid-template-columns: minmax(0, 1fr) !important; }
+  .pc-supplier .pc-photo { grid-row: auto !important; width: 160px !important; height: 160px !important; }
+  .pc-scroll { max-height: 620px; }
+}
+@container results (max-width: 640px) {
+  .pc-row { grid-template-columns: 22px 72px minmax(0, 1fr); }
+  .pc-row .pc-photo { width: 72px !important; height: 72px !important; }
+  .pc-profit { grid-column: 2 / -1; justify-items: start; text-align: left; }
+}
+.pc-chips, .pc-asin-line { flex-wrap: wrap; min-width: 0; }
+.pc-profit span { white-space: normal; }
