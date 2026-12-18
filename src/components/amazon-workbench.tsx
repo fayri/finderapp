@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import React from "react";
+import { createPortal } from "react-dom";
 import Link from "next/link";
 import { ToolNavigation } from "@/components/tool-navigation";
 import {
@@ -1755,7 +1756,8 @@ function PhotoCompare({ result, candidate, onClose }: { result: AmazonMatchRow; 
       </div>
     </figure>
   );
-  return (
+  // drawn at the end of the page: inside a product card it would be cut to the card (the cards are only drawn when on screen)
+  return createPortal(
     <div className="pc-lightbox" role="dialog" aria-modal="true" aria-label="Compare photos" onClick={onClose}>
       <div className="pc-lb-inner" onClick={(e) => e.stopPropagation()}>
         <div className="pc-lb-head">
@@ -1768,7 +1770,8 @@ function PhotoCompare({ result, candidate, onClose }: { result: AmazonMatchRow; 
           {pane("a", `Amazon ${candidate.asin}`, largeAmazonImage(candidate), title)}
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 
