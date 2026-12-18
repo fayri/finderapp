@@ -1020,8 +1020,12 @@ function unitsOf(result: AmazonMatchRow, c: AmazonSearchCandidate): number {
 }
 // The AI reads a listing only when the title reader is not sure of its count, or the title words say it may be another
 // variant (owner, 15 Dec 2026: "AI will simply pick the data what we need" - not every listing of every product)
+// AI credits only for close matches (owner, 18 Dec 2026): the size / pack unit matches the supplier's (a match, not an
+// Other size or another unit size) and at least half of the supplier title's words are in the listing
 function needsAi(result: AmazonMatchRow, c: AmazonSearchCandidate): boolean {
   if (c.ai || c.addedByYou) return false;
+  if (c.sizeMatch === false || unitStatus(result, c) === "other") return false;
+  if ((c.titleHit ?? c.titleScore ?? 0) < 0.5) return false;
   if (!c.countFrom && !titleReadOf(result, c).sure) return true;
   if (!dictionaryReady()) return false;
   const m = titleMatchOf(result, c);
@@ -2447,7 +2451,8 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
   useEffect(() => {
     if (!aiOn?.enabled || aiBusy.current) return;
     // Only listings the title reader is not sure about (owner, 15 Dec 2026): Other sizes with a close title too
-    const otherNeedsAi = (r: AmazonMatchRow, o: OtherSizeListing) => !o.ai && (o.titleHit ?? 0) >= CLOSE_HIT && !readTitle(o.title, r.size || "").sure;
+    // Other sizes never go to the AI (owner, 18 Dec 2026: AI only when size and pack match): the title reader and the
+    // product page decide them
     // With the Chrome extension, a listing's product page is read first (Number of items, About this item): it often settles
     // the count with no AI request (owner, 15 Dec 2026)
     const pageDone = (c: AmazonSearchCandidate) => !extVersion || !versionAtLeast(extVersion, "1.8.4") || !!c.sellerError
@@ -2455,8 +2460,6 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
     const aiListings = (r: AmazonMatchRow) => [
       ...r.candidates.filter((c) => needsAi(r, c) && pageDone(c)).map((c) => ({ asin: c.asin, title: c.amazonTitle || c.title,
         page: [c.sizeFrom, c.countFrom, c.pageBullets ? `about this item: ${c.pageBullets.slice(0, 280)}` : ""].filter(Boolean).join("; ") })),
-      ...(r.otherSizes ?? []).filter((o) => otherNeedsAi(r, o)).map((o) => ({ asin: o.asin, title: o.title,
-        page: [o.pageSize ? `size ${o.pageSize}` : "", o.pageUnits ? `${o.pageUnits} units` : ""].filter(Boolean).join("; ") })),
     ].filter((l) => l.asin).slice(0, 30);
     const triedKey = (r: AmazonMatchRow, l: Array<{ asin: string }>) => `${r.key}|${l.map((x) => x.asin).sort().join(",")}`;
     const todo = results.filter((r) => r.status !== "pending").map((r) => ({ r, listings: aiListings(r) }))
@@ -2678,6 +2681,10 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
         const photoUrls = parsed.images ? await storeOfferPhotos(parsed.images) : {};
         const [src, map] = readOfferFile(parsed, photoUrls);
         setSource(src); setMapping(map); setUploadedFile(file); setFileId("");
+        // products searched before show their saved result at once and are not searched again (owner, 18 Dec 2026:
+        // "same rule as Amazon matching"; it also saves AI credits)
+        const info = saveFileInfo("offers", src).then((r) => { setFileId(r.id); setFilesTick((t) => t + 1); return r.lastSavedPos; });
+        void showSaved(src, map, info);
         return;
       }
       setSource(parsed);
@@ -2705,6 +2712,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
       if (offers) {
         const [src, map] = readOfferFile(info.source);
         setSource(src); setMapping(map); setUploadedFile(null); setFileId(f.id);
+        void showSaved(src, map, Promise.resolve(info.lastSavedPos));
         return;
       }
       const parsed = info.source, map = initialMapping(parsed);
@@ -3045,10 +3053,9 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
       if (offers) {
         const missing = offerMissing(source, mapping);
         if (missing) { setErrorMessage(`Type the missing title or unit cost on ${missing} row${missing === 1 ? "" : "s"} of the offer table first.`); return; }
-        opts = { ...opts, skipChecked: false }; // offers are searched fresh every time (owner, 15 Dec 2026)
         void saveFileInfo("offers", source).then((r) => { setFileId(r.id); setFilesTick((t) => t + 1); });
       }
-      const startAt = opts.skipChecked === false && !offers ? 1 : Math.max(1, parseInt(optStartRow, 10) || 1); // a typed single product ignores it
+      const startAt = opts.skipChecked === false ? 1 : Math.max(1, parseInt(optStartRow, 10) || 1); // a typed single product ignores it
       const fileAll = mappedProducts(source, mapping).filter((p) => p.title || p.ean).slice(startAt - 1);
       if (!opts.resume) { runStartedAt.current = Date.now(); autoRetried.current.clear(); }
       // "Search again products searched before": saved results count only if made in this run (so Resume carries on)
@@ -3862,7 +3869,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
               <button type="button" className="secondary-button side-wide" onClick={stopSearch} disabled={stopAsked}>{stopAsked ? "Stopping…" : "Stop"}</button>
             ) : (
               <>
-              {source && !canResume && !offers ? (
+              {source && !canResume ? (
                 <details className="side-sub search-options" open={!!(optStartRow || optForce || optRefresh)}>
                   <summary>Search options{optStartRow || optForce || optRefresh ? " (on)" : ""}</summary>
                   <label>Start at product <input type="number" min={1} max={queueSize || undefined} placeholder="1" value={optStartRow} onChange={(e) => setOptStartRow(e.target.value)} /></label>
