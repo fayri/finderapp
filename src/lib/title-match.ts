@@ -23,6 +23,9 @@ export interface TitleMatch {
   hits: string[]; // the Amazon title words they matched (for highlighting)
   missing: string[];
   otherVariant: string[]; // words of the brand's other products found in the Amazon title
+  // Another model (owner, 21 Dec 2026): the supplier's model name (TWISTER) is not in the listing and the listing names
+  // its own (ZigZag, Max White) right after the brand: another product. yours = the missing words, theirs = the listing's.
+  otherModel: { yours: string[]; theirs: string[] } | null;
 }
 
 let dictionary: Set<string> | null = null;
@@ -58,6 +61,16 @@ const GENERIC = new Set([
   "pods", "dispenser", "trigger", "aerosol",
 ]);
 
+// Words that describe, not name a model: never a model name on either side (owner, 21 Dec 2026)
+const SOFT = new Set([
+  "original", "classic", "new", "regular", "genuine", "official", "authentic", "premium", "quality", "best", "made", "india",
+  "china", "england", "british", "imported", "version", "edition", "editions", "limited", "assorted", "various", "mixed",
+  "colour", "colours", "color", "colors", "white", "black", "pink", "blue", "green", "red", "yellow", "purple", "orange",
+  "grey", "gray", "silver", "gold", "clear", "soft", "medium", "hard", "firm", "extra", "full", "head", "only", "free",
+  "fresh", "clean", "deep", "natural", "unisex", "adult", "adults", "item", "items", "unit", "units", "piece", "pieces",
+  "single", "double", "brand", "packaging", "vary", "may", "pick", "choose", "any", "style", "design",
+  "flushable", "biodegradable", "moist", "wet", "advanced", "eco", "plastic", "vegan", "gentle", "pro",
+]);
 const lettersOnly = (s: string) => (s || "").toLowerCase().replace(/[^a-z0-9]/g, "");
 const stem = (w: string) => (w.length > 4 ? w.replace(/(ies)$/, "y").replace(/(es|s)$/, "") : w);
 const swapZ = (w: string) => (w.includes("iz") ? w.replace("iz", "is") : w.replace("is", "iz"));
@@ -185,6 +198,28 @@ export function matchTitle(supplierTitle: string, brand: string, amazonTitle: st
     if (own.every((w) => findWord(w, kindOf(w, brandWords), amazonWords, amazonCompact))) own.forEach((w) => other.add(w));
   }
   const otherVariant = [...other];
+  // Another model: a naming word of the supplier's title is missing, and the listing has its own naming word within
+  // the first words after the brand.
+  const naming = (w: string, kind: Kind) => (kind === "word" || kind === "name") && !GENERIC.has(w) && !GENERIC.has(stem(w)) && !SOFT.has(w) && !SOFT.has(stem(w));
+  // "killer" / "Kill", "prof" / "Pro": one word starting the other is the same word written shorter
+  const near = (a: string, b: string) => Math.min(a.length, b.length) >= 3 && (a.startsWith(b) || b.startsWith(a));
+  const yours = missing.filter((w) => naming(w, kindOf(w, brandWords)) && !amazonWords.some((a) => near(a, w)));
+  let otherModel: TitleMatch["otherModel"] = null;
+  if (yours.length) {
+    const rawWords = (amazonTitle || "").replace(/\([^)]*\)/g, " ").split(/[\s,|–—-]+/).map((w) => w.toLowerCase().replace(/[^a-z0-9]/g, "")).filter(Boolean);
+    const at = rawWords.findIndex((w) => brandWords.has(w) || [...brandWords].some((b) => b.length >= 4 && w.startsWith(b)));
+    if (at >= 0) {
+      const hitSet = new Set(hits);
+      const theirs: string[] = [];
+      for (const w of rawWords.slice(at + 1, at + 4)) {
+        if (/\d/.test(w) || w.length < 3 || STOP.has(w) || CODES.has(w) || brandWords.has(w) || hitSet.has(w) || mine.has(stem(w))
+          || supplierWords.some((m) => near(m, w) || isAbbreviationOf(m, w))) continue;
+        const kind = kindOf(w, brandWords);
+        if (kind !== "short" && naming(w, kind)) theirs.push(w);
+      }
+      if (theirs.length) otherModel = { yours, theirs };
+    }
+  }
   const missingImportant = important.filter((w) => missing.includes(w));
   const giftSet = GIFT.test(amazonTitle || "") && !GIFT.test(supplierTitle || "");
   let label: TitleLabel = !missing.length ? (otherVariant.length ? "mixed" : "all") : otherVariant.length ? "variant" : "missing";
@@ -195,7 +230,8 @@ export function matchTitle(supplierTitle: string, brand: string, amazonTitle: st
   // Another spec (ply, 2in1, SPF, size, bio / non-bio, soft / medium ...) is another product.
   const specs = specConflicts(supplierTitle, amazonTitle);
   if (specs.length) label = "variant";
-  return { label, found, hits, missing, otherVariant, important, missingImportant, giftSet, specs };
+  if (otherModel) label = "variant";
+  return { label, found, hits, missing, otherVariant, important, missingImportant, giftSet, specs, otherModel };
 }
 
 /** Split an Amazon title into parts, marking the words that matched the supplier's title (for bold highlighting). */

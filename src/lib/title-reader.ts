@@ -11,7 +11,7 @@ export type TitleRead = { units: number; sure: boolean; why: string; counted: bo
 const MEASURE = "ml|cl|l|ltr|litre|litres|liter|liters|g|gr|grams?|kg|oz|fl\\s?oz";
 const LENGTH = "cm|mm|m|in|inch|inches|metres?|meters?|\"";
 // Words that count pieces inside a pack (sachets, rolls, wipes...): "45 Bags" for a 15's supplier = 3 units
-const PIECE = "bags?|sheets?|wipes?|rolls?|tablets?|tabs|pods?|capsules?|caps|pads?|cloths?|sponges?|scourers?|sachets?|satchets?|sacs?|liners?|towels?|pieces?|pcs|count|ct|bars?|refills?|pairs?|cubes?|sticks?|tea\\s?bags|plates?|cups?|napkins?|tissues?|balls?|discs?|strips?|units?|items?|bottles?|cans?|tins?|boxes|jars?";
+const PIECE = "bags?|sheets?|wipes?|rolls?|tablets?|tabs|pods?|capsules?|caps|pads?|cloths?|sponges?|scourers?|sachets?|satchets?|sacs?|liners?|towels?|pieces?|pcs|pc|count|ct|bars?|refills?|pairs?|cubes?|sticks?|tea\\s?bags|plates?|cups?|napkins?|tissues?|balls?|discs?|strips?|units?|items?|bottles?|cans?|tins?|boxes|jars?";
 const WORDS: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, twelve: 12, twenty: 20, twentyfour: 24 };
 
 type Size = { kind: "count"; n: number; piece: string } | { kind: "measure" } | { kind: "single" };
@@ -115,7 +115,7 @@ export function readTitle(title: string, supplierSize: string): TitleRead {
     if (+m[1] >= 1 && +m[1] <= 200) signals.push({ units: +m[1], why: `x ${m[1]}` });
   }
   // "12 Toilet Rolls", "45 Bags", "27 Count", "40 pairs", "(3 Refills"
-  const piece = new RegExp(`\\b(\\d+)\\s+(?:[a-z]+\\s+)?(${PIECE})\\b`, "g");
+  const piece = new RegExp(`\\b(\\d+)\\s*(?:[a-z]+\\s+)?(${PIECE})\\b`, "g"); // "3pc", "2pads" written together too
   while ((m = piece.exec(t))) {
     const before = t.slice(Math.max(0, m.index - 6), m.index);
     if (/x\s*$/.test(before) || /of\s*$/.test(before)) continue; // "12 x 60 wipes", "pack of 3 sachets": read above
