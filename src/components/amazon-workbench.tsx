@@ -1033,6 +1033,8 @@ function needsAi(result: AmazonMatchRow, c: AmazonSearchCandidate): boolean {
   if (!c.countFrom && !titleReadOf(result, c).sure) return true;
   if (!dictionaryReady()) return false;
   const m = titleMatchOf(result, c);
+  // Another model (TWISTER vs ZigZag) is clear from the title alone: no AI credit (owner, 21 Dec 2026)
+  if (m.otherModel) return false;
   return m.label === "variant" || m.label === "mixed" || m.giftSet;
 }
 // Apply AI reads to one product: matches get their units; an Other sizes listing the AI is sure is the supplier's size
@@ -1113,6 +1115,7 @@ function TitleChips({ m }: { m: TitleMatch }) {
       {m.giftSet ? <span className="pc-chip warn" title="Gift set / box / hamper while your product is not">Gift set</span> : null}
       {m.specs.map((x) => <span key={x} className="pc-chip bad" title="Another spec of the product (ply, in-1, SPF, size, bio / non-bio, soft / medium ...)">{x}</span>)}
       {m.otherVariant.length ? <span className="pc-chip bad" title="Words of another product of this brand in your supplier list"><b>Other variant</b> {m.otherVariant.join(", ")}</span> : null}
+      {m.otherModel ? <span className="pc-chip bad" title="Your product's name is not in this listing and the listing names its own after the brand: another product (moved to Other variants)"><b>Other model</b> {m.otherModel.theirs.join(" ")} · yours {m.otherModel.yours.join(" ")}</span> : null}
     </>
   );
 }
@@ -1246,6 +1249,7 @@ export function productHasProfit(result: AmazonMatchRow, sup: SupplierCost, s: P
   return brandAndSizeMatches(result).some((c) => brandConfirmed(c) && isProfitable(listingProfit(result, c, sup, s), minProfitOf(s)));
 }
 
+const isSingleSize = (size: string | undefined) => /^\s*(?:single|each|ea|one|1|1\s*(?:pc|pcs|pk|pack|piece|item|unit))\s*$/i.test(size || "");
 // Size as written in the Amazon title ("4 x 120ml", "500ml", "Pack of 6"), for the side-by-side chips.
 // Count words Amazon uses for pieces ("Pack of 3 Satchets", "3 Vac Sacs", "15 Bags")
 const PIECE_WORDS = "sachets?|satchets?|sacs?|bags?|sheets?|wipes|rolls?|tablets?|tabs|pods|capsules?|caps|pads?|cloths?|sponges?|scourers?|bars?|liners?|towels?|pieces|pcs|refills?|cartridges?|bottles?|cans|tins|packs?";
@@ -1662,6 +1666,8 @@ function ProductCard({
                       {candidate.sizeFrom ? <span className="pc-chip ok" title="The title gives no size: read on the Amazon product page"><b>Size</b> {candidate.sizeFrom}</span>
                         : (() => {
                           // Count sizes: "Pack of 3 Satchets" is the supplier's 3pk (owner, 14 Dec 2026)
+                          // A single item ("SINGLE", owner 21 Dec 2026): one item is your unit; how many are in the listing is the Pack
+                          if (isSingleSize(result.size) && !/\d\s*(?:ml|cl|l|ltr|litres?|g|kg|oz|cm|mm)\b/i.test(title)) return <span className="pc-chip ok" title="Your size is one item: the number of items is shown as the Pack"><b>Size</b> single item · same as your {result.size}</span>;
                           const n = supplierCount(result.size || ""), p = n ? amazonPieces(title) : 0, per = p && k.amazonPack > 1 && p % k.amazonPack === 0 ? p / k.amazonPack : p;
                           const same = !!n && (p === n || per === n || packsOfSupplierCount(title, n) > 0);
                           return <span className={`pc-chip${same ? " ok" : ""}`} title={same ? `Same unit as your ${result.size}` : undefined}><b>Size</b> {amazonSizeText(title)}{same ? ` · same as your ${result.size}` : ""}</span>;
