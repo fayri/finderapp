@@ -126,5 +126,6 @@ export interface OtherSizeListing {
   bought?: string; // Amazon's "100+ bought in past month" label, when the search card shows it
   pageSize?: string; // size read on the listing's product page ("Volume: 50 ml"), when its title has none
   pageUnits?: number; // supplier units in the listing, from the product page's "Number of items"
+  brandOnPage?: string; soldBy?: string; offers?: number; sellerChecked?: boolean; // brand read on its product page (owner, 21 Dec 2026)
   ai?: { units: number; perItem: string; sameSize: boolean; sameProduct?: boolean; confidence: "high" | "medium" | "low"; reason: string; by?: string }; // AI title reader
 }
