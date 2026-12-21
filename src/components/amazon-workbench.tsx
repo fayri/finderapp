@@ -265,6 +265,9 @@ function withAdded(result: AmazonMatchRow, o: OtherSizeListing, units: number, p
     productUrl: fresh?.url || freshC?.productUrl || o.url || `https://www.amazon.co.uk/dp/${o.asin}`, price: fresh?.price || freshC?.price || o.price,
     tier: "high", reason: "Added by you", titleScore: o.titleHit, eanMatch: false, brandMatch: true, sizeMatch: true,
     amazonPackCount: units, packCount: units, titleHit: o.titleHit, searchedBy: "added by you", bought: fresh?.bought || freshC?.bought || o.bought, addedByYou: true,
+    // the brand read on its Amazon page, when known (owner, 21 Dec 2026: an added listing showed no brand)
+    ...((fresh?.sellerChecked || o.sellerChecked || freshC?.sellerChecked)
+      ? { sellerChecked: true, brandOnPage: fresh?.brandOnPage ?? o.brandOnPage ?? freshC?.brandOnPage, soldBy: fresh?.soldBy ?? o.soldBy ?? freshC?.soldBy, offers: fresh?.offers ?? o.offers ?? freshC?.offers } : {}),
   };
   const key = candidateKeyOf(candidate);
   return {
@@ -1181,6 +1184,9 @@ function OtherSizeRow({ o, result, sup, profit, onAdd, match, packCount, onZoom,
         </div>
         <div className="pc-asin-line" onClick={(e) => e.stopPropagation()}>
           <AsinChip asin={o.asin} url={o.url || `https://www.amazon.co.uk/dp/${o.asin}`} />
+          {o.sellerChecked ? (
+            <span className={`pc-chip ${o.brandOnPage && brandInTitle(brandOf(result), o.brandOnPage) ? "ok" : "warn"}`} title={`Brand on the Amazon page${o.soldBy ? ` · sold by ${o.soldBy}` : ""}`}><b>Brand</b> {o.brandOnPage || "—"}</span>
+          ) : <span className="pc-chip" title="The brand on this listing's Amazon page is read after the matches; or open the row and read the product page">Brand not checked yet</span>}
           {match ? <TitleChips m={match} /> : null}
           {o.pageUnits ? <span className="pc-chip" title="Number of items on the Amazon product page, in your units"><b>Units</b> {o.pageUnits} (product page)</span> : null}
           {o.ai ? <span className={`pc-chip${o.ai.sameSize ? " ok" : ""}`} title={`AI title reader (${o.ai.confidence} confidence): ${o.ai.reason}`}><b>AI</b> {o.ai.units} of your units{o.ai.perItem ? ` · ${o.ai.perItem} each` : ""}{o.ai.sameSize ? " · your size" : " · other size"}</span> : null}
@@ -1685,7 +1691,6 @@ function ProductCard({
                     <div className="pc-asin-line" onClick={(e) => e.stopPropagation()}>
                       <AsinChip asin={candidate.asin} url={url} />
                       {candidate.sellerChecked ? <span className="pc-chip ok" title={`Brand on the Amazon page${candidate.soldBy ? ` · sold by ${candidate.soldBy}` : ""}`}><b>Brand</b> {candidate.brandOnPage || "—"}</span>
-                        : candidate.addedByYou ? null
                         : <span className="pc-chip warn" title="The brand under the title on the Amazon page is read automatically after the search. Until then this listing is not counted or sent to the sheet.">
                           {fetching.has(candidate.asin) ? "Reading brand from the Amazon page…" : candidate.sellerError ? `Brand not read: ${candidate.sellerError}` : "Brand not checked yet"}
                           {extensionReady && !fetching.has(candidate.asin) ? <> · <button type="button" className="pc-linkbtn" onClick={(e) => { e.stopPropagation(); void fetchDetails([candidate.asin]); }} title="Read the brand from this listing's Amazon page now">check now</button></> : null}</span>}
@@ -3435,7 +3440,11 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
   function applySellerInfo(info: Record<string, SellerInfo>) {
     if (!Object.keys(info).length) return;
     setResults((current) => current.map((result0) => {
-      const result = withPageSize(result0, info); // Other sizes checked on their product page
+      const result1 = withPageSize(result0, info); // Other sizes checked on their product page
+      // Other sizes keep the brand read on their page (owner, 21 Dec 2026)
+      const result = (result1.otherSizes ?? []).some((o) => info[o.asin])
+        ? { ...result1, otherSizes: (result1.otherSizes ?? []).map((o) => (info[o.asin] ? { ...o, brandOnPage: info[o.asin].brand, soldBy: info[o.asin].soldBy, offers: info[o.asin].offers, sellerChecked: true } : o)) }
+        : result1;
       if (!result.candidates.some((c) => info[c.asin])) return result;
       const candidates = result.candidates.map((c) => {
         const d = info[c.asin];
@@ -3485,12 +3494,14 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
     if (isRunning || !extVersion || sellerBusy.current || !dictionaryReady()) return;
     // Brand / seller reading needs extension 1.6.8 or newer (owner, 9 Dec 2026)
     if (!versionAtLeast(extVersion, "1.6.8")) return; // too old to read brands: see oldExtension below
-    const todo: string[] = [];
+    const todo: string[] = [], laterOthers: string[] = [], matchAsins = new Set<string>();
     for (const r of results) {
       if (r.status === "pending") continue;
       const sup = supplierCostFor(r, regalCosts, profitSettings);
       for (const c of brandAndSizeMatches(r)) {
-        if (!c.asin || sellerTried.current.has(c.asin)) continue;
+        // keyed apart from Other sizes: a listing read as an Other size and then added as a match is still checked
+        if (!c.asin || sellerTried.current.has(`m:${c.asin}`)) continue;
+        if (!c.sellerChecked) matchAsins.add(c.asin);
         const countUnknown = !c.countFrom && !c.addedByYou && !c.ai && (lengthPair(c.amazonTitle || c.title) || !titleReadOf(r, c).sure) && versionAtLeast(extVersion, "1.8.4");
         // read before: again only to get the "About this item" bullets (extension 1.8.8) for an unclear pack count
         if (c.sellerChecked && !(countUnknown && versionAtLeast(extVersion, "1.8.8") && c.pageBullets === undefined)) continue;
@@ -3501,15 +3512,17 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
       }
       // Other sizes with a close title but no size in it: their product page tells (extension 1.8.0+, owner 11 Dec 2026)
       if (versionAtLeast(extVersion, "1.8.0")) for (const o of r.otherSizes ?? []) {
-        if (!needsPageSize(r, o) || sellerTried.current.has(o.asin)) continue;
-        todo.push(o.asin);
-        needSize.current.add(o.asin);
+        if (sellerTried.current.has(o.asin) || o.sellerChecked) continue;
+        if (needsPageSize(r, o)) { todo.push(o.asin); needSize.current.add(o.asin); }
+        // close Other sizes get their brand read too, after the matches (owner, 21 Dec 2026)
+        else if ((o.titleHit ?? 0) >= CLOSE_HIT) laterOthers.push(o.asin);
       }
     }
-    const asins = [...new Set(todo)];
+    const asins = [...new Set([...todo, ...laterOthers])];
     if (!asins.length) return;
     sellerBusy.current = true;
-    asins.forEach((a) => sellerTried.current.add(a));
+    asins.forEach((a) => { sellerTried.current.add(a); if (matchAsins.has(a)) sellerTried.current.add(`m:${a}`); });
+    const untry = (a: string) => { sellerTried.current.delete(a); sellerTried.current.delete(`m:${a}`); }; // read it again later
     void (async () => {
       let stopped = "";
       try {
@@ -3522,7 +3535,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
         const bulletsToo = versionAtLeast(extVersion, "1.8.8");
         const rest = asins.filter((a) => !saved[a] || (needSize.current.has(a) && (!saved[a].hasSize || (bulletsToo && saved[a].bullets === undefined))));
         for (let i = 0; i < rest.length; i += 5) {
-          if (runningRef.current) { stopped = "Seller check paused while searching; it continues afterwards."; rest.slice(i).forEach((a) => sellerTried.current.delete(a)); break; }
+          if (runningRef.current) { stopped = "Seller check paused while searching; it continues afterwards."; rest.slice(i).forEach((a) => untry(a)); break; }
           setSellerNote(`Reading Amazon product pages for brand, seller and pack count: ${Math.min(i + 5, rest.length)} of ${rest.length} (a few seconds each)`);
           const chunk = rest.slice(i, i + 5);
           const details = await requestDetails(chunk);
@@ -3531,7 +3544,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
           for (const a of chunk) {
             const n = (sellerAttempts.current.get(a) ?? 0) + 1;
             sellerAttempts.current.set(a, n);
-            if (n < 3 && (!details[a] || (!details[a].sellerChecked && !/check page/i.test(details[a].error || "")))) sellerTried.current.delete(a);
+            if (n < 3 && (!details[a] || (!details[a].sellerChecked && !/check page/i.test(details[a].error || "")))) untry(a);
           }
           if (chunk.every((a) => details[a] && !details[a].sellerChecked && !details[a].error)) {
             stopped = "The Chrome extension did not return the brand: install the latest extension (1.8.0), reload it, then reload this page.";
@@ -3539,7 +3552,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
           }
           if (Object.values(details).some((d) => d && d.error && /check page/i.test(d.error))) {
             stopped = "Amazon showed a check page, so the seller check stopped. Open amazon.co.uk in Chrome, then reload this page to continue.";
-            rest.slice(i).forEach((a) => sellerTried.current.delete(a));
+            rest.slice(i).forEach((a) => untry(a));
             break;
           }
         }
