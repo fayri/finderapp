@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import React from "react";
 import { createPortal } from "react-dom";
 import Link from "next/link";
@@ -1009,6 +1009,7 @@ type SellerInfo = { brand: string; soldBy: string; offers: number; hasSize?: boo
 // "Other sizes" listing whose title gives no size, checked on its product page (owner, 11 Dec 2026): close title,
 // no size in the title. When the page shows the supplier's size it becomes a match.
 const CLOSE_HIT = 0.66;
+const PAGE_SIZE = 50;
 // AI title reader (owner, 14 Dec 2026): its units count unless low confidence or the listing was added by hand
 const aiUnitsOf = (c: AmazonSearchCandidate) => (c.ai && c.ai.confidence !== "low" && !c.addedByYou ? c.ai.units : 0);
 // Units of one listing (owner, 15 Dec 2026): the product page's "Number of items" > the AI > the title reader when it is
@@ -1095,6 +1096,18 @@ export type ListingSort = "profit" | "match";
 export type ListingFilter = "profitable" | "low" | "loss" | "all" | "other" | "variant" | "private";
 
 // Size written in an Amazon title for the "Other sizes" tag: "4 count × pack of 2", "4 Washups", "500ml".
+// Cards are drawn again only when their own data changes (owner, 23 Dec 2026: 1,600+ products made the page so slow that
+// buttons did not react). Callbacks are left out of the comparison: the page passes ones that always call its latest code.
+// "globals" changes when the shared lookups the cards read (dictionary, variants, brand and price checks) change.
+type ProductCardProps = React.ComponentProps<typeof ProductCardView> & { globals?: unknown };
+const CARD_DATA: Array<keyof ProductCardProps> = ["result", "profit", "defaultFilter", "extensionReady", "savedKeys", "busy", "position", "total", "activity", "queueAhead", "queued", "listingSort", "globals"];
+const sameSup = (a: SupplierCost, b: SupplierCost) => a === b || (Object.keys(a) as Array<keyof SupplierCost>).every((k) => Object.is(a[k], b[k]));
+const ProductCard = React.memo(function ProductCard({ globals: _globals, ...props }: ProductCardProps) {
+  void _globals;
+  return <ProductCardView {...props} />;
+}, (a, b) => CARD_DATA.every((k) => Object.is(a[k], b[k])) && sameSup(a.sup, b.sup)
+  && !a.onPhotoNow === !b.onPhotoNow && !a.onReadPages === !b.onReadPages && !a.onCheckPack === !b.onCheckPack);
+
 // Supplier title words found in the Amazon title in bold green (owner, 8 Dec 2026), plus a label chip.
 function HighlightedTitle({ title, m }: { title: string; m: TitleMatch }) {
   return <>{highlightParts(title, m.hits).map((p, i) => (p.hit ? <b key={i} className="pc-hit">{p.text}</b> : <React.Fragment key={i}>{p.text}</React.Fragment>))}</>;
@@ -1250,6 +1263,14 @@ export function productHasProfit(result: AmazonMatchRow, sup: SupplierCost, s: P
 }
 
 const isSingleSize = (size: string | undefined) => /^\s*(?:single|each|ea|one|1|1\s*(?:pc|pcs|pk|pack|piece|item|unit))\s*$/i.test(size || "");
+// One-line AI status (owner, 23 Dec 2026: "when AI is paused then just say AI is paused")
+function aiShort(note: string): string {
+  if (/^AI paused/.test(note)) return "AI is paused";
+  const m = note.match(/product (\d+) of (\d+)/);
+  if (/^AI reading/.test(note) && m) return `AI reading pack counts · ${m[1]} of ${m[2]}`;
+  if (/^AI title reader: last read by/.test(note)) return note.replace(/^AI title reader: last read by/, "AI: last read by");
+  return note.length > 60 ? `${note.slice(0, 57)}…` : note;
+}
 // Size as written in the Amazon title ("4 x 120ml", "500ml", "Pack of 6"), for the side-by-side chips.
 // Count words Amazon uses for pieces ("Pack of 3 Satchets", "3 Vac Sacs", "15 Bags")
 const PIECE_WORDS = "sachets?|satchets?|sacs?|bags?|sheets?|wipes|rolls?|tablets?|tabs|pods|capsules?|caps|pads?|cloths?|sponges?|scourers?|bars?|liners?|towels?|pieces|pcs|refills?|cartridges?|bottles?|cans|tins|packs?";
@@ -1460,7 +1481,7 @@ function Heartbeat({ at, stopping }: { at: number; stopping: boolean }) {
   return <span className="finder-beat late" role="alert">No update from the Chrome extension for {s} s{stopping ? "" : " (an Amazon page can take up to 45 s)"}</span>;
 }
 
-function ProductCard({
+function ProductCardView({
   result, profit, sup, onToggle, onToggleAll, onOverride, onFetchDetails, extensionReady, savedKeys, defaultFilter, onSetImage, onSearchAgain, busy,
   position, total, activity, queueAhead, queued, onPriceOk, onReadPages, onAddOther, onRemoveAdded, listingSort = "profit", onListingSort, onConfirmBrand, onKeepListing,
   onCheckPack, onPhotoNow,
@@ -2380,6 +2401,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
       return !open;
     });
   }
+  const [page, setPage] = useState(0); // page of products shown (PAGE_SIZE a page)
   const [savedKeys, setSavedKeys] = useState<Set<string>>(() => {
     try { return new Set(JSON.parse(window.localStorage.getItem("finder.saved") || "[]") as string[]); } catch { return new Set(); }
   });
@@ -2783,6 +2805,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
   // page never jumped because the card did not exist yet)
   function jumpTo(position: number) {
     const started = Date.now();
+    window.setTimeout(() => setPage(Math.floor((posIndex.current.get(position) ?? position - 1) / PAGE_SIZE)), 50);
     const go = () => {
       const el = document.getElementById(`product-${position}`);
       if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -3050,6 +3073,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
 
   // Search options (owner, 10 Dec 2026): start at product N, search again products searched before, refresh old results.
   const [optStartRow, setOptStartRow] = useState("");
+  const [optEndRow, setOptEndRow] = useState(""); // end at product N (owner, 23 Dec 2026: search a set number of products only)
   const [optForce, setOptForce] = useState(false);
   const [optRefresh, setOptRefresh] = useState(false);
   const [optRefreshDays, setOptRefreshDays] = useState("7");
@@ -3070,8 +3094,9 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
         void saveFileInfo("offers", source).then((r) => { setFileId(r.id); setFilesTick((t) => t + 1); });
       }
       const startAt = opts.skipChecked === false ? 1 : Math.max(1, parseInt(optStartRow, 10) || 1); // a typed single product ignores it
-      const fileAll = mappedProducts(source, mapping).filter((p) => p.title || p.ean).slice(startAt - 1);
-      if (!opts.resume) { runStartedAt.current = Date.now(); autoRetried.current.clear(); }
+      const endAt = opts.skipChecked === false ? 0 : parseInt(optEndRow, 10) || 0;
+      const fileAll = mappedProducts(source, mapping).filter((p) => p.title || p.ean).slice(startAt - 1, endAt >= startAt ? endAt : undefined);
+      if (!opts.resume) { runStartedAt.current = Date.now(); autoRetried.current.clear(); setPage(0); }
       // "Search again products searched before": saved results count only if made in this run (so Resume carries on)
       const freshSince = optForce ? runStartedAt.current : optRefresh ? Date.now() - Math.max(0, parseFloat(optRefreshDays) || 0) * 86400000 : 0;
       let all = fileAll;
@@ -3721,16 +3746,46 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
     );
   }
 
-  const products = source && mapping ? mappedProducts(source, mapping) : [];
-  const queueSize = uniqueProducts(products).length;
+  const products = React.useMemo(() => (source && mapping ? mappedProducts(source, mapping) : []), [source, mapping]);
+  const queueSize = React.useMemo(() => uniqueProducts(products).length, [products]);
+  // Shared lookups the cards read: a new object when any of them changes, so the cards draw again (see ProductCard)
+  const cardGlobals = React.useMemo(() => ({}), // eslint-disable-next-line react-hooks/exhaustive-deps
+    [vIndex, priceMarks, brandReviews, brandsKey, titleTick]);
   const selectedTotal = results.reduce((sum, result) => sum + selectedListings(result).length, 0);
-  const profitableFlags = results.map((r) => r.status === "pending" || productHasProfit(r, supplierCostFor(r, regalCosts, profitSettings), profitSettings));
+  const profitableFlags = React.useMemo(() => results.map((r) => r.status === "pending" || productHasProfit(r, supplierCostFor(r, regalCosts, profitSettings), profitSettings)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [results, regalCosts, profitSettings, cardGlobals]);
   // The global filter never hides a product: it sets which matches every product shows (owner, 3 Dec 2026 14:00).
   // Position in the whole file (so "Start at product 400" still shows 400 of 813)
-  const fileProducts = products.filter((p) => p.title || p.ean);
+  const fileProducts = React.useMemo(() => products.filter((p) => p.title || p.ean), [products]);
+  const rangeStart = Math.min(Math.max(1, parseInt(optStartRow, 10) || 1), Math.max(1, fileProducts.length));
+  const rangeEnd = Math.min(parseInt(optEndRow, 10) || fileProducts.length, fileProducts.length);
   const filePosition = new Map(fileProducts.length ? fileProducts.map((p, i) => [p.rowNumber, i + 1]) : results.map((r, i) => [r.rowNumber, i + 1]));
-  const visibleResults = results;
   const changeSort = (v: ListingSort) => { setSortBy(v); try { localStorage.setItem("finder.sortBy", v); } catch { /* ignore */ } };
+  // Pages of products (owner, 23 Dec 2026: the page must stay fast with 1,600+ products): only one page of cards is drawn
+  const pageCount = Math.max(1, Math.ceil(results.length / PAGE_SIZE));
+  const pageNow = Math.min(page, pageCount - 1);
+  const visibleResults = results.slice(pageNow * PAGE_SIZE, pageNow * PAGE_SIZE + PAGE_SIZE);
+  const posIndex = useRef(new Map<number, number>());
+  useLayoutEffect(() => { posIndex.current = new Map(results.map((r, i) => [filePosition.get(r.rowNumber) ?? i + 1, i])); });
+  const handlers = { fetchListingDetails, toggleSelected, setSelected, setListingOverride, addOtherAsMatch, changeSort, reviewBrand, saveSellerInfo,
+    removeAddedMatch, searchAgain, markPrice, readOtherPages, checkPacks, photoNow, setResults };
+  const live = useRef(handlers);
+  useLayoutEffect(() => { live.current = handlers; });
+  const goPage = (n: number, scroll = true) => {
+    setPage(Math.max(0, Math.min(pageCount - 1, n)));
+    if (scroll) window.setTimeout(() => document.querySelector(".finder-main-head")?.scrollIntoView({ block: "start" }), 0);
+  };
+  const pager = pageCount > 1 ? (
+    <div className="pc-pager" role="navigation" aria-label="Pages of products">
+      <button type="button" className="pc-small-btn" disabled={pageNow === 0} onClick={() => goPage(pageNow - 1)}>‹ Previous</button>
+      <span>Products {pageNow * PAGE_SIZE + 1}–{Math.min(results.length, (pageNow + 1) * PAGE_SIZE)} of {results.length}</span>
+      <select aria-label="Page" value={pageNow} onChange={(e) => goPage(+e.target.value)}>
+        {Array.from({ length: pageCount }, (_, i) => <option key={i} value={i}>Page {i + 1} of {pageCount}</option>)}
+      </select>
+      <button type="button" className="pc-small-btn" disabled={pageNow >= pageCount - 1} onClick={() => goPage(pageNow + 1)}>Next ›</button>
+    </div>
+  ) : null;
   // Where you left off: the furthest product saved to the Google Sheet, kept with the file in the database
   function noteReviewed(keys: string[]) {
     const eans = new Set(keys.map((k) => k.split("|")[0]).filter(Boolean));
@@ -3892,9 +3947,13 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
             ) : (
               <>
               {source && !canResume ? (
-                <details className="side-sub search-options" open={!!(optStartRow || optForce || optRefresh)}>
-                  <summary>Search options{optStartRow || optForce || optRefresh ? " (on)" : ""}</summary>
-                  <label>Start at product <input type="number" min={1} max={queueSize || undefined} placeholder="1" value={optStartRow} onChange={(e) => setOptStartRow(e.target.value)} /></label>
+                <details className="side-sub search-options" open={!!(optStartRow || optEndRow || optForce || optRefresh)}>
+                  <summary>Search options{optStartRow || optEndRow || optForce || optRefresh ? " (on)" : ""}</summary>
+                  <div className="search-range">
+                    <label>From product <input type="number" min={1} max={fileProducts.length || undefined} placeholder="1" value={optStartRow} onChange={(e) => setOptStartRow(e.target.value)} /></label>
+                    <label>to <input type="number" min={1} max={fileProducts.length || undefined} placeholder={String(fileProducts.length || "last")} value={optEndRow} onChange={(e) => setOptEndRow(e.target.value)} /></label>
+                  </div>
+                  {rangeEnd < rangeStart ? <small className="warn-text">The end is before the start: the search goes to the last product.</small> : null}
                   <label><input type="checkbox" checked={optForce} onChange={(e) => setOptForce(e.target.checked)} /> Search again products searched before (fresh prices)</label>
                   <label><input type="checkbox" checked={optRefresh} disabled={optForce} onChange={(e) => setOptRefresh(e.target.checked)} /> Refresh results older than
                     <input type="number" min={0} value={optRefreshDays} disabled={optForce || !optRefresh} onChange={(e) => setOptRefreshDays(e.target.value)} /> days</label>
@@ -3903,8 +3962,8 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
               <button type="button" className="primary-button start-button side-wide" onClick={() => { const resume = canResume; setCanResume(false); void startMatching(undefined, undefined, { resume }); }} disabled={!source || isParsing || (queueSize === 0 && !offers)}
                 title={canResume ? "Carry on with the file: products already searched are shown from the saved results, only the rest are searched" : undefined}>
                 {canResume ? `Resume search (${results.filter((r) => r.status === "pending" || /not searched/i.test(r.message || "")).length} left)`
-                  : resumeAt?.next && !optStartRow && !optForce && !optRefresh ? `Start search · carry on from product ${resumeAt.next}`
-                  : `Start search${source && queueSize > 0 ? ` · products ${Math.min(Math.max(1, parseInt(optStartRow, 10) || 1), fileProducts.length)}–${fileProducts.length}${optForce ? " · all fresh" : optRefresh ? ` · refresh > ${optRefreshDays || 0} days` : ""}` : ""}`} <ArrowRight size={17} />
+                  : resumeAt?.next && !optStartRow && !optEndRow && !optForce && !optRefresh ? `Start search · carry on from product ${resumeAt.next}`
+                  : `Start search${source && queueSize > 0 ? ` · products ${rangeStart}–${rangeEnd >= rangeStart ? rangeEnd : fileProducts.length}${optForce ? " · all fresh" : optRefresh ? ` · refresh > ${optRefreshDays || 0} days` : ""}` : ""}`} <ArrowRight size={17} />
               </button>
               </>
             )}
@@ -3925,9 +3984,6 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
             {!serverSearch && !isRunning && extStatus ? <p className="side-muted" role="status"><b>{extStatus}</b></p> : null}
             {!serverSearch && skippedBefore ? <p className="side-muted">{skippedBefore} product(s) searched before with the same EAN, title, size, pack and brand: saved results shown, not searched again. Use Search again on a product for fresh prices.</p> : null}
             {checkedNote ? <p className="side-muted warn-text">{checkedNote}</p> : null}
-            {sellerNote ? <p className="side-muted" role="status">{sellerNote}</p> : null}
-            {aiNote ? <p className={`side-muted${/^AI (title reader: (?!last read)|paused)/.test(aiNote) ? " warn-text" : ""}`} role="status">{aiNote}</p> : null}
-            {aiOn?.today.length ? <p className="side-muted" title="AI requests today (counted on the server, all users)">AI today: {aiOn.today.map((u) => `${u.provider} ${u.listings} titles in ${u.requests} requests (${Math.round((u.input + u.output) / 1000)}k tokens)`).join(" · ")}</p> : null}
             {extVersion && versionAtLeast(extVersion, "1.6.8") && !versionAtLeast(extVersion, "1.8.8") ? <p className="side-muted warn-text" role="alert">Update the Chrome extension to 1.8.8: it reads the pack count from the product page (Number of items and “About this item”) when a title doesn’t make it clear, restarts a stuck search by itself and reads sizes from product pages when a title has none. Install the new Product Finder zip, press Reload in chrome://extensions, then reload this page.</p> : null}
             {extVersion && !versionAtLeast(extVersion, "1.6.8") ? <p className="side-muted warn-text" role="alert">Brands can&apos;t be checked: the Chrome extension is v{extVersion}. Install the latest Product Finder extension (1.8.0), reload it in chrome://extensions, then reload this page. Until then no listing is counted as profitable.</p> : null}
           </section>
@@ -3977,6 +4033,15 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
               <input type="file" accept=".json,application/json" style={{ display: "none" }} onChange={openResultsFile} disabled={isRunning} />
             </label>
           </details>
+          {/* AI status at the end of the panel, one line each (owner, 23 Dec 2026: the panel must not grow and shrink while the
+              AI works, so the Google Sheet button stays put); the full text is in the tooltip */}
+          {aiNote || aiOn?.today.length || sellerNote ? (
+            <section className="side-section side-static side-ai">
+              {sellerNote ? <p className="side-line" role="status" title={sellerNote}>{sellerNote.replace(/^Reading Amazon product pages for brand, seller and pack count: (\d+) of (\d+).*/, "Reading product pages · $1 of $2")}</p> : null}
+              {aiNote ? <p className={`side-line${/^AI (title reader: (?!last read)|paused)/.test(aiNote) ? " warn-text" : ""}`} role="status" title={aiNote}>{aiShort(aiNote)}</p> : null}
+              {aiOn?.today.length ? <p className="side-line side-muted" title={`AI requests today (counted on the server, all users): ${aiOn.today.map((u) => `${u.provider} ${u.listings} titles in ${u.requests} requests (${Math.round((u.input + u.output) / 1000)}k tokens)`).join(" · ")}`}>AI today: {aiOn.today.map((u) => `${u.provider} ${u.listings}`).join(" · ")} titles</p> : null}
+            </section>
+          ) : null}
         </aside>
 
         <section className="finder-main" aria-label="Search results">
@@ -4043,39 +4108,46 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
                   </button>
                 ) : null}
               </div>
+              {pager}
               <div className="amazon-results-list">
-              {visibleResults.map((result, resultIndex) => (
+              {visibleResults.map((result, i) => {
+                const resultIndex = pageNow * PAGE_SIZE + i;
+                const row = result.rowNumber;
+                return (
                 <ProductCard
                   key={`${result.key}-${result.rowNumber}-${listingFilter}`}
+                  globals={cardGlobals}
                   result={result}
                   profit={profitSettings}
                   sup={supplierCostFor(result, regalCosts, profitSettings)}
                   defaultFilter={listingFilter}
                   extensionReady={!!extVersion}
-                  onFetchDetails={fetchListingDetails}
-                  onToggle={(key) => toggleSelected(result.rowNumber, key)}
-                  onToggleAll={(keys, select) => setSelected(result.rowNumber, keys, select)}
-                  onOverride={(key, patch) => setListingOverride(result.rowNumber, key, patch)}
-                  onAddOther={(o, units, price) => addOtherAsMatch(result.rowNumber, o, units, price)}
-                  listingSort={sortBy} onListingSort={changeSort}
-                  onKeepListing={(b) => reviewBrand(b, brandOf(result), "allow")}
-                  onConfirmBrand={(asin) => saveSellerInfo({ [asin]: { sellerChecked: true, brand: brandOf(result), soldBy: "", offers: 0 } })}
-                  onRemoveAdded={(asin) => removeAddedMatch(result.rowNumber, asin)}
+                  onFetchDetails={(a) => live.current.fetchListingDetails(a)}
+                  onToggle={(key) => live.current.toggleSelected(row, key)}
+                  onToggleAll={(keys, select) => live.current.setSelected(row, keys, select)}
+                  onOverride={(key, patch) => live.current.setListingOverride(row, key, patch)}
+                  onAddOther={(o, units, price) => live.current.addOtherAsMatch(row, o, units, price)}
+                  listingSort={sortBy} onListingSort={(v) => live.current.changeSort(v)}
+                  onKeepListing={(b) => live.current.reviewBrand(b, brandOf(result), "allow")}
+                  onConfirmBrand={(asin) => live.current.saveSellerInfo({ [asin]: { sellerChecked: true, brand: brandOf(result), soldBy: "", offers: 0 } })}
+                  onRemoveAdded={(asin) => live.current.removeAddedMatch(row, asin)}
                   savedKeys={savedKeys}
-                  onSearchAgain={() => searchAgain(result.rowNumber)}
+                  onSearchAgain={() => live.current.searchAgain(row)}
                   busy={isRunning}
                   position={filePosition.get(result.rowNumber) ?? resultIndex + 1}
-                  total={fileProducts.length || visibleResults.length}
+                  total={fileProducts.length || results.length}
                   activity={isRunning && result.status === "pending" && extActivity && extActivity.row === result.rowNumber ? extActivity : undefined}
                   queueAhead={queueAheadOf.get(result.rowNumber)}
                   queued={againQueue.includes(result.rowNumber)}
-                  onPriceOk={(asin, ok) => markPrice(result, asin, ok)}
-                  onReadPages={readOtherPages} onCheckPack={checkPacks}
-                  onPhotoNow={offers && supplierSite.trim() ? () => photoNow(result) : undefined}
-                  onSetImage={(url) => setResults((cur) => cur.map((row) => (row.ean === result.ean && !row.regalImageUrl ? { ...row, regalImageUrl: url, supplierImageFrom: "link you pasted" } : row)))}
+                  onPriceOk={(asin, ok) => live.current.markPrice(result, asin, ok)}
+                  onReadPages={(a) => live.current.readOtherPages(a)} onCheckPack={(a) => live.current.checkPacks(a)}
+                  onPhotoNow={offers && supplierSite.trim() ? () => live.current.photoNow(result) : undefined}
+                  onSetImage={(url) => live.current.setResults((cur) => cur.map((r) => (r.ean === result.ean && !r.regalImageUrl ? { ...r, regalImageUrl: url, supplierImageFrom: "link you pasted" } : r)))}
                 />
-              ))}
+                );
+              })}
               </div>
+              {pager}
             </>
           ) : (
             <div className="finder-empty">

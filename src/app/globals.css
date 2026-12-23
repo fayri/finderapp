@@ -2765,7 +2765,7 @@ a.row-note { display: inline-flex; align-items: center; gap: 2px; font-size: 11p
 .offer-column-grid { grid-template-columns: repeat(auto-fill, minmax(min(210px, 100%), 1fr)); }
 .amazon-column-field select { max-width: 100%; }
 /* long files (owner, 17 Dec 2026: 1,663+ products): the browser draws only the cards near the screen */
-.pc-card { content-visibility: auto; contain-intrinsic-size: auto 640px; }
+/* content-visibility removed (23 Dec 2026): only one page of cards is drawn, and it made the page jump */
 /* Fit everything (owner, 18 Dec 2026: "where's the buttons? ... no overlapping") */
 /* Uploaded files: name and details on top, buttons wrap under them when the panel is narrow */
 .saved-files ul { grid-template-columns: minmax(0, 1fr); }
@@ -2789,3 +2789,13 @@ a.row-note { display: inline-flex; align-items: center; gap: 2px; font-size: 11p
 }
 .pc-chips, .pc-asin-line { flex-wrap: wrap; min-width: 0; }
 .pc-profit span { white-space: normal; }
+
+/* Search range and one-line AI status (owner, 23 Dec 2026) */
+.search-range { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+.search-range label { margin: 4px 0; white-space: nowrap; }
+.search-options .search-range input[type="number"] { width: 64px; }
+.side-ai { gap: 2px; }
+.side-line { margin: 0; font-size: 12.5px; line-height: 18px; height: 18px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #64748b; }
+.side-line.warn-text { color: #b45309; }
+.pc-pager { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 4px 0 16px; font-size: 14px; color: #334155; }
+.pc-pager select { padding: 4px 8px; border: 1px solid #cbd5e1; border-radius: 8px; background: #fff; }
