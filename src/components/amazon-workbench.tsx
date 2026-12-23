@@ -659,10 +659,17 @@ let priceOk = new Set<string>();
 function setPriceOk(keys: string[]) { priceOk = new Set(keys); }
 const eanDigits = (ean: string | undefined) => String(ean || "").replace(/\D/g, "").replace(/^0+/, "");
 const priceOkKey = (result: AmazonMatchRow, c: AmazonSearchCandidate) => `${eanDigits(result.ean)}|${c.asin}`;
+// Pack count / price typed by the owner for a listing (owner, 23 Dec 2026), kept in Neon per EAN + ASIN (/api/listing-overrides)
+type SavedOverride = { units?: number; price?: number };
+let savedOverrides = new Map<string, SavedOverride>();
+function setSavedOverrides(m: Map<string, SavedOverride>) { savedOverrides = m; }
+const savedOverrideOf = (result: AmazonMatchRow, c: AmazonSearchCandidate) => (c.asin ? savedOverrides.get(priceOkKey(result, c)) : undefined);
+// This session's edits win over the saved ones
+const overrideOf = (result: AmazonMatchRow, c: AmazonSearchCandidate) => ({ ...(savedOverrideOf(result, c) ?? {}), ...(result.overrides?.[candidateKeyOf(c)] ?? {}) });
 const isPriceOk = (result: AmazonMatchRow, c: AmazonSearchCandidate) => priceOk.has(priceOkKey(result, c));
 
 function listingProfit(result: AmazonMatchRow, candidate: AmazonSearchCandidate, sup: SupplierCost, s: ProfitSettings): ListingProfit {
-  const o = result.overrides?.[candidateKeyOf(candidate)] ?? {};
+  const o = overrideOf(result, candidate);
   // Units: yours (typed) > the AI title reader (high/medium confidence) > the rules / product page
   const amazonPack = o.units && o.units > 0 ? o.units : unitsOf(result, candidate);
   const preset = (o.preset as FeePreset | undefined) ?? (candidate.category ? presetFor(candidate.category) : s.preset);
@@ -1028,7 +1035,7 @@ function unitsOf(result: AmazonMatchRow, c: AmazonSearchCandidate): number {
 // AI credits only for close matches (owner, 18 Dec 2026): the size / pack unit matches the supplier's (a match, not an
 // Other size or another unit size) and at least half of the supplier title's words are in the listing
 function needsAi(result: AmazonMatchRow, c: AmazonSearchCandidate): boolean {
-  if (c.ai || c.addedByYou) return false;
+  if (c.ai || c.addedByYou || savedOverrideOf(result, c)?.units) return false; // a pack count you typed needs no AI
   if (c.sizeMatch === false || unitStatus(result, c) === "other") return false;
   if ((c.titleHit ?? c.titleScore ?? 0) < 0.5) return false;
   if (!c.countFrom && !titleReadOf(result, c).sure) return true;
@@ -1388,7 +1395,7 @@ function ComparisonDetail({ result, candidate, k, sup, profit, onOverride, onFet
   onOverride: (patch: { price?: number; units?: number; preset?: FeePreset }) => void; onFetch: () => void; fetching: boolean; extensionReady: boolean;
 }) {
   const c = k.calc;
-  const o = result.overrides?.[candidateKeyOf(candidate)] ?? {};
+  const o = overrideOf(result, candidate);
   const title = candidate.amazonTitle || candidate.title;
   const url = candidate.asin ? `https://www.amazon.co.uk/dp/${candidate.asin}` : candidate.productUrl;
   const rows: [string, React.ReactNode, React.ReactNode][] = [
@@ -1479,6 +1486,31 @@ function Heartbeat({ at, stopping }: { at: number; stopping: boolean }) {
   const s = Math.max(0, Math.round((now - at) / 1000));
   if (s < 15) return <span className="finder-beat ok" title="The Chrome extension reports every 2 seconds">● live</span>;
   return <span className="finder-beat late" role="alert">No update from the Chrome extension for {s} s{stopping ? "" : " (an Amazon page can take up to 45 s)"}</span>;
+}
+
+// Pack chip you can click to type the number of pieces in the listing (owner, 23 Dec 2026: "Pack (2, ...)" was costed as
+// 1). Enter or leaving the box saves it (kept per EAN + ASIN for next time); an empty box goes back to the app's count.
+function PackEdit({ k, supPack, byYou, from, onSave }: { k: ListingProfit; supPack: number; byYou: boolean; from?: string; onSave: (units: number | undefined) => void }) {
+  const [editing, setEditing] = useState(false);
+  const label = <><b>Pack</b> {k.amazonPack}{k.mode === "same" ? " · same" : ` · supplier ${supPack}`}{byYou ? " · set by you" : from ? " · from product page" : ""}</>;
+  if (!editing) {
+    return (
+      <button type="button" className={`pc-chip pc-chip-btn ${k.mode === "same" ? "ok" : "warn"}${byYou ? " pc-byyou" : ""}`} onClick={(e) => { e.stopPropagation(); setEditing(true); }}
+        title={`${from ? `Number of items read on the Amazon product page (${from}). ` : ""}Wrong? Click and type how many pieces this Amazon listing has: the profit is worked out per piece and the number is kept for next time.`}>
+        {label} <span aria-hidden="true">✎</span>
+      </button>
+    );
+  }
+  const done = (v: string) => { setEditing(false); const n = parseInt(v, 10); onSave(n >= 1 ? n : undefined); };
+  return (
+    <span className="pc-chip pc-pack-edit" onClick={(e) => e.stopPropagation()}>
+      <b>Pieces in this listing</b>
+      <input type="number" min={1} step={1} autoFocus defaultValue={k.amazonPack} aria-label="Pieces in this Amazon listing"
+        onKeyDown={(e) => { e.stopPropagation(); if (e.key === "Enter") done(e.currentTarget.value); if (e.key === "Escape") setEditing(false); }}
+        onBlur={(e) => done(e.currentTarget.value)} />
+      <small>Enter to save · empty = app&apos;s count</small>
+    </span>
+  );
 }
 
 function ProductCardView({
@@ -1666,7 +1698,7 @@ function ProductCardView({
             const isOpen = open === key;
             const isSel = selected.has(key);
             const saved = savedKeys?.has(`${eanKey}|${candidate.asin}`);
-            const o = result.overrides?.[key] ?? {};
+            const o = overrideOf(result, candidate);
             const url = candidate.asin ? `https://www.amazon.co.uk/dp/${candidate.asin}` : candidate.productUrl;
             return (
               <div key={key} className={`pc-row-wrap${isSel ? " is-selected" : ""}${isOpen ? " is-open" : ""}`}>
@@ -1693,8 +1725,8 @@ function ProductCardView({
                           const same = !!n && (p === n || per === n || packsOfSupplierCount(title, n) > 0);
                           return <span className={`pc-chip${same ? " ok" : ""}`} title={same ? `Same unit as your ${result.size}` : undefined}><b>Size</b> {amazonSizeText(title)}{same ? ` · same as your ${result.size}` : ""}</span>;
                         })()}
-                      <span className={`pc-chip ${k.mode === "same" ? "ok" : "warn"}`} title={candidate.countFrom ? `Number of items read on the Amazon product page (${candidate.countFrom})` : undefined}><b>Pack</b> {k.amazonPack}{k.mode === "same" ? " · same" : ` · supplier ${sup.pack}`}{candidate.countFrom ? " · from product page" : ""}</span>
-                      {!candidate.ai && !candidate.countFrom && !candidate.addedByYou && !(result.overrides?.[candidateKeyOf(candidate)]?.units) && !titleReadOf(result, candidate).sure
+                      <PackEdit k={k} supPack={sup.pack} byYou={!!o.units} from={candidate.countFrom} onSave={(units) => onOverride(key, { units })} />
+                      {!candidate.ai && !candidate.countFrom && !candidate.addedByYou && !o.units && !titleReadOf(result, candidate).sure
                         ? (onCheckPack && extensionReady ? (
                           <button type="button" className="pc-chip warn pc-chip-btn" disabled={checkingPack.has(candidate.asin)}
                             title={`The title doesn't make the pack count clear (${titleReadOf(result, candidate).why}). One click: reads this listing's Amazon product page (Number of items, About this item); if that doesn't settle it either, the AI reads it.`}
@@ -2544,6 +2576,14 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
     fetch("/api/price-checks").then((r) => r.json()).then((j) => { if (j && Array.isArray(j.marked)) setPriceMarks(j.marked); }).catch(() => {});
   }, []);
   setPriceOk(priceMarks);
+  const [packMarks, setPackMarks] = useState<Map<string, SavedOverride>>(new Map());
+  const overrideTimers = useRef(new Map<string, number>());
+  useEffect(() => {
+    fetch("/api/listing-overrides").then((r) => r.json()).then((j) => {
+      if (j && Array.isArray(j.items)) setPackMarks(new Map(j.items.map((i: { ean: string; asin: string; units?: number; price?: number }) => [`${i.ean}|${i.asin}`, { units: i.units, price: i.price }])));
+    }).catch(() => {});
+  }, []);
+  setSavedOverrides(packMarks);
   function markPrice(result: AmazonMatchRow, asin: string, ok: boolean) {
     const key = `${eanDigits(result.ean)}|${asin}`;
     setPriceMarks((cur) => (ok ? [...new Set([...cur, key])] : cur.filter((k) => k !== key)));
@@ -3644,12 +3684,24 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
   }
 
   function setListingOverride(rowNumber: number, key: string, patch: { price?: number; units?: number; preset?: FeePreset }) {
+    const result = results.find((r) => r.rowNumber === rowNumber);
     setResults((current) => current.map((result) => {
       if (result.rowNumber !== rowNumber) return result;
       const overrides = { ...(result.overrides ?? {}) };
       overrides[key] = { ...(overrides[key] ?? {}), ...patch };
       return { ...result, overrides };
     }));
+    // Pack count and price are kept per EAN + ASIN for next time (owner, 23 Dec 2026); typed digits are saved once you pause
+    const c = result?.candidates.find((x) => candidateKeyOf(x) === key);
+    if (!result || !c?.asin || !eanDigits(result.ean) || !("units" in patch || "price" in patch)) return;
+    const mk = priceOkKey(result, c);
+    const next = { ...(packMarks.get(mk) ?? {}), ...("units" in patch ? { units: patch.units } : {}), ...("price" in patch ? { price: patch.price } : {}) };
+    setPackMarks((cur) => { const m = new Map(cur); if (next.units || next.price) m.set(mk, next); else m.delete(mk); return m; });
+    window.clearTimeout(overrideTimers.current.get(mk));
+    overrideTimers.current.set(mk, window.setTimeout(() => {
+      fetch("/api/listing-overrides", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ean: result.ean, asin: c.asin, units: next.units ?? null, price: next.price ?? null }) })
+        .then((r) => r.json()).then((j) => { if (!j?.ok) setCheckedNote(`Could not keep the pack / price you typed: ${j?.error || "database error"}`); }).catch(() => {});
+    }, 700));
   }
 
   // "Other sizes" / "Other variants" listing checked by eye and added to the matches (owner, 8 Dec 2026); kept in Neon so
@@ -3750,7 +3802,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
   const queueSize = React.useMemo(() => uniqueProducts(products).length, [products]);
   // Shared lookups the cards read: a new object when any of them changes, so the cards draw again (see ProductCard)
   const cardGlobals = React.useMemo(() => ({}), // eslint-disable-next-line react-hooks/exhaustive-deps
-    [vIndex, priceMarks, brandReviews, brandsKey, titleTick]);
+    [vIndex, priceMarks, packMarks, brandReviews, brandsKey, titleTick]);
   const selectedTotal = results.reduce((sum, result) => sum + selectedListings(result).length, 0);
   const profitableFlags = React.useMemo(() => results.map((r) => r.status === "pending" || productHasProfit(r, supplierCostFor(r, regalCosts, profitSettings), profitSettings)),
     // eslint-disable-next-line react-hooks/exhaustive-deps
