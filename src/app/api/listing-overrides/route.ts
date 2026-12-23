@@ -1,0 +1,55 @@
+// Pack count / selling price typed by the owner for one Amazon listing of one supplier product (owner, 23 Dec 2026:
+// "pledge Spray 250ml Pack (2, ...)" was costed as 1 piece; the owner types 2 and it is kept). Per EAN + ASIN, shared,
+// in the owner's Neon Postgres. Used for the profit on every later load of any file with that EAN.
+//   GET                                       -> {ok, items:[{ean, asin, units, price, updatedAt}]}
+//   POST {ean, asin, units?, price?}          -> {ok}   (units and price both empty removes the record)
+import { neon } from "@neondatabase/serverless";
+
+export const maxDuration = 30;
+const dbUrl = () => (process.env.DATABASE_URL || "").trim();
+let ready: Promise<unknown> | null = null;
+function sql() {
+  const q = neon(dbUrl());
+  if (!ready) {
+    ready = q`create table if not exists listing_overrides (
+      ean text not null, asin text not null, units integer, price numeric(10, 2),
+      updated_at timestamptz not null default now(), primary key (ean, asin)
+    )`.catch((e) => { ready = null; throw e; });
+  }
+  return { q, ready };
+}
+const eanKey = (v: unknown) => String(v ?? "").replace(/\D/g, "").replace(/^0+/, "").slice(0, 20);
+const asinOk = (a: unknown) => /^[A-Z0-9]{10}$/.test(String(a ?? ""));
+const posInt = (v: unknown) => { const n = Math.round(Number(v)); return Number.isFinite(n) && n >= 1 && n <= 1000 ? n : null; };
+const posPrice = (v: unknown) => { const n = Number(v); return Number.isFinite(n) && n > 0 && n < 100000 ? Math.round(n * 100) / 100 : null; };
+
+export async function GET() {
+  if (!dbUrl()) return Response.json({ ok: false, items: [] });
+  try {
+    const { q, ready: init } = sql();
+    await init;
+    const rows = (await q`select ean, asin, units, price, updated_at from listing_overrides limit 50000`) as Array<{ ean: string; asin: string; units: number | null; price: string | null; updated_at: string | Date }>;
+    return Response.json({ ok: true, items: rows.map((r) => ({ ean: r.ean, asin: r.asin, units: r.units ?? undefined, price: r.price != null ? Number(r.price) : undefined, updatedAt: new Date(r.updated_at).getTime() })) });
+  } catch (e) {
+    return Response.json({ ok: false, items: [], error: String((e as Error)?.message || e).slice(0, 300) });
+  }
+}
+
+export async function POST(req: Request) {
+  if (!dbUrl()) return Response.json({ ok: false, error: "No database: add DATABASE_URL (Neon) in Render." });
+  let b: { ean?: unknown; asin?: unknown; units?: unknown; price?: unknown };
+  try { b = await req.json(); } catch { return Response.json({ ok: false }, { status: 400 }); }
+  const ean = eanKey(b.ean), asin = String(b.asin ?? "");
+  if (!ean || !asinOk(asin)) return Response.json({ ok: false, error: "Bad item." }, { status: 400 });
+  const units = posInt(b.units), price = posPrice(b.price);
+  try {
+    const { q, ready: init } = sql();
+    await init;
+    if (units == null && price == null) await q`delete from listing_overrides where ean = ${ean} and asin = ${asin}`;
+    else await q`insert into listing_overrides (ean, asin, units, price, updated_at) values (${ean}, ${asin}, ${units}, ${price}, now())
+      on conflict (ean, asin) do update set units = excluded.units, price = excluded.price, updated_at = now()`;
+    return Response.json({ ok: true });
+  } catch (e) {
+    return Response.json({ ok: false, error: String((e as Error)?.message || e).slice(0, 300) });
+  }
+}

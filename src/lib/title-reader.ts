@@ -94,7 +94,7 @@ export function readTitle(title: string, supplierSize: string): TitleRead {
     if (+m[1] >= 1 && +m[1] <= 100) signals.push({ units: +m[1], why: `${m[1]} x ${m[2]}` });
   }
   // "pack of 6", "multipack of 2", "lot of 6", "case of 12", "(pack of 3 satchets)", "packs-10 pair", "pack 4 x 250ml"
-  const packOf = new RegExp(`\\b(?:multi-?pack|pack|packs|case|box|set|bundle|lot|tray|bulk pack)\\s*(?:of|-|:)?\\s*(\\d+)\\b(?!\\s*(?:${MEASURE})\\b)\\s*(${PIECE})?`, "g");
+  const packOf = new RegExp(`\\b(?:multi-?pack|pack|packs|case|box|set|bundle|lot|tray|bulk pack)\\s*(?:of|-|:|\\()?\\s*(\\d+)\\b(?!\\s*(?:${MEASURE})\\b)\\s*(${PIECE})?`, "g");
   while ((m = packOf.exec(t))) {
     const k = +m[1];
     if (k < 1 || k > 500) continue;

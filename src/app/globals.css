@@ -2799,3 +2799,8 @@ a.row-note { display: inline-flex; align-items: center; gap: 2px; font-size: 11p
 .side-line.warn-text { color: #b45309; }
 .pc-pager { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 4px 0 16px; font-size: 14px; color: #334155; }
 .pc-pager select { padding: 4px 8px; border: 1px solid #cbd5e1; border-radius: 8px; background: #fff; }
+/* Pack you can type (owner, 23 Dec 2026) */
+.pc-chip-btn.pc-byyou { outline: 2px solid #6366f1; outline-offset: -2px; }
+.pc-pack-edit { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; background: #eef2ff; }
+.pc-pack-edit input { width: 64px; padding: 2px 6px; border: 1px solid #6366f1; border-radius: 6px; font: inherit; }
+.pc-pack-edit small { color: #64748b; font-size: 11px; }
