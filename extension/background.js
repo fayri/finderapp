@@ -75,13 +75,6 @@ async function liveAmazonTab() {
 }
 
 // A run saved as "running" whose Amazon tab no longer has a live search (tab closed, Chrome restarted) is over.
-async function runIsLive() {
-  if (!run || run.state !== "running") return false;
-  try {
-    const [res] = await exec(run.amazonTab, () => (window.__finder && window.__finder.state) || "", [], 5000);
-    return !!res && res.result === "running";
-  } catch { return false; }
-}
 
 const send = (tabId, msg) => chrome.tabs.sendMessage(tabId, msg).catch(() => {});
 const progressMsg = (extra) => ({ type: "FINDER_PROGRESS", done: run.sent, total: run.total, ...extra });
@@ -198,13 +191,43 @@ async function recover(why) {
   await save();
 }
 
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// Stop a search still running inside the Amazon tab (owner, 23 Dec 2026: a 500-product search started before the page
+// was reloaded kept running in the tab after a new Start of 101 products; its products were counted as the new ones,
+// "147 of 101"). Waits up to 10 s for it to finish its current page, then reloads the tab.
+async function stopTabSearch(tabId) {
+  let was = false;
+  try {
+    const [r] = await exec(tabId, () => { const F = window.__finder; if (F && F.state === "running") { F.stop = true; return "stopping"; } return ""; }, [], 8000);
+    was = !!r && r.result === "stopping";
+  } catch { was = true; } // not answering: may be busy with a search, reload below
+  if (!was) return;
+  log("an older search was still running in the Amazon tab: stopping it before the new one");
+  for (let i = 0; i < 20; i++) {
+    await sleep(500);
+    try { const [r] = await exec(tabId, () => (window.__finder && window.__finder.state) || "", [], 3000); if (!r || r.result !== "running") return; } catch { /* busy */ }
+  }
+  await chrome.tabs.reload(tabId).catch(() => {});
+  await waitComplete(tabId, 30000);
+}
+
 async function start(msg, sender) {
   await load();
-  if (await runIsLive()) return { type: "FINDER_PROGRESS", state: "running", done: run.sent, total: run.total, error: "A search is already running in this Chrome." };
   const products = Array.isArray(msg.products) ? msg.products.slice(0, 2000) : [];
   if (!products.length) return { type: "FINDER_ERROR", error: "No products to search." };
+  // A new Start from the page always wins: the run before it is over (its results are no longer sent to the page)
+  if (run && run.state === "running") { log(`previous search replaced by a new Start (${run.sent} of ${run.total} done)`); run.state = "stopped"; await save(); }
   const amazon = await liveAmazonTab();
-  const [res] = await exec(amazon, finderRun, [products, FINDER_BRANDS, { postcode: POSTCODE, gapMs: 3000, maxPages: 20 }], 15000);
+  await stopTabSearch(amazon);
+  const args = [products, FINDER_BRANDS, { postcode: POSTCODE, gapMs: 3000, maxPages: 20 }];
+  let [res] = await exec(amazon, finderRun, args, 15000);
+  if (res && res.result === "already running") { // still there: reload the tab once and start again
+    await chrome.tabs.reload(amazon).catch(() => {});
+    await waitComplete(amazon, 30000);
+    [res] = await exec(amazon, finderRun, args, 15000);
+    if (res && res.result === "already running") return { type: "FINDER_ERROR", error: "An older search is still running in the Amazon tab. Close the pinned Amazon tab, then press Start again." };
+  }
   run = { pageTab: sender.tab.id, amazonTab: amazon, products, doneRows: [], sent: 0, taken: 0, total: products.length, startedAt: Date.now(),
     state: "running", lastProgressAt: Date.now(), sig: "", recoveries: 0 };
   await save();

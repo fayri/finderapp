@@ -2635,7 +2635,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
         setLastNewsAt(Date.now());
         if (state !== "running" && state !== "stopping" && !segRun.current) pageStarted.current = false;
         const seg = segRun.current;
-        const done = Number(m.done || 0) + (seg?.offset ?? 0), total = seg?.total ?? Number(m.total || 0);
+        const total = seg?.total ?? Number(m.total || 0), done = Math.min(Number(m.done || 0) + (seg?.offset ?? 0), total || Infinity);
         setProgress((cur) => ({ completed: done, total, activeProducts: m.current ? [{ key: "ext", title: String(m.current), stage: "search" }]
           : state === "stopping" ? cur.activeProducts : [] }));
         const row = Number(m.currentRow || 0), requests = Number(m.requests || 0);
@@ -3984,7 +3984,8 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
             {!serverSearch && !isRunning && extStatus ? <p className="side-muted" role="status"><b>{extStatus}</b></p> : null}
             {!serverSearch && skippedBefore ? <p className="side-muted">{skippedBefore} product(s) searched before with the same EAN, title, size, pack and brand: saved results shown, not searched again. Use Search again on a product for fresh prices.</p> : null}
             {checkedNote ? <p className="side-muted warn-text">{checkedNote}</p> : null}
-            {extVersion && versionAtLeast(extVersion, "1.6.8") && !versionAtLeast(extVersion, "1.8.8") ? <p className="side-muted warn-text" role="alert">Update the Chrome extension to 1.8.8: it reads the pack count from the product page (Number of items and “About this item”) when a title doesn’t make it clear, restarts a stuck search by itself and reads sizes from product pages when a title has none. Install the new Product Finder zip, press Reload in chrome://extensions, then reload this page.</p> : null}
+            {extVersion && versionAtLeast(extVersion, "1.8.8") && !versionAtLeast(extVersion, "1.8.9") ? <p className="side-muted warn-text" role="alert">Update the Chrome extension to 1.8.9: Start now stops a search still running in the Amazon tab from before (it was mixing its products into the new search: &quot;147 of 101&quot;). Unzip the new Product Finder over the old folder, press Reload in chrome://extensions, then reload this page.</p> : null}
+            {extVersion && versionAtLeast(extVersion, "1.6.8") && !versionAtLeast(extVersion, "1.8.8") ? <p className="side-muted warn-text" role="alert">Update the Chrome extension to 1.8.9: it reads the pack count from the product page (Number of items and “About this item”) when a title doesn’t make it clear, restarts a stuck search by itself and reads sizes from product pages when a title has none. Install the new Product Finder zip, press Reload in chrome://extensions, then reload this page.</p> : null}
             {extVersion && !versionAtLeast(extVersion, "1.6.8") ? <p className="side-muted warn-text" role="alert">Brands can&apos;t be checked: the Chrome extension is v{extVersion}. Install the latest Product Finder extension (1.8.0), reload it in chrome://extensions, then reload this page. Until then no listing is counted as profitable.</p> : null}
           </section>
 
