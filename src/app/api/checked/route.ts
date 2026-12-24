@@ -1,6 +1,7 @@
 // "Already checked" register in the owner's Neon Postgres (owner, 5 Dec 2026). Set DATABASE_URL (Neon
 // connection string) in Render. Without it the page simply searches every product, as before.
 //   POST {action:"lookup", keys:[...]}  -> {ok, saved:[{key, result, checkedAt}]} (products searched before, with their result)
+//   POST {action:"summary", keys:[...]} -> {ok, saved:[{key, checkedAt}]} (which were searched and when; up to 2,000 keys)
 //   POST {action:"mark", items:[{key, ean, title, size, pack, brand, status, result}]} -> {ok}
 // A product recorded without a result (before results were saved) is not returned, so it is searched again.
 import { neon } from "@neondatabase/serverless";
@@ -41,6 +42,13 @@ export async function POST(req: Request) {
   try {
     const { q, ready: init } = sql();
     await init;
+    // Which products have a saved result and when (no results: tiny, for 2,000 keys at once) (owner, 24 Dec 2026: fast Load file)
+    if (body.action === "summary") {
+      const keys = (Array.isArray(body.keys) ? body.keys : []).slice(0, 2000).map((k) => str(k, 1000));
+      if (!keys.length) return Response.json({ ok: true, saved: [] });
+      const rows = (await q`select key, checked_at from checked_products where key = any(${keys}::text[]) and result is not null`) as Array<{ key: string; checked_at: string | Date }>;
+      return Response.json({ ok: true, saved: rows.map((r) => ({ key: r.key, checkedAt: new Date(r.checked_at).getTime() })) });
+    }
     if (body.action === "lookup") {
       const keys = (Array.isArray(body.keys) ? body.keys : []).slice(0, 500).map((k) => str(k, 1000));
       if (!keys.length) return Response.json({ ok: true, saved: [] });

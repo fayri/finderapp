@@ -51,6 +51,23 @@ export async function lookupChecked(keys: string[], onProgress?: (done: number, 
   }
 }
 
+/** Which keys have a saved result, and when (no results, so 1,663 products come back in under a second). */
+export async function lookupSummary(keys: string[]): Promise<{ found: Map<string, number>; note: string }> {
+  const found = new Map<string, number>();
+  try {
+    for (let i = 0; i < keys.length; i += 2000) {
+      const r = await fetch("/api/checked", { method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ action: "summary", keys: keys.slice(i, i + 2000) }), signal: AbortSignal.timeout(30_000) });
+      const d = (await r.json()) as { ok?: boolean; saved?: Array<{ key: string; checkedAt: number }>; error?: string };
+      if (!d.ok) return { found: new Map(), note: d.error || `HTTP ${r.status}` };
+      for (const s of d.saved ?? []) found.set(s.key, s.checkedAt);
+    }
+    return { found, note: "" };
+  } catch (e) {
+    return { found: new Map(), note: e instanceof Error ? e.message : String(e) };
+  }
+}
+
 // `result` is the search result as the extension returned it, so a later upload can show it without searching again.
 export async function markChecked(items: Array<CheckedFields & { status: string; result: unknown }>): Promise<string> {
   if (!items.length) return "";
