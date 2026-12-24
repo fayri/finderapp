@@ -43,7 +43,7 @@ export function loadDictionary(): Promise<Set<string>> {
 }
 export const dictionaryReady = () => !!dictionary && dictionary.size > 0;
 
-const SIZE_TOKEN = /\b\d+(?:[.,]\d+)?\s*(?:ml|cl|l|ltr|g|kg|mg|oz|pk|pack|pcs?|ply|sht|sheets?|'s|s|x\d+)\b|\bco:\w+|\bpm\s?\d+(?:\.\d+)?|[®^™]/gi;
+const SIZE_TOKEN = /\b\d+(?:[.,]\d+)?\s*(?:ml|cl|dl|l|ltr|g|kg|mg|oz|lbs?|mm|cm|m|mtrs?|ft|inch|in|mu|w|fill|pk|pack|pcs?|pc|ply|sht|shts|sheets?|'s|s|x\d+)\b|\bco:\w+|\bpm\s?\d+(?:\.\d+)?|[®^™]/gi;
 const STOP = new Set(["the", "and", "for", "with", "pack", "of", "new", "in", "on", "to", "from", "by", "or", "per", "each", "orig"]);
 // Codes the supplier adds that never appear on Amazon.
 const CODES = new Set(["wsl", "bpr", "temu", "fsc", "sht", "ply", "pmp", "pm", "co", "rrp", "lit", "uk", "mega", "value", "bonus", "promo", "offer"]);  // pack labels too (MEGA VALUE)

@@ -11,14 +11,14 @@ export type TitleRead = { units: number; sure: boolean; why: string; counted: bo
 const MEASURE = "ml|cl|l|ltr|litre|litres|liter|liters|g|gr|grams?|kg|oz|fl\\s?oz";
 const LENGTH = "cm|mm|m|in|inch|inches|metres?|meters?|\"";
 // Words that count pieces inside a pack (sachets, rolls, wipes...): "45 Bags" for a 15's supplier = 3 units
-const PIECE = "bags?|sheets?|wipes?|rolls?|tablets?|tabs|pods?|capsules?|caps|pads?|cloths?|sponges?|scourers?|sachets?|satchets?|sacs?|liners?|towels?|pieces?|pcs|pc|count|ct|bars?|refills?|pairs?|cubes?|sticks?|tea\\s?bags|plates?|cups?|napkins?|tissues?|balls?|discs?|strips?|units?|items?|bottles?|cans?|tins?|boxes|jars?";
+const PIECE = "bags?|sheets?|wipes?|rolls?|tablets?|tabs|pods?|capsules?|caps|pads?|cloths?|sponges?|scourers?|sachets?|satchets?|sacs?|liners?|towels?|pieces?|pcs|pc|count|ct|bars?|refills?|washes|blades?|pairs?|cubes?|sticks?|tea\\s?bags|plates?|cups?|napkins?|tissues?|balls?|discs?|strips?|units?|items?|bottles?|cans?|tins?|boxes|jars?";
 const WORDS: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, twelve: 12, twenty: 20, twentyfour: 24 };
 
 type Size = { kind: "count"; n: number; piece: string } | { kind: "measure" } | { kind: "single" };
 // "15's", "10pk", "3pk", "60's", "100 sheets", "2pads", "12 count" -> count; "500ml", "2.5L", "350g" -> measure; "SINGLE" -> single
 export function supplierSizeOf(size: string): Size {
   const s = String(size || "").trim().toLowerCase();
-  const c = s.match(new RegExp(`^(\\d+)\\s*(?:'?s|pk|packs?|x|${PIECE})?$`));
+  const c = s.match(new RegExp(`^(\\d+)\\s*(?:'?s|pk|packs?|x|w|wash|fill|scents?|shts?|sht|sh|${PIECE})?$`)); // "116w" washes, "70fill" tissues (Regal sheet)
   if (c && +c[1] > 1) return { kind: "count", n: +c[1], piece: (s.match(new RegExp(`(${PIECE})$`)) || [""])[0] };
   if (new RegExp(`\\d\\s*(?:${MEASURE})\\b`).test(s)) return { kind: "measure" };
   return { kind: "single" };

@@ -2813,3 +2813,19 @@ a.row-note { display: inline-flex; align-items: center; gap: 2px; font-size: 11p
 .pc-row-wrap.st-good { box-shadow: inset 5px 0 0 #22c55e; }
 .pc-row-wrap.st-low { box-shadow: inset 5px 0 0 #facc15; }
 .pc-row-wrap.st-bad, .pc-row-wrap.st-check { box-shadow: inset 5px 0 0 #ef4444; }
+/* Move a listing (owner, 24 Dec 2026) */
+.pc-move { padding: 3px 8px; border: 1px solid #cbd5e1; border-radius: 999px; background: #fff; color: #334155; font: inherit; font-size: 13px; cursor: pointer; max-width: 100%; }
+.pc-chip.pc-moved { background: #ede9fe; color: #5b21b6; }
+/* Compact listing row (owner, 24 Dec 2026): Move to… level with the title, ASIN and links under the profit */
+.pc-row:not(.pc-other-row) { grid-template-columns: 26px 96px minmax(0, 1fr) 240px; align-items: start; }
+.pc-profit .pc-move { margin-bottom: 6px; width: 100%; max-width: 230px; }
+.pc-asin-right { margin-top: 8px; }
+.pc-asin-right > span { justify-content: flex-end; row-gap: 4px; }
+@container results (max-width: 640px) {
+  .pc-row:not(.pc-other-row) { grid-template-columns: 22px 72px minmax(0, 1fr); }
+  .pc-asin-right > span { justify-content: flex-start; }
+}
+@media (max-width: 860px) {
+  .pc-row:not(.pc-other-row) { grid-template-columns: 22px 72px minmax(0, 1fr); }
+  .pc-asin-right > span { justify-content: flex-start; }
+}
