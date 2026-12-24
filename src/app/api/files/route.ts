@@ -5,7 +5,7 @@
 //   POST {action:"save", page, browserId, source} -> {ok, id, existing}
 //   POST {action:"progress", id, searched, total}  -> {ok}
 //   POST {action:"hide", id}                       -> {ok}   (leaves the list; its search results stay saved)
-//   POST {action:"reviewed", id, position}         -> {ok, position}   (furthest product saved to the Google Sheet;
+//   POST {action:"reviewed", id, position}         -> {ok, position}   (product of the LAST save to the Google Sheet (24 Dec 2026);
 //                                                      the page jumps there when the file is loaded, owner 10 Dec 2026)
 import { createHash, randomUUID } from "node:crypto";
 import { neon } from "@neondatabase/serverless";
@@ -88,7 +88,7 @@ export async function POST(req: Request) {
     }
     if (b.action === "reviewed") {
       const pos = Math.max(0, Math.floor(Number(b.position) || 0));
-      const rows = (await q`update uploaded_files set last_saved_pos = greatest(last_saved_pos, ${pos}), last_saved_at = now()
+      const rows = (await q`update uploaded_files set last_saved_pos = ${pos}, last_saved_at = now()
         where id = ${str(b.id, 64)} returning last_saved_pos`) as Array<{ last_saved_pos: number }>;
       return Response.json({ ok: true, position: rows[0]?.last_saved_pos ?? 0 });
     }

@@ -121,3 +121,27 @@ export function sizeUnderstood(size: string): boolean {
   if (new RegExp(`^(?:\\d+\\s*x\\s*)?\\d+(?:[.,]\\d+)?\\s*(?:${COUNT_WORDS}|${PACK_WORDS}|'?s|ply)\\b`).test(z)) return true;
   return new RegExp(`^(?:${PACK_WORDS}|small|medium|large|ex large|extra large|giant|jumbo|mini|xl|xxl)$`).test(z);
 }
+
+/** How many of the supplier's units a size typed for a listing holds (owner, 24 Dec 2026: "12 rolls" for a 4pk = 3,
+ *  "500ml" for 250ml = 2, "2 x 250g" for 250g = 2, "6" for SINGLE = 6). null when the size can't be read against yours. */
+export function unitsFromSize(listingSize: string, supplierSize: string): number | null {
+  const t = String(listingSize || "").toLowerCase().replace(/×/g, "x").trim();
+  if (!t) return null;
+  const round = (x: number) => (Number.isFinite(x) && x > 0 ? Math.round(x * 1000) / 1000 : null);
+  const mine = measures(supplierSize)[0];
+  if (mine) {
+    const nx = t.match(/(\d+)\s*x\s*(\d+(?:[.,]\d+)?\s*[a-z. ]+)/) || t.match(/(\d+(?:[.,]\d+)?\s*[a-z. ]+?)\s*x\s*(\d+)\b/);
+    let total = 0;
+    if (nx) {
+      const a = /^\d+$/.test(nx[1]) ? +nx[1] : +nx[2], m = measures(/^\d+$/.test(nx[1]) ? nx[2] : nx[1]).find((x) => x.kind === mine.kind);
+      if (m) total = a * m.value;
+    }
+    if (!total) { const m = measures(t).find((x) => x.kind === mine.kind); if (m) total = m.value; }
+    return total ? round(total / mine.value) : null;
+  }
+  const n = countOf(supplierSize) || (/^\s*$/.test(supplierSize || "") ? 1 : 0);
+  if (!n) return null;
+  const nx = t.match(/(\d+)\s*x\s*(\d+)/);
+  const count = nx ? +nx[1] * +nx[2] : (t.match(/\d+(?:[.,]\d+)?/) ? parseFloat(t.match(/\d+(?:[.,]\d+)?/)![0].replace(",", ".")) : 0);
+  return count ? round(count / n) : null;
+}

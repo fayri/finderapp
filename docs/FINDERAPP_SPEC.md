@@ -1,0 +1,206 @@
+# FinderApp: full specification (rebuild guide)
+
+Last updated 24 Dec 2026 (after PR #76). This is the single source for rebuilding FinderApp. It lists every rule the owner has set and how the app applies it. Where it disagrees with older sections of PROJECT_BRAIN.md, this file wins.
+
+## 1. What it is, where it lives
+
+- **Purpose:** find profitable products to sell on Amazon UK (FBM, Pro seller). It reads a supplier's product list, finds each product's Amazon UK listings (same brand and size), works out the profit per listing, and saves the chosen ones to a Google Sheet.
+- **Code:** GitHub `fayri/finderapp`, branch **`v0/zoflora-size-search`** (the only deploy branch).
+  - Next.js 16 app router.
+  - Main screen: `src/components/amazon-workbench.tsx`. It serves `/amazon` and `/offers` (`mode="offers"`).
+  - Chrome extension: `extension/`.
+- **Hosting:** Render, `https://finderapp-b34e.onrender.com`. It auto-deploys from the branch, and the page header shows `BUILD <short commit>`. **Never Vercel.**
+- **Database:** Neon Postgres through `DATABASE_URL` (Render env). Every table is created on first use by its API route.
+- **Render env vars:**
+  - `DATABASE_URL`, `SHEET_URL` (Apps Script web app), `SHEET_PIN`
+  - `GEMINI_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` (optional)
+  - `GEMINI_MODEL` (default gemini-3.5-flash-lite), `OPENAI_MODEL` (default gpt-6-luna), `CLAUDE_MODEL` (default claude-haiku-5-5), `AI_ORDER`
+  - Keys are never pasted in chat.
+- **Working rules with the owner:**
+  - Ask or suggest before building anything big.
+  - Open a PR and merge only when the owner says "merge".
+  - Test before asking to merge.
+  - One-click actions with clear messages; a compact, responsive layout with nothing clipped or overlapping.
+  - Never run AI requests on the owner's keys for testing without asking.
+
+## 2. Pages
+
+| Page | What |
+|---|---|
+| `/` | Regal image lookup by EAN: any file size, batches of 50, 10 s pace, "not found" rows left out of downloads. |
+| `/amazon` | Supplier file (CSV/XLSX), e.g. the Regal list: search Amazon, match, profit, sheet. |
+| `/offers` | Supplier offer sheets (XLSX). **Same rules and formulas as /amazon**; only the file reading and the column choice differ. |
+
+## 3. Reading supplier files
+
+- **Accepted:** `.xlsx` / `.csv`, up to 5 MB, any number of rows. There is no per-run limit (`MAX_PRODUCTS_PER_RUN` 50,000). The extension gets 500 products per batch.
+- **Header row:** the app shows the top 25 rows and asks which row holds the column names, auto-detecting it from header words. The owner can also choose "no column-names row", which uses the letters A, B, C. Dropdowns show columns as "C - Header".
+- **/offers column matching (`src/lib/offer-file.ts`, `readOfferFile`):**
+  - Category or section rows are skipped.
+  - Embedded photos are stored (`/api/offer-images`).
+  - Size is read from the description when there is no size column.
+  - Pack comes from SALES UNIT inner/outer case.
+  - Unit cost comes from case unit / piece / unit / pallet unit price.
+  - EANs of 11–12 digits are padded to 13.
+  - Required: **title, unit cost or case price, size, pack**. A missing required field gets a typed column with one input box per row.
+  - The owner picks "cost is per unit / per case". VAT and PMP are ignored.
+- **Size column units understood (`src/lib/unit-size.ts`):**
+  - Weight: mg g kg oz lb stone quintal tonne
+  - Volume: ml cl dl l/ltr fl oz pint gallon
+  - Length: mm cm m km in/" ft yd
+  - Sheets: sht / sheets
+  - Count words: pcs, ct, w (washes, "116w"), fill (tissues, "70fill"), pads, tabs, pods, capsules, sachets, bags, wipes, rolls, blades, scents, bars, each/ea
+  - Words: single, twin, triple
+  - Pack words: pack, pk, carton, case, box, bag, bucket, tub, tray, bundle, set, per item, per pack
+  - After an upload, Size values it can't read are listed in the panel.
+- **Brand:** the Brand column; else read from the title (brand finder with multi-word brands).
+
+## 4. Searching Amazon UK (Chrome extension, current 1.8.9)
+
+- The search runs in the owner's own Chrome through the extension (bridge.js on the page; background.js; runner.js injected into a pinned amazon.co.uk tab). Delivery postcode EC1A 1BB, £ prices only, 3 s between Amazon requests.
+- **Never click, solve or get around an Amazon check page or CAPTCHA:** the search stops and says so. Never enter credentials.
+- **Searches:** brand+title+size, brand+variant+size, brand+size, and others. It reads every results page, including "more results". It keeps listings with the brand in the first words of the title and the right size; private-label listings are left out.
+- **Product page read (`finderReadDetails`):** price (lowest new offer, Buy Box shown), category, brand, sold by, offers, size text, Number of items / package quantity / unit count, and the "About this item" bullets.
+- **Robustness:**
+  - The page pings for status every 20 s.
+  - A stuck tab is reloaded (MAX_RECOVERIES 8).
+  - A product the tab gets stuck on twice is skipped, then retried once at the end.
+  - **A new Start stops any older search still running in the Amazon tab** (1.8.9, fixes "147 of 101").
+- **Search options:**
+  - "From product N to M" (the end is optional).
+  - "Search again products searched before".
+  - "Refresh results older than N days".
+- **Never search a product twice:** every result is saved in `checked_products` under the key `EAN|TITLE|SIZE|PACK|BRAND` and shown again on any later upload, including offer files. "Search again" on a product refreshes it.
+
+## 5. Matching rules (per listing)
+
+1. **Brand** in the first words of the Amazon title (words written together count). Listings whose page brand is another brand, Generic, Amazon's own brand, or brand-owner-only go to the **Private label** tab.
+2. **Size must match.** Another size goes to **Other sizes**. This covers:
+   - another weight/volume (5% tolerance)
+   - another unit size inside a count pack ("3 x 200g" for 80g)
+   - **another width/length** ("450mm x 300m" for 300mm x 300m; 3% tolerance; "30cm x 300m" counts as the same)
+   - moved by the owner
+3. **Title words (`src/lib/title-match.ts`):**
+   - Every real word of the supplier title should be in the listing (plurals, -ise/-ize and abbreviations count; supplier codes such as wsl, CO:XX, pm£1.99 and FSC are ignored).
+   - Labels: All words / Words missing / All words + another variant / ✘ Different variant.
+   - A listing naming **another product of the same brand from the supplier list** is a variant.
+   - "Important words" are words only some results have; missing all of them makes a variant.
+   - Gift sets count only with every word.
+   - Spec conflicts (ply, 2in1, SPF, bio/non-bio, soft/medium/hard) make a variant.
+   - **Other model:** a naming word of yours is missing (TWISTER) and the listing names its own model right after the brand (ZigZag, Max White). Descriptive words (colours, original, new, flushable, …) are never model names.
+   - Variants go to **Other variants**.
+4. **Owner overrides win:** the "Move to…" dropdown on each listing (Other sizes / Other variants / Not this product) is saved per EAN+ASIN with an undo, and "Add as a match" brings any listing back.
+5. A close Other size (title ≥ 66%) whose title shows no size has its product page read; if the page shows your size, it becomes a match.
+
+## 6. Pack count (how many of the supplier's units one listing holds)
+
+- **Priority:**
+  1. the owner's typed pack or size
+  2. the product page's Number of items
+  3. the AI (medium/high confidence)
+  4. the title reader when sure
+  5. the extension's count
+- **Title reader (`src/lib/title-reader.ts`)** reads:
+  - "6 x 185ml", "185ml x 6", "Pack of 6", "Pack (2, …", "6-pack", "(6)" after a size
+  - "12 packs of 100 sheets", "12 x 10 rolls", "45 Bags" (= 3 × 15's)
+  - "3pc", "Refills (3) - Pack of 2"
+  - twin/triple, word numbers
+  - It says whether it is **sure**; two different counts = not sure.
+  - Supplier size SINGLE / 1 / each = one item.
+- **AI title reader (`/api/ai-read`):** tries Gemini → OpenAI → Claude (`AI_ORDER`), with cooldowns per provider; usage is logged in `ai_usage` and shown as "AI today".
+  - It is used **only** when size/pack match 100% and title words ≥ 50%, the title reader is unsure (after the product page is read) or the title words say variant/mixed/gift set.
+  - Other sizes and Other models never use AI credits.
+  - When every model is out of quota: "AI is paused", tried again in 15 minutes.
+- **Typed by the owner (saved per EAN + ASIN in `listing_overrides`):**
+  - **Pack chip** ✎: pieces in the listing.
+  - **Size chip** ✎: the listing's size ("12 rolls", "500ml", "2 x 250g"), turned into units against your size. Fractions are allowed ("6 rolls" for 4pk = 1.5).
+  - **Selling price.**
+  - A listing with a typed pack never goes to the AI.
+- **Size chip wording:** "same as your 4pk" only when equal; otherwise "12 Rolls = 3 × your 4pk".
+
+## 7. Profit (sellerassistant.app method, FBM, Pro seller)
+
+- **Selling price:** lowest new offer (Buy Box shown small); the owner can type a price.
+- **Same pack** (Amazon pack = supplier pack): listing price against the supplier pack price. Shipping and packaging slab for the weight of all pieces in the listing.
+- **Per unit** (packs differ): Amazon price / Amazon pack against the supplier unit cost. Shipping and packaging at the FULL slab rate for ONE unit's weight, never divided.
+- **Referral:** round2(price × rate), minimum £0.25. Fee category per listing comes from the Amazon category, else the default.
+  - Most 15%
+  - Beauty/Health 8% to £10, then 15%
+  - Grocery 5% to £10, then 15%
+  - Home 8% to £20, then 15%
+  - Kitchen 15%
+  - Tools 13%
+  - Baby 8% to £10, then 15%
+  - Clothing 5% to £15, 10% to £20, then 15%
+  - Vitamins 5% to £10, then 15%
+  - Pet 5% to £10, then 15%
+  - Jewellery 20% to £225, then 5%
+- **VAT:** price/6, unrounded. The digital services fee (2% of referral) is off by default.
+- **Shipping / packaging slabs:** under 2 kg £2.07 + £0.12; 2–15 kg £2.70 + £0.35; over 15 kg £4.59 + £0.35.
+  - Weight: the file's weight per piece, else the Regal list, else estimated from the size.
+- **Net, margin, ROI and break-even** = (cost + packaging + shipping) / (1 − rate − 1/6). Only the shown figures are rounded.
+- **Tabs per product:**
+  - **Profitable:** net ≥ "Profitable from" (default £0.50) AND the brand confirmed on the product page or added by the owner.
+  - **Low profit:** £0 to £0.50, yellow.
+  - **Not profitable:** red.
+  - **All**, **Private label**, **Other variants**, **Other sizes**.
+  - Profit of £3 or more counts as Not profitable until the owner marks the price OK (`price_checks`).
+- **Colours:** stripe on the left of each listing plus a label (PROFIT green, LOW PROFIT yellow, NOT PROFITABLE red).
+
+## 8. Supplier cost and photos
+
+- **Cost:** the file's cost column (pack or unit), else the Regal price list by EAN (`public/regal_costs.json`); the built-in Regal sheet is `public/regal_sheet.json`.
+- **Photos:**
+  - The file's photo column, else regalsales.co.uk by EAN (`/api/lookup`), else, on /offers, the supplier website the owner types.
+  - `/api/supplier-photo` searches the site's search pages by EAN, product code and title, and takes the og:image or JSON-LD image. Sites behind a login are skipped and the page says so.
+  - Lookups run in the background, 4 at a time, 90 s each; found photos are cached in `supplier_photos`.
+  - "Get photo from supplier website now" button on each card.
+
+## 9. Saving and records
+
+- **Google Sheet:** "Add N to Google Sheet" posts ticked listings to `/api/sheet`; the server adds the PIN; append-only, with the sheet's own duplicate highlight. A listing is ticked only once its brand is confirmed. The browser remembers saved EAN|ASIN ("Saved"). "Download ticked" makes a CSV.
+- **Neon tables:**
+
+  | Table | Holds |
+  |---|---|
+  | `checked_products` | search register and results |
+  | `seller_checks` | product-page reads, 30 days |
+  | `ai_reads` / `ai_usage` | AI reads and usage |
+  | `uploaded_files` | file list with progress and the last save position |
+  | `offer_images` | photos from offer sheets |
+  | `supplier_photos` | photos found on supplier websites |
+  | `added_matches` | listings added from Other sizes / variants |
+  | `price_checks` | £3+ prices marked OK |
+  | `brand_reviews` | page-brand verdicts |
+  | `listing_overrides` | units, price, moved, size_text per EAN+ASIN |
+  | `ext_log` | extension log |
+
+- **Uploaded files list:** "Load file" shows the saved results at once, with a loading box and no Start needed. It jumps to the product of the **last save to the sheet**, else the product **searched most recently**. Never-searched files say so.
+
+## 10. Screen layout
+
+- **Left panel:**
+  - supplier file box, Columns, Search options (From–to, fresh, refresh), Start/Stop
+  - "Matches in every product" (Profitable | All)
+  - Google Sheet, Download ticked
+  - More (search one product, results files)
+  - at the end, one-line status: AI is paused / AI reading · n of N, product pages reading, AI today
+- **Top bar:** Hide panel, nav (Regal lookup, Amazon matching, Supplier offers), BUILD, Settings (sheet link and PIN, profit settings, Regal check).
+- **Results:**
+  - **Pages of 50 products** (Previous / Next / page list, top and bottom). Cards redraw only when their own data changes.
+  - "Jump to last searched" (most recent search) and "Jump to last saved to sheet" (latest save).
+- **Product card:**
+  - **Left:** supplier photo, title, size, pack, pack price, unit cost, weight, brand, EAN; cost source; Regal / Amazon search links.
+  - **Right:** the listings.
+- **Listing row:**
+  - **Left:** title with matched words highlighted; chips Size ✎ / Pack ✎ / Price / Fee / Sales; then ASIN + Copy + Product page + Price history (Keepa), Brand, title-word chips.
+  - **Right:** "Move to…" dropdown level with the title, then the profit with its label on one line, then "per unit/pack · margin · ROI".
+  - Click a row for the side-by-side comparison, the cost breakdown and editable price / pieces / fee.
+
+## 11. Rebuild checklist
+
+1. Next.js app with the pages above; Neon via `DATABASE_URL`; API routes as listed in section 9 plus `ai-read`, `amazon`, `sheet`, `lookup`, `supplier-photo`, `files`, `checked`, `ext-log`.
+2. Chrome extension (MV3) with bridge, background and runner as in section 4.
+3. The lib rules: `unit-size.ts`, `title-reader.ts`, `title-match.ts`, `specs.ts`, `pack-count.ts`, `profit.ts`, `private-label.ts`, `offer-file.ts`, `checked.ts`.
+4. Render service from the branch, with the env vars in section 1.
+5. Test with the Regal list (1,663 rows) and the cases named here: Colgate Twister, Pledge Pack (2, …), Prowrap 300mm x 300m, Regina 4pk, Zoflora Lemon Zing.

@@ -46,7 +46,7 @@ import { lookupAdded, removeAdded, saveAdded, type AddedMatch } from "@/lib/adde
 import { SavedFiles } from "@/components/saved-files";
 import { browserId, loadFileInfo, reportProgress, reportReviewed, saveFileInfo, type SavedFile } from "@/lib/saved-files";
 import { brandInTitle, buildVariantIndex, dictionaryReady, highlightParts, importantWords, loadDictionary, matchTitle, type TitleMatch, type VariantIndex } from "@/lib/title-match";
-import { dimensionCheck, measures, sizeInText, sizeUnderstood, supplierUnit, titleHasSize, unitCheck } from "@/lib/unit-size";
+import { dimensionCheck, measures, sizeInText, sizeUnderstood, supplierUnit, titleHasSize, unitCheck, unitsFromSize } from "@/lib/unit-size";
 import { readTitles, aiEnabled, type AiRead, type AiStatus } from "@/lib/ai-read";
 import { readTitle } from "@/lib/title-reader";
 import { OFFER_FIELDS, TYPED, offerMissing, prepareOffer, readOfferFile, storeOfferPhotos, type OfferField } from "@/lib/offer-file";
@@ -285,6 +285,16 @@ const applyAdded = (result: AmazonMatchRow, added: AddedMatch[] | undefined) =>
 
 // A product with a search result (found or not); "Not searched…" rows are waiting for a search
 const wasSearched = (r: AmazonMatchRow) => r.status !== "pending" && !/^not searched/i.test(r.message || "");
+// Position of the product searched most recently (saved results carry their search time; new ones have none = newest)
+function lastSearchedOf(rows: AmazonMatchRow[], posOf: (r: AmazonMatchRow, i: number) => number): number {
+  let best = 0, bestAt = -1;
+  rows.forEach((r, i) => {
+    if (!wasSearched(r)) return;
+    const at = r.savedAt ?? Number.MAX_SAFE_INTEGER, pos = posOf(r, i);
+    if (at > bestAt || (at === bestAt && pos > best)) { bestAt = at; best = pos; }
+  });
+  return best;
+}
 
 function emptyRow(product: MappedProduct, status: AmazonMatchStatus, message: string): AmazonMatchRow {
   return {
@@ -668,7 +678,7 @@ const eanDigits = (ean: string | undefined) => String(ean || "").replace(/\D/g, 
 const priceOkKey = (result: AmazonMatchRow, c: AmazonSearchCandidate) => `${eanDigits(result.ean)}|${c.asin}`;
 // Pack count / price typed by the owner for a listing (owner, 23 Dec 2026), kept in Neon per EAN + ASIN (/api/listing-overrides)
 type Moved = "size" | "variant" | "not";
-type SavedOverride = { units?: number; price?: number; moved?: Moved };
+type SavedOverride = { units?: number; price?: number; moved?: Moved; sizeText?: string };
 let savedOverrides = new Map<string, SavedOverride>();
 function setSavedOverrides(m: Map<string, SavedOverride>) { savedOverrides = m; }
 const savedOverrideOf = (result: AmazonMatchRow, c: AmazonSearchCandidate) => (c.asin ? savedOverrides.get(priceOkKey(result, c)) : undefined);
@@ -1507,6 +1517,37 @@ function Heartbeat({ at, stopping }: { at: number; stopping: boolean }) {
   return <span className="finder-beat late" role="alert">No update from the Chrome extension for {s} s{stopping ? "" : " (an Amazon page can take up to 45 s)"}</span>;
 }
 
+// Size chip you can click to type the listing's size (owner, 24 Dec 2026): "12 rolls" for your 4pk = 3 of your units,
+// "500ml" for your 250ml = 2. The units go to the Pack (and the profit); both are kept per EAN + ASIN.
+function SizeEdit({ typed, supplierSize, onSave, children }: { typed?: string; supplierSize: string; onSave: (sizeText: string | undefined, units: number | undefined) => void; children: React.ReactNode }) {
+  const [editing, setEditing] = useState(false);
+  const [err, setErr] = useState("");
+  if (!editing) {
+    return (
+      <span className="pc-size-edit" role="button" tabIndex={0} title="Wrong size? Click and type this listing's size (e.g. 12 rolls, 500ml, 2 x 250g): the pack and profit follow, kept for next time"
+        onClick={(e) => { e.stopPropagation(); setEditing(true); }} onKeyDown={(e) => { if (e.key === "Enter") { e.stopPropagation(); setEditing(true); } }}>
+        {typed ? <span className="pc-chip ok pc-byyou"><b>Size</b> {typed} · set by you</span> : children}<span className="pc-edit-mark" aria-hidden="true">✎</span>
+      </span>
+    );
+  }
+  const done = (v: string) => {
+    const text = v.trim();
+    if (!text) { setEditing(false); setErr(""); onSave(undefined, undefined); return; }
+    const units = unitsFromSize(text, supplierSize);
+    if (units == null) { setErr(`Can't read that against your ${supplierSize || "size"}: try e.g. 12 rolls, 500ml, 2 x 250g`); return; }
+    setEditing(false); setErr(""); onSave(text, units);
+  };
+  return (
+    <span className="pc-chip pc-pack-edit" onClick={(e) => e.stopPropagation()}>
+      <b>Size of this listing</b>
+      <input type="text" autoFocus defaultValue={typed ?? ""} placeholder="e.g. 12 rolls" aria-label="Size of this Amazon listing" style={{ width: 110 }}
+        onKeyDown={(e) => { e.stopPropagation(); if (e.key === "Enter") done(e.currentTarget.value); if (e.key === "Escape") { setEditing(false); setErr(""); } }}
+        onBlur={(e) => done(e.currentTarget.value)} />
+      <small>{err || `yours is ${supplierSize || "?"} · Enter to save · empty = app's reading`}</small>
+    </span>
+  );
+}
+
 // Pack chip you can click to type the number of pieces in the listing (owner, 23 Dec 2026: "Pack (2, ...)" was costed as
 // 1). Enter or leaving the box saves it (kept per EAN + ASIN for next time); an empty box goes back to the app's count.
 function PackEdit({ k, supPack, byYou, from, onSave }: { k: ListingProfit; supPack: number; byYou: boolean; from?: string; onSave: (units: number | undefined) => void }) {
@@ -1539,7 +1580,7 @@ function ProductCardView({
 }: {
   result: AmazonMatchRow; profit: ProfitSettings; sup: SupplierCost; savedKeys?: Set<string>; defaultFilter: ListingFilter;
   onToggle: (key: string) => void; onToggleAll: (keys: string[], select: boolean) => void;
-  onOverride: (key: string, patch: { price?: number; units?: number; preset?: FeePreset }) => void;
+  onOverride: (key: string, patch: { price?: number; units?: number; preset?: FeePreset; sizeText?: string }) => void;
   onFetchDetails: (asins: string[]) => Promise<void>; extensionReady: boolean; onSetImage?: (url: string) => void;
   onSearchAgain?: () => void; busy?: boolean;
   onAddOther?: (o: OtherSizeListing, units: number, price: number) => void; onRemoveAdded?: (asin: string) => void;
@@ -1738,6 +1779,7 @@ function ProductCardView({
                   <div className="pc-info">
                     <div className="pc-row-title">{dictionaryReady() ? <HighlightedTitle title={title} m={titleMatchOf(result, candidate)} /> : title}</div>
                     <div className="pc-chips">
+                      <SizeEdit typed={o.sizeText} supplierSize={result.size || ""} onSave={(sizeText, units) => onOverride(key, { sizeText, units })}>
                       {candidate.sizeFrom ? <span className="pc-chip ok" title="The title gives no size: read on the Amazon product page"><b>Size</b> {candidate.sizeFrom}</span>
                         : (() => {
                           // Count sizes: "Pack of 3 Satchets" is the supplier's 3pk (owner, 14 Dec 2026)
@@ -1750,9 +1792,13 @@ function ProductCardView({
                           }
                           if (isSingleSize(result.size) && !/\d\s*(?:ml|cl|l|ltr|litres?|g|kg|oz|cm|mm)\b/i.test(title)) return <span className="pc-chip ok" title="Your size is one item: the number of items is shown as the Pack"><b>Size</b> single item · same as your {result.size}</span>;
                           const n = supplierCount(result.size || ""), p = n ? amazonPieces(title) : 0, per = p && k.amazonPack > 1 && p % k.amazonPack === 0 ? p / k.amazonPack : p;
-                          const same = !!n && (p === n || per === n || packsOfSupplierCount(title, n) > 0);
-                          return <span className={`pc-chip${same ? " ok" : ""}`} title={same ? `Same unit as your ${result.size}` : undefined}><b>Size</b> {amazonSizeText(title)}{same ? ` · same as your ${result.size}` : ""}</span>;
+                          // say what the size is in your units (owner, 24 Dec 2026: "12 Rolls · same as your 4pk" read as if 12 = 4)
+                          const note = !n ? "" : p === n ? ` · same as your ${result.size}` : per === n && k.amazonPack > 1 ? ` = ${k.amazonPack} × your ${result.size}`
+                            : packsOfSupplierCount(title, n) > 0 ? ` = ${packsOfSupplierCount(title, n)} × your ${result.size}` : p && p % n === 0 ? ` = ${p / n} × your ${result.size}` : p ? ` · yours is ${result.size}` : "";
+                          const ok = !!note && !note.startsWith(" · yours");
+                          return <span className={`pc-chip${ok ? " ok" : ""}`} title={ok ? `In your units: ${note.replace(/^ [·=] /, "")}` : undefined}><b>Size</b> {amazonSizeText(title)}{note}</span>;
                         })()}
+                      </SizeEdit>
                       <PackEdit k={k} supPack={sup.pack} byYou={!!o.units} from={candidate.countFrom} onSave={(units) => onOverride(key, { units })} />
                       {!candidate.ai && !candidate.countFrom && !candidate.addedByYou && !o.units && !titleReadOf(result, candidate).sure
                         ? (onCheckPack && extensionReady ? (
@@ -2623,7 +2669,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
   const overrideTimers = useRef(new Map<string, number>());
   useEffect(() => {
     fetch("/api/listing-overrides").then((r) => r.json()).then((j) => {
-      if (j && Array.isArray(j.items)) setPackMarks(new Map(j.items.map((i: { ean: string; asin: string; units?: number; price?: number; moved?: Moved }) => [`${i.ean}|${i.asin}`, { units: i.units, price: i.price, moved: i.moved }])));
+      if (j && Array.isArray(j.items)) setPackMarks(new Map(j.items.map((i: { ean: string; asin: string; units?: number; price?: number; moved?: Moved; sizeText?: string }) => [`${i.ean}|${i.asin}`, { units: i.units, price: i.price, moved: i.moved, sizeText: i.sizeText }])));
     }).catch(() => {});
   }, []);
   setSavedOverrides(packMarks);
@@ -2848,6 +2894,8 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
   // jumps to the furthest product you saved to the Google Sheet.
   const [resumeAt, setResumeAt] = useState<{ searched: number; total: number; next: number } | null>(null);
   const [reviewedPos, setReviewedPos] = useState(0);
+  const [savedLoading, setSavedLoading] = useState<{ done: number; total: number } | null>(null);
+  const [savedNote, setSavedNote] = useState("");
   const loadToken = useRef(0);
   function savedRowFor(p: MappedProduct, hit: { result: unknown; checkedAt: number }): AmazonMatchRow | null {
     try {
@@ -2862,8 +2910,13 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
     setReviewedPos(0);
     const fileAll = mappedProducts(src, map).filter((p) => p.title || p.ean);
     if (!fileAll.length) return;
-    const [look, pos, added] = await Promise.all([lookupChecked([...new Set(fileAll.map(checkedKey))]), lastSaved, lookupAdded(fileAll)]);
+    // Loading message instead of the Start step (owner, 24 Dec 2026: "Load file should show the searched records, not ask to search")
+    const keys = [...new Set(fileAll.map(checkedKey))];
+    setSavedLoading({ done: 0, total: keys.length });
+    setSavedNote("");
+    const [look, pos, added] = await Promise.all([lookupChecked(keys, (done, total) => { if (token === loadToken.current) setSavedLoading({ done, total }); }), lastSaved, lookupAdded(fileAll)]);
     if (token !== loadToken.current) return; // another file was loaded meanwhile
+    setSavedLoading(null);
     addedRef.current = added;
     setReviewedPos(pos);
     const rows = fileAll.map((p) => {
@@ -2872,16 +2925,14 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
       return r ? applyAdded(r, added.get(checkedKey(p))) : { ...emptyRow(p, "error", "Not searched yet."), regalImageUrl: p.regalImageUrl };
     });
     const searched = rows.filter(wasSearched).length;
-    if (!searched) return; // a new file: nothing to show before Start
+    if (!searched) { setSavedNote(look.note ? `Could not load saved results (${look.note}).` : "This file has not been searched yet: check the columns, then press Start search."); return; }
     checkRun.current = new Map(fileAll.map((p) => [p.rowNumber, p]));
     setResults(rows);
     setHasRun(true);
     const next = rows.findIndex((r) => !wasSearched(r));
     setResumeAt({ searched, total: rows.length, next: next < 0 ? 0 : next + 1 });
-    // Where you left off (owner, 14 Dec 2026): the furthest product saved to the sheet, else the last one searched
-    let last = 0;
-    rows.forEach((r, i) => { if (wasSearched(r)) last = i + 1; });
-    const target = pos > 0 ? pos : last;
+    // Where you left off (owner, 14 Dec 2026): the product of the last save to the sheet, else the one searched most recently
+    const target = pos > 0 ? pos : lastSearchedOf(rows, (_r, i) => i + 1);
     if (target > 1) jumpTo(target);
   }
   // A long file takes a moment to draw: try for up to 10 s until the product's card is there (owner, 14 Dec 2026: the
@@ -3726,7 +3777,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
     }));
   }
 
-  function setListingOverride(rowNumber: number, key: string, patch: { price?: number; units?: number; preset?: FeePreset }) {
+  function setListingOverride(rowNumber: number, key: string, patch: { price?: number; units?: number; preset?: FeePreset; sizeText?: string }) {
     const result = results.find((r) => r.rowNumber === rowNumber);
     setResults((current) => current.map((result) => {
       if (result.rowNumber !== rowNumber) return result;
@@ -3736,17 +3787,17 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
     }));
     // Pack count and price are kept per EAN + ASIN for next time (owner, 23 Dec 2026); typed digits are saved once you pause
     const c = result?.candidates.find((x) => candidateKeyOf(x) === key);
-    if (!result || !c?.asin || !("units" in patch || "price" in patch)) return;
-    saveMark(result, c.asin, { ...("units" in patch ? { units: patch.units } : {}), ...("price" in patch ? { price: patch.price } : {}) }, 700);
+    if (!result || !c?.asin || !("units" in patch || "price" in patch || "sizeText" in patch)) return;
+    saveMark(result, c.asin, { ...("units" in patch ? { units: patch.units } : {}), ...("price" in patch ? { price: patch.price } : {}), ...("sizeText" in patch ? { sizeText: patch.sizeText } : {}) }, 700);
   }
   function saveMark(result: AmazonMatchRow, asin: string, patch: SavedOverride, wait = 0) {
     if (!asin || !eanDigits(result.ean)) return;
     const mk = `${eanDigits(result.ean)}|${asin}`;
     const next: SavedOverride = { ...(packMarks.get(mk) ?? {}), ...patch };
-    setPackMarks((cur) => { const m = new Map(cur); if (next.units || next.price || next.moved) m.set(mk, next); else m.delete(mk); return m; });
+    setPackMarks((cur) => { const m = new Map(cur); if (next.units || next.price || next.moved || next.sizeText) m.set(mk, next); else m.delete(mk); return m; });
     window.clearTimeout(overrideTimers.current.get(mk));
     overrideTimers.current.set(mk, window.setTimeout(() => {
-      fetch("/api/listing-overrides", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ean: result.ean, asin, units: next.units ?? null, price: next.price ?? null, moved: next.moved ?? null }) })
+      fetch("/api/listing-overrides", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ean: result.ean, asin, units: next.units ?? null, price: next.price ?? null, moved: next.moved ?? null, sizeText: next.sizeText ?? null }) })
         .then((r) => r.json()).then((j) => { if (!j?.ok) setCheckedNote(`Could not keep your change to ${asin}: ${j?.error || "database error"}`); }).catch(() => {});
     }, wait));
   }
@@ -3903,12 +3954,13 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
       pos = Math.max(pos, filePosition.get(r.rowNumber) ?? 0);
     }
     if (!pos || !fileId) return;
-    setReviewedPos((cur) => Math.max(cur, pos));
-    void reportReviewed(fileId, pos).then((p) => setReviewedPos((cur) => Math.max(cur, p)));
+    // the latest save, not the furthest (owner, 24 Dec 2026: one save of the last product kept the jump there for good)
+    setReviewedPos(pos);
+    void reportReviewed(fileId, pos);
   }
-  // Furthest product of the file with a search result (for "Jump to last searched")
-  let lastSearchedPos = 0;
-  for (const r of results) if (wasSearched(r)) lastSearchedPos = Math.max(lastSearchedPos, filePosition.get(r.rowNumber) ?? 0);
+  // The product searched most recently (owner, 24 Dec 2026: "jump to last searched" went to product 1,663 because an old
+  // search of the whole list had results there): by search time, products searched since the page loaded count as newest
+  const lastSearchedPos = lastSearchedOf(results, (r, i) => filePosition.get(r.rowNumber) ?? i + 1);
   // Queue: pending products in search order (file order); the one being searched is extActivity.row
   const queueAheadOf = new Map<number, number>();
   {
@@ -4070,7 +4122,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
                     <input type="number" min={0} value={optRefreshDays} disabled={optForce || !optRefresh} onChange={(e) => setOptRefreshDays(e.target.value)} /> days</label>
                 </details>
               ) : null}
-              <button type="button" className="primary-button start-button side-wide" onClick={() => { const resume = canResume; setCanResume(false); void startMatching(undefined, undefined, { resume }); }} disabled={!source || isParsing || (queueSize === 0 && !offers)}
+              <button type="button" className="primary-button start-button side-wide" onClick={() => { const resume = canResume; setCanResume(false); void startMatching(undefined, undefined, { resume }); }} disabled={!source || isParsing || !!savedLoading || (queueSize === 0 && !offers)}
                 title={canResume ? "Carry on with the file: products already searched are shown from the saved results, only the rest are searched" : undefined}>
                 {canResume ? `Resume search (${results.filter((r) => r.status === "pending" || /not searched/i.test(r.message || "")).length} left)`
                   : resumeAt?.next && !optStartRow && !optEndRow && !optForce && !optRefresh ? `Start search · carry on from product ${resumeAt.next}`
@@ -4085,6 +4137,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
                 {orphanRun.stopping ? "Stopping…" : <button type="button" className="pc-linkbtn" onClick={() => window.postMessage({ source: "finder-page", type: "FINDER_STOP" }, window.location.origin)}>Stop it</button>}
               </p>
             ) : null}
+            {savedNote && !isRunning && !hasRun ? <p className="side-muted resume-note" role="status">{savedNote}</p> : null}
             {resumeAt && !isRunning ? (
               <p className="side-muted resume-note" role="status">
                 <b>{resumeAt.searched} of {resumeAt.total}</b> products searched before: their saved results are shown.{" "}
@@ -4157,11 +4210,21 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
         </aside>
 
         <section className="finder-main" aria-label="Search results">
+          {savedLoading ? (
+            <div className="saved-loading" role="status">
+              <span className="spinner" aria-hidden="true" />
+              <div><strong>Loading the saved search results…</strong>
+                <span>{savedLoading.done} of {savedLoading.total} products checked. Products searched before are shown here; nothing is searched on Amazon.</span></div>
+            </div>
+          ) : null}
           {headerAsk ? (
             <HeaderRowStep fileName={headerAsk.file.name} preview={headerAsk.parsed.preview ?? []} detected={headerAsk.parsed.headerRowNumber}
               busy={isParsing} onUse={(row, noHeader) => void applyHeaderRow(row, noHeader)} onCancel={() => setHeaderAsk(null)} />
           ) : null}
           {offers && source && mapping ? (
+            // folded away once results are shown or loading (owner, 24 Dec 2026: Load file should show the results, not the setup)
+            <details className="offer-columns-fold" open={!hasRun && !savedLoading}>
+            <summary>Match your columns</summary>
             <section className="offer-columns" aria-label="Match your columns">
               <div className="offer-columns-head">
                 <strong>Match your columns</strong>
@@ -4184,9 +4247,10 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
                 <ColumnSelect field="image" label="Photo" source={source} value={mapping.image} onChange={updateMapping} />
               </div>
             </section>
+            </details>
           ) : null}
           {offers && source && mapping ? (
-            <OfferTable source={source} mapping={mapping} open={!hasRun || offerMissing(source, mapping) > 0} disabled={isRunning}
+            <OfferTable source={source} mapping={mapping} open={(!hasRun && !savedLoading) || offerMissing(source, mapping) > 0} disabled={isRunning}
               onCell={setOfferCell} onFillAll={fillOfferColumn} />
           ) : null}
           {isRunning ? (
@@ -4210,12 +4274,12 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
                 <span>{results.length} {results.length === 1 ? "product" : "products"}{uploadedFile ? ` · ${uploadedFile.name}` : source ? ` · ${source.fileName}` : ""}</span>
                 <span>{results.filter(wasSearched).length} searched · {notFoundCount} without a match · {selectedTotal} ticked</span>
                 {lastSearchedPos > 1 && lastSearchedPos !== reviewedPos ? (
-                  <button type="button" className="pc-small-btn" onClick={() => jumpTo(lastSearchedPos)} title="The furthest product of this file with a search result">
+                  <button type="button" className="pc-small-btn" onClick={() => jumpTo(lastSearchedPos)} title="The product searched most recently">
                     Jump to last searched (product {lastSearchedPos})
                   </button>
                 ) : null}
                 {reviewedPos ? (
-                  <button type="button" className="pc-small-btn" onClick={() => jumpTo(reviewedPos)} title="The furthest product you saved to the Google Sheet from this file">
+                  <button type="button" className="pc-small-btn" onClick={() => jumpTo(reviewedPos)} title="The product of your last save to the Google Sheet from this file">
                     Jump to last saved to sheet (product {reviewedPos})
                   </button>
                 ) : null}
