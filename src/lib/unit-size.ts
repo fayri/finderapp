@@ -5,28 +5,35 @@
 type Kind = "wt" | "vol" | "sht";
 export interface Measure { kind: Kind; value: number }
 
+// Weight, volume and sheets (owner, 24 Dec 2026: every common unit, metric and imperial)
 const UNITS: Record<string, [Kind, number]> = {
-  g: ["wt", 1], gm: ["wt", 1], gram: ["wt", 1], grams: ["wt", 1], kg: ["wt", 1000], oz: ["wt", 28.35],
-  ml: ["vol", 1], cl: ["vol", 10], l: ["vol", 1000], ltr: ["vol", 1000], litre: ["vol", 1000], litres: ["vol", 1000], liter: ["vol", 1000],
+  mg: ["wt", 0.001], g: ["wt", 1], gm: ["wt", 1], gms: ["wt", 1], gr: ["wt", 1], gram: ["wt", 1], grams: ["wt", 1], gramme: ["wt", 1], grammes: ["wt", 1],
+  kg: ["wt", 1000], kgs: ["wt", 1000], kilo: ["wt", 1000], kilos: ["wt", 1000], kilogram: ["wt", 1000], kilograms: ["wt", 1000],
+  oz: ["wt", 28.35], ounce: ["wt", 28.35], ounces: ["wt", 28.35], lb: ["wt", 453.6], lbs: ["wt", 453.6], pound: ["wt", 453.6], pounds: ["wt", 453.6],
+  st: ["wt", 6350], stone: ["wt", 6350], quintal: ["wt", 100000], quintals: ["wt", 100000],
+  tonne: ["wt", 1e6], tonnes: ["wt", 1e6], "metric ton": ["wt", 1e6], "metric tons": ["wt", 1e6],
+  ml: ["vol", 1], cl: ["vol", 10], dl: ["vol", 100], l: ["vol", 1000], lt: ["vol", 1000], ltr: ["vol", 1000], ltrs: ["vol", 1000], litre: ["vol", 1000], litres: ["vol", 1000],
+  liter: ["vol", 1000], liters: ["vol", 1000], "fl oz": ["vol", 28.41], floz: ["vol", 28.41], pint: ["vol", 568.3], pints: ["vol", 568.3], pt: ["vol", 568.3],
+  gallon: ["vol", 4546], gallons: ["vol", 4546], gal: ["vol", 4546], cc: ["vol", 1],
   sht: ["sht", 1], shts: ["sht", 1], sheet: ["sht", 1], sheets: ["sht", 1],
 };
-const RE = /(\d+(?:[.,]\d+)?)\s*(kg|gm|grams?|g|oz|ml|cl|ltr|litres?|liter|l|shts?|sheets?)\b/gi;
+const RE = /(\d+(?:[.,]\d+)?)\s*(metric tons?|fl\.?\s?oz|kilograms?|kilos?|kgs?|grammes?|grams?|gms|gm|gr|mg|g|ounces?|oz|pounds?|lbs?|stone|st|quintals?|tonnes?|ml|cl|dl|ltrs?|lt|litres?|liters?|l|pints?|pt|gallons?|gal|cc|shts?|sheets?)\b/gi;
 
 export function measures(text: string): Measure[] {
   const out: Measure[] = [];
   for (const m of (text || "").matchAll(RE)) {
-    const u = UNITS[m[2].toLowerCase()];
+    const u = UNITS[m[2].toLowerCase().replace(/^fl\.?\s?oz$/, "fl oz")];
     if (u) out.push({ kind: u[0], value: parseFloat(m[1].replace(",", ".")) * u[1] });
   }
   return out;
 }
 
 // Count sizes: "3pk", "6", and words the supplier uses for rolls ("TWIN" = 2, owner, 9 Dec 2026)
-const WORD_COUNT: Record<string, number> = { single: 1, twin: 2, double: 2, duo: 2, triple: 3, trio: 3, quad: 4 };
+const WORD_COUNT: Record<string, number> = { single: 1, each: 1, ea: 1, twin: 2, double: 2, duo: 2, triple: 3, trio: 3, quad: 4 };
 const countOf = (size: string) => {
   const w = WORD_COUNT[(size || "").trim().toLowerCase().replace(/\s*pack$/, "")];
   if (w) return w;
-  const m = (size || "").match(/^\s*(\d+)\s*(?:'?s|pk|pack|pcs?|x)?\s*$/i); return m ? +m[1] : 0;
+  const m = (size || "").match(new RegExp(`^\\s*(\\d+)\\s*(?:'?s|pk|pack|${COUNT_WORDS}|x)?\\s*$`, "i")); return m ? +m[1] : 0;
 };
 
 /** The supplier's unit measure, only when the size is a count ("3pk") and the title names a weight/volume/sheets. */
@@ -68,4 +75,49 @@ export function titleHasSize(supplierSize: string, title: string): boolean {
   if (want.length) return measures(title).some((m) => m.kind === want[0].kind);
   if (!countOf(supplierSize)) return true; // size not understood: nothing to check
   return /\d+\s*(x\b|-?\s*(pk|pack|packs|pcs|pieces|count|ct|rolls?|tablets?|wipes|sheets?|bags?|pods|capsules?|pads?|bars?)\b)|pack of \d+/i.test(title || "");
+}
+
+// Count words suppliers write after a number in the Size column (owner, 24 Dec 2026, read from the Regal sheet:
+// "116w" = washes, "70fill" = tissues, "21 pads", "100sht", "6 tabs", "4 sachets"), and packaging words
+export const COUNT_WORDS = "pcs?|pieces?|ct|count|w|washes|wash|fill|tissues?|pads?|tabs?|tablets?|pods?|capsules?|caps|sachets?|bags?|wipes?|rolls?|r|sheets?|shts?|sht|sh|blades?|pairs?|scents?|bars?|sticks?|cubes?|units?|items?|ea|each";
+export const PACK_WORDS = "pack|packs|pk|pks|multipack|carton|cartons|case|cases|box|boxes|bag|bags|bucket|buckets|tub|tubs|tray|trays|bundle|bundles|set|sets|outer|inner|pallet|each|ea|per item|per pack|per unit|single|twin|triple";
+
+// Lengths in mm (owner, 24 Dec 2026: "PROWRAP CLING FILM 300mm x 300m" is not "450mm x 300m"). "300mm x 300m", "30cm x 300m",
+// "(5m)x380mm", "20mX325mm", "23x15cm" (both 23 and 15 in cm), 12", 2.25 inch, 3ft. Not "2 in 1", "10mu" (microns).
+const LEN: Record<string, number> = { mm: 1, cm: 10, m: 1000, metre: 1000, metres: 1000, meter: 1000, meters: 1000, mtr: 1000, mtrs: 1000, km: 1e6,
+  in: 25.4, inch: 25.4, inches: 25.4, '"': 25.4, ft: 304.8, feet: 304.8, foot: 304.8, yd: 914.4, yds: 914.4, yard: 914.4, yards: 914.4 };
+const LEN_UNIT = `(mm|cm|metres?|meters?|mtrs?|km|m|inch(?:es)?|in|"|ft|feet|foot|yards?|yds?|yd)`;
+const NUM = "(\\d+(?:[.,]\\d+)?)";
+export function lengthsMm(text: string): number[] {
+  const t = (text || "").toLowerCase().replace(/\b\d+\s*-?\s*in\s*-?\s*\d+\b/g, " ").replace(/[″”]/g, '"');
+  const out: number[] = [];
+  const end = '(?=$|[^a-z0-9]|x\\s*\\d)'; // "20mX325mm": a unit may be followed by x and the next number
+  // "23x15cm": the unit after the second number counts for both
+  for (const m of t.matchAll(new RegExp(`${NUM}\\s*x\\s*${NUM}\\s*${LEN_UNIT}${end}`, "g"))) {
+    out.push(parseFloat(m[1].replace(",", ".")) * LEN[m[3]]);
+  }
+  for (const m of t.matchAll(new RegExp(`${NUM}\\s*${LEN_UNIT}${end}`, "g"))) {
+    if (m[2] === "in" && /^\s/.test(t.slice(m.index + m[1].length))) continue; // "3 in" is a word, "12in" a length
+    out.push(parseFloat(m[1].replace(",", ".")) * LEN[m[2]]);
+  }
+  return [...new Set(out.map((x) => Math.round(x * 10) / 10))].filter((x) => x > 0);
+}
+
+/** Lengths in your title / size against the listing's: "ok" every one of yours is there (within 3%), "other" a length
+ *  of yours is missing while the listing names lengths (another width or length), "unknown" the listing names none. */
+export function dimensionCheck(supplierText: string, amazonTitle: string): "ok" | "other" | "unknown" {
+  const mine = lengthsMm(supplierText);
+  if (!mine.length) return "ok";
+  const theirs = lengthsMm(amazonTitle);
+  if (!theirs.length) return "unknown";
+  return mine.every((a) => theirs.some((b) => Math.abs(a - b) <= a * 0.03)) ? "ok" : "other";
+}
+
+/** Is a Size column value understood (a weight, volume, length, sheets, a count or a pack word)? For the note after an upload. */
+export function sizeUnderstood(size: string): boolean {
+  const z = String(size || "").trim().toLowerCase();
+  if (!z) return true;
+  if (measures(z).length || lengthsMm(z).length || countOf(z)) return true;
+  if (new RegExp(`^(?:\\d+\\s*x\\s*)?\\d+(?:[.,]\\d+)?\\s*(?:${COUNT_WORDS}|${PACK_WORDS}|'?s|ply)\\b`).test(z)) return true;
+  return new RegExp(`^(?:${PACK_WORDS}|small|medium|large|ex large|extra large|giant|jumbo|mini|xl|xxl)$`).test(z);
 }

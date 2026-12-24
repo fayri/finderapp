@@ -2813,3 +2813,6 @@ a.row-note { display: inline-flex; align-items: center; gap: 2px; font-size: 11p
 .pc-row-wrap.st-good { box-shadow: inset 5px 0 0 #22c55e; }
 .pc-row-wrap.st-low { box-shadow: inset 5px 0 0 #facc15; }
 .pc-row-wrap.st-bad, .pc-row-wrap.st-check { box-shadow: inset 5px 0 0 #ef4444; }
+/* Move a listing (owner, 24 Dec 2026) */
+.pc-move { padding: 3px 8px; border: 1px solid #cbd5e1; border-radius: 999px; background: #fff; color: #334155; font: inherit; font-size: 13px; cursor: pointer; max-width: 100%; }
+.pc-chip.pc-moved { background: #ede9fe; color: #5b21b6; }
