@@ -1776,14 +1776,17 @@ function ProductCardView({
                         {onRemoveAdded ? <> · <button type="button" className="pc-linkbtn" onClick={(e) => { e.stopPropagation(); onRemoveAdded(candidate.asin); }}>move back</button></> : null}</span> : null}
                     </div>
                     <div className="pc-asin-line" onClick={(e) => e.stopPropagation()}>
-                      <AsinChip asin={candidate.asin} url={url} />
                       {candidate.sellerChecked ? <span className="pc-chip ok" title={`Brand on the Amazon page${candidate.soldBy ? ` · sold by ${candidate.soldBy}` : ""}`}><b>Brand</b> {candidate.brandOnPage || "—"}</span>
                         : <span className="pc-chip warn" title="The brand under the title on the Amazon page is read automatically after the search. Until then this listing is not counted or sent to the sheet.">
                           {fetching.has(candidate.asin) ? "Reading brand from the Amazon page…" : candidate.sellerError ? `Brand not read: ${candidate.sellerError}` : "Brand not checked yet"}
                           {extensionReady && !fetching.has(candidate.asin) ? <> · <button type="button" className="pc-linkbtn" onClick={(e) => { e.stopPropagation(); void fetchDetails([candidate.asin]); }} title="Read the brand from this listing's Amazon page now">check now</button></> : null}</span>}
                       {unitStatus(result, candidate) === "unknown" && unitOf(result)?.kind !== "sht" ? <span className="pc-chip warn" title={`Your unit is ${unitOf(result)?.value}${unitOf(result)?.kind === "wt" ? "g" : unitOf(result)?.kind === "vol" ? "ml" : " sheets"}; this title shows none: check by eye`}>Unit size not in title</span> : null}
                       {dictionaryReady() && !candidate.addedByYou && aiSameProduct(candidate) !== true ? <TitleChips m={titleMatchOf(result, candidate)} /> : null}
-                      {onMove && candidate.asin && !candidate.addedByYou ? (
+                    </div>
+                  </div>
+                  {/* Right column (owner, 24 Dec 2026: compact): Move to… level with the title, the profit, then the ASIN and links */}
+                  <div className="pc-profit" onClick={(e) => { if (!c) e.stopPropagation(); }}>
+                    {onMove && candidate.asin && !candidate.addedByYou ? (
                         // a dropdown, not a button, so a stray click moves nothing (owner, 24 Dec 2026)
                         <select className="pc-move" value="" aria-label={`Move ${candidate.asin} to another tab`} title="Not your product or not your size? Move it: kept for next time, undo in that tab"
                           onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}
@@ -1794,9 +1797,6 @@ function ProductCardView({
                           <option value="not">Not this product</option>
                         </select>
                       ) : null}
-                    </div>
-                  </div>
-                  <div className="pc-profit" onClick={(e) => { if (!c) e.stopPropagation(); }}>
                     {c ? (
                       <>
                         <strong className={k.tooGood ? "pc-low" : c.net >= minProfit - 1e-9 ? "pc-good" : c.net > 0 ? "pc-low" : "pc-bad"}>{gbp(c.net)}</strong>
@@ -1823,6 +1823,7 @@ function ProductCardView({
                         ) : null}
                       </div>
                     )}
+                    <div className="pc-asin-right" onClick={(e) => e.stopPropagation()}><AsinChip asin={candidate.asin} url={url} /></div>
                   </div>
                 </div>
                 {isOpen ? (
