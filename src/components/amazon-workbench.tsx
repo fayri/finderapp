@@ -1701,7 +1701,7 @@ function ProductCardView({
             const o = overrideOf(result, candidate);
             const url = candidate.asin ? `https://www.amazon.co.uk/dp/${candidate.asin}` : candidate.productUrl;
             return (
-              <div key={key} className={`pc-row-wrap${isSel ? " is-selected" : ""}${isOpen ? " is-open" : ""}`}>
+              <div key={key} className={`pc-row-wrap${isSel ? " is-selected" : ""}${isOpen ? " is-open" : ""}${c ? (k.tooGood ? " st-check" : c.net >= minProfit - 1e-9 ? " st-good" : c.net > 0 ? " st-low" : " st-bad") : ""}`}>
                 <div className="pc-row" onClick={() => setOpen(isOpen ? null : key)} role="button" tabIndex={0} aria-expanded={isOpen}
                   onKeyDown={(e) => { if (e.key === "Enter") setOpen(isOpen ? null : key); }}>
                   <div className="pc-check" onClick={(e) => e.stopPropagation()}>
@@ -1761,7 +1761,9 @@ function ProductCardView({
                     {c ? (
                       <>
                         <strong className={k.tooGood ? "pc-low" : c.net >= minProfit - 1e-9 ? "pc-good" : c.net > 0 ? "pc-low" : "pc-bad"}>{gbp(c.net)}</strong>
-                        <span>{c.net >= minProfit - 1e-9 ? "profit" : c.net > 0 ? "low profit" : "loss"}{k.mode === "unit" ? " per unit" : ""}</span>
+                        {/* a coloured label too (owner, 24 Dec 2026: under All, low profit and not profitable looked the same) */}
+                        <span className={`pc-status ${c.net >= minProfit - 1e-9 && !k.tooGood ? "good" : c.net > 0 && !k.tooGood ? "low" : "bad"}`}>{k.tooGood ? "check the price" : c.net >= minProfit - 1e-9 ? "profit" : c.net > 0 ? "low profit" : "not profitable"}</span>
+                        <span>{k.mode === "unit" ? "per unit" : "per pack"}</span>
                         <span>margin {pc(c.margin)} · ROI {pc(c.roi)}</span>
                         {k.tooGood ? (
                           <span className="pc-toogood" onClick={(e) => e.stopPropagation()} title={`A profit of ${gbp(HIGH_PROFIT)} or more is often one seller's inflated price. Counted as Not profitable until you check the price on Amazon and mark it OK.`}>
