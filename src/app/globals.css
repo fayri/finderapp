@@ -2829,3 +2829,12 @@ a.row-note { display: inline-flex; align-items: center; gap: 2px; font-size: 11p
   .pc-row:not(.pc-other-row) { grid-template-columns: 22px 72px minmax(0, 1fr); }
   .pc-asin-right > span { justify-content: flex-start; }
 }
+/* Shorter rows (owner, 24 Dec 2026): ASIN back on the left, profit and its label on one line */
+.pc-asin-right { display: none; }
+.pc-profit-top { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
+.pc-profit .pc-status { align-self: center; }
+@container results (max-width: 640px) { .pc-profit-top { justify-content: flex-start; } }
+@media (max-width: 860px) { .pc-profit-top { justify-content: flex-start; } }
+.pc-row:not(.pc-other-row) { grid-template-columns: 26px 96px minmax(0, 1fr) 210px; }
+@container results (max-width: 640px) { .pc-row:not(.pc-other-row) { grid-template-columns: 22px 72px minmax(0, 1fr); } }
+@media (max-width: 860px) { .pc-row:not(.pc-other-row) { grid-template-columns: 22px 72px minmax(0, 1fr); } }

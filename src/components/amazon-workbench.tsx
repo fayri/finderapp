@@ -1776,6 +1776,7 @@ function ProductCardView({
                         {onRemoveAdded ? <> · <button type="button" className="pc-linkbtn" onClick={(e) => { e.stopPropagation(); onRemoveAdded(candidate.asin); }}>move back</button></> : null}</span> : null}
                     </div>
                     <div className="pc-asin-line" onClick={(e) => e.stopPropagation()}>
+                      <AsinChip asin={candidate.asin} url={url} />
                       {candidate.sellerChecked ? <span className="pc-chip ok" title={`Brand on the Amazon page${candidate.soldBy ? ` · sold by ${candidate.soldBy}` : ""}`}><b>Brand</b> {candidate.brandOnPage || "—"}</span>
                         : <span className="pc-chip warn" title="The brand under the title on the Amazon page is read automatically after the search. Until then this listing is not counted or sent to the sheet.">
                           {fetching.has(candidate.asin) ? "Reading brand from the Amazon page…" : candidate.sellerError ? `Brand not read: ${candidate.sellerError}` : "Brand not checked yet"}
@@ -1799,11 +1800,12 @@ function ProductCardView({
                       ) : null}
                     {c ? (
                       <>
-                        <strong className={k.tooGood ? "pc-low" : c.net >= minProfit - 1e-9 ? "pc-good" : c.net > 0 ? "pc-low" : "pc-bad"}>{gbp(c.net)}</strong>
-                        {/* a coloured label too (owner, 24 Dec 2026: under All, low profit and not profitable looked the same) */}
-                        <span className={`pc-status ${c.net >= minProfit - 1e-9 && !k.tooGood ? "good" : c.net > 0 && !k.tooGood ? "low" : "bad"}`}>{k.tooGood ? "check the price" : c.net >= minProfit - 1e-9 ? "profit" : c.net > 0 ? "low profit" : "not profitable"}</span>
-                        <span>{k.mode === "unit" ? "per unit" : "per pack"}</span>
-                        <span>margin {pc(c.margin)} · ROI {pc(c.roi)}</span>
+                        {/* number and label on one line, then per pack · margin · ROI (owner, 24 Dec 2026: compact) */}
+                        <div className="pc-profit-top">
+                          <strong className={k.tooGood ? "pc-low" : c.net >= minProfit - 1e-9 ? "pc-good" : c.net > 0 ? "pc-low" : "pc-bad"}>{gbp(c.net)}</strong>
+                          <span className={`pc-status ${c.net >= minProfit - 1e-9 && !k.tooGood ? "good" : c.net > 0 && !k.tooGood ? "low" : "bad"}`}>{k.tooGood ? "check the price" : c.net >= minProfit - 1e-9 ? "profit" : c.net > 0 ? "low profit" : "not profitable"}</span>
+                        </div>
+                        <span>{k.mode === "unit" ? "per unit" : "per pack"} · margin {pc(c.margin)} · ROI {pc(c.roi)}</span>
                         {k.tooGood ? (
                           <span className="pc-toogood" onClick={(e) => e.stopPropagation()} title={`A profit of ${gbp(HIGH_PROFIT)} or more is often one seller's inflated price. Counted as Not profitable until you check the price on Amazon and mark it OK.`}>
                             Too good? Check the price{onPriceOk ? <> · <button type="button" className="pc-linkbtn" onClick={() => onPriceOk(candidate.asin, true)}>Price is OK</button></> : null}
@@ -1823,7 +1825,6 @@ function ProductCardView({
                         ) : null}
                       </div>
                     )}
-                    <div className="pc-asin-right" onClick={(e) => e.stopPropagation()}><AsinChip asin={candidate.asin} url={url} /></div>
                   </div>
                 </div>
                 {isOpen ? (
