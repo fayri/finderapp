@@ -2838,3 +2838,13 @@ a.row-note { display: inline-flex; align-items: center; gap: 2px; font-size: 11p
 .pc-row:not(.pc-other-row) { grid-template-columns: 26px 96px minmax(0, 1fr) 210px; }
 @container results (max-width: 640px) { .pc-row:not(.pc-other-row) { grid-template-columns: 22px 72px minmax(0, 1fr); } }
 @media (max-width: 860px) { .pc-row:not(.pc-other-row) { grid-template-columns: 22px 72px minmax(0, 1fr); } }
+/* Size you can type (owner, 24 Dec 2026) */
+.pc-size-edit { display: inline-flex; align-items: center; gap: 2px; cursor: pointer; }
+.pc-size-edit .pc-edit-mark { font-size: 12px; color: #64748b; margin-left: -2px; }
+.pc-size-edit:hover .pc-chip { outline: 1px dashed #6366f1; }
+.pc-chip.ok.pc-byyou { outline: 2px solid #6366f1; outline-offset: -2px; }
+.saved-loading { display: flex; align-items: center; gap: 12px; padding: 14px 16px; margin-bottom: 14px; border: 1px solid #c7d2fe; background: #eef2ff; border-radius: 12px; color: #312e81; }
+.saved-loading div { display: grid; gap: 2px; }
+.saved-loading span:not(.spinner) { font-size: 13px; color: #4338ca; }
+.offer-columns-fold > summary { cursor: pointer; font-weight: 700; color: #334155; margin: 0 0 10px; }
+.offer-columns-fold[open] > summary { display: none; }
