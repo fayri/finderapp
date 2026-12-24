@@ -100,6 +100,7 @@ export interface AmazonMatchRow extends AmazonProductInput {
   message: string;
   otherSizes?: OtherSizeListing[]; // same product line, other count/size: shown apart, no profit
   savedAt?: number; // shown from the "already searched" register (Neon), searched at this time
+  savedLoading?: boolean; // searched before, its saved result still loading in the background (Load file, 24 Dec 2026)
   bestCandidate: AmazonSearchCandidate | null;
   candidates: AmazonSearchCandidate[];
   scannedCandidateCount?: number;

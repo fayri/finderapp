@@ -41,7 +41,7 @@ import { fallbackCategory } from "@/lib/amazon-categories";
 import { getApiErrorMessage } from "@/lib/amazon-api-errors";
 import { verifyAmazonCandidates, updateAmazonTitleMatch } from "@/lib/amazon-visual-matching";
 import { columnLetter, normalizeEan, parseSpreadsheet } from "@/lib/spreadsheet";
-import { checkedKey, lookupChecked, markChecked } from "@/lib/checked";
+import { lookupSummary, checkedKey, lookupChecked, markChecked } from "@/lib/checked";
 import { lookupAdded, removeAdded, saveAdded, type AddedMatch } from "@/lib/added-matches";
 import { SavedFiles } from "@/components/saved-files";
 import { browserId, loadFileInfo, reportProgress, reportReviewed, saveFileInfo, type SavedFile } from "@/lib/saved-files";
@@ -284,7 +284,7 @@ const applyAdded = (result: AmazonMatchRow, added: AddedMatch[] | undefined) =>
   (added ?? []).reduce((r, m) => withAdded(r, m.listing, m.units === 1 ? Math.max(1, guessUnits(m.listing.title, result.size || "")) : m.units, m.price), result);
 
 // A product with a search result (found or not); "Not searched…" rows are waiting for a search
-const wasSearched = (r: AmazonMatchRow) => r.status !== "pending" && !/^not searched/i.test(r.message || "");
+const wasSearched = (r: AmazonMatchRow) => !!r.savedLoading || (r.status !== "pending" && !/^not searched/i.test(r.message || ""));
 // Position of the product searched most recently (saved results carry their search time; new ones have none = newest)
 function lastSearchedOf(rows: AmazonMatchRow[], posOf: (r: AmazonMatchRow, i: number) => number): number {
   let best = 0, bestAt = -1;
@@ -481,7 +481,16 @@ let variantIndex: VariantIndex | undefined;
 const titleCache = new Map<string, TitleMatch>();
 function setVariantIndex(v: VariantIndex) { variantIndex = v; titleCache.clear(); }
 const importantCache = new Map<string, string[]>();
+// per result object (a result is replaced, never changed, when its data changes), so a redraw costs nothing
+const importantByRow = new WeakMap<AmazonMatchRow, string[]>();
 function importantOf(result: AmazonMatchRow): string[] {
+  const known = importantByRow.get(result);
+  if (known) return known;
+  const w = importantOfUncached(result);
+  if (dictionaryReady()) importantByRow.set(result, w);
+  return w;
+}
+function importantOfUncached(result: AmazonMatchRow): string[] {
   const titles = [...result.candidates.map((c) => c.amazonTitle || c.title), ...(result.otherSizes ?? []).map((o) => o.title)];
   const key = `${result.title}|${result.brand}|${titles.length}|${titles[0] ?? ""}`;
   let w = importantCache.get(key);
@@ -503,8 +512,15 @@ const unitStatus = (result: AmazonMatchRow, c: AmazonSearchCandidate) => {
   if (movedOf(result, c.asin) === "size") return "other";
   const title = c.amazonTitle || c.title;
   const u = unitCheck(unitOf(result), result.size || "", title);
-  return u !== "other" && dimensionCheck(`${result.title} ${result.size || ""}`, title) === "other" ? "other" : u;
+  return u !== "other" && dimOf(`${result.title} ${result.size || ""}`, title) === "other" ? "other" : u;
 };
+const dimCache = new Map<string, ReturnType<typeof dimensionCheck>>();
+function dimOf(supplierText: string, title: string) {
+  const k = `${supplierText}\u0000${title}`;
+  let v = dimCache.get(k);
+  if (!v) { v = dimensionCheck(supplierText, title); if (dimCache.size > 50000) dimCache.clear(); dimCache.set(k, v); }
+  return v;
+}
 // Brand on page read and not private label, or the listing added / confirmed by the owner (owner, 9 Dec 2026: a
 // listing is not counted as profitable, nor ticked for the sheet, until its brand is confirmed).
 const brandConfirmed = (c: AmazonSearchCandidate) => !!(c.sellerChecked || c.addedByYou);
@@ -533,7 +549,17 @@ const isVariant = (result: AmazonMatchRow, c: AmazonSearchCandidate) => {
   if (ai !== undefined) return !ai;
   return dictionaryReady() && titleMatchOf(result, c).label === "variant";
 };
+// Cached per result object while the shared lookups stay the same (matchGlobals: set by the page, 24 Dec 2026: speed)
+let matchGlobals: unknown = null;
+const matchCache = new WeakMap<AmazonMatchRow, { g: unknown; list: AmazonSearchCandidate[] }>();
 function brandAndSizeMatches(result: AmazonMatchRow): AmazonSearchCandidate[] {
+  const hit = matchCache.get(result);
+  if (hit && hit.g === matchGlobals && matchGlobals !== null) return hit.list;
+  const list = brandAndSizeMatchesUncached(result);
+  matchCache.set(result, { g: matchGlobals, list });
+  return list;
+}
+function brandAndSizeMatchesUncached(result: AmazonMatchRow): AmazonSearchCandidate[] {
   const list = allBrandAndSize(result).filter((c) => !isVariant(result, c));
   if (!dictionaryReady()) return list;
   return list.map((c, i) => [c, i] as const)
@@ -551,6 +577,7 @@ function privateListings(result: AmazonMatchRow): Array<{ c: AmazonSearchCandida
 }
 
 function selectedListings(result: AmazonMatchRow): AmazonSearchCandidate[] {
+  if (!result.selectedCandidateKeys?.length) return []; // nothing ticked: no matching needed (speed)
   const keys = new Set(result.selectedCandidateKeys ?? []);
   return brandAndSizeMatches(result).filter((candidate) => keys.has(candidateKeyOf(candidate)) && brandConfirmed(candidate));
 }
@@ -790,6 +817,7 @@ function sheetRowsFor(results: AmazonMatchRow[], source: ParsedSource | null, s:
   const today = new Date().toLocaleDateString("en-GB");
   const seen = new Set<string>();
   return results.flatMap((result) => {
+    if (!result.selectedCandidateKeys?.length) return []; // nothing ticked on this product (speed: drawn on every change)
     const sup = supplierCostFor(result, regal, s);
     const fileRow = source?.rows[result.rowNumber - 1];
     const fromFile = (field: string) => {
@@ -1634,8 +1662,8 @@ function ProductCardView({
         <header className="pc-head">
           <div className="pc-head-title">
             {position ? <span className="pc-num" title="Position in your file">{position} of {total}</span> : null}
-            <strong>{pending ? (activity ? "Searching Amazon now" : "Waiting to be searched") : `${matches.length} Amazon listing${matches.length === 1 ? "" : "s"}`}</strong>
-            {pending ? (
+            <strong>{pending ? (result.savedLoading ? "Loading the saved result…" : activity ? "Searching Amazon now" : "Waiting to be searched") : `${matches.length} Amazon listing${matches.length === 1 ? "" : "s"}`}</strong>
+            {pending && !result.savedLoading ? (
               <span className="pc-activity" role="status">
                 {activity ? <>{activity.step ? <b>Step {activity.step}: </b> : null}{activity.text || "Starting…"} {activity.waitUntil ? <Countdown until={activity.waitUntil} /> : null}</>
                   : busy ? (queueAhead ? `${queueAhead} product${queueAhead === 1 ? "" : "s"} before this one` : "Next in line") : (result.message || "Not searched")}
@@ -2366,7 +2394,8 @@ function HeaderRowStep({ fileName, preview, detected, busy, onUse, onCancel }: {
 }
 
 // Supplier offers: the file's rows with title, size, pack and price; anything missing is an input box (owner, 15 Dec 2026)
-function OfferTable({ source, mapping, open, disabled, onCell, onFillAll }: {
+const OfferTable = React.memo(OfferTableView, (a, b) => a.source === b.source && a.mapping === b.mapping && a.open === b.open && a.disabled === b.disabled);
+function OfferTableView({ source, mapping, open, disabled, onCell, onFillAll }: {
   source: ParsedSource; mapping: ColumnMapping; open: boolean; disabled?: boolean;
   onCell: (rowIndex: number, col: number, value: string) => void; onFillAll: (col: number, value: string) => void;
 }) {
@@ -2588,12 +2617,17 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
     }).catch(() => {});
     return () => { live = false; };
   }, []);
-  const titlesKey = results.map((r) => r.title).join("\n");
+  // saved results still coming in (Load file): the background readers (AI, brands, photos) wait until they are all in
+  const [savedLoading, setSavedLoading] = useState<{ done: number; total: number } | null>(null);
+  const bgLoading = savedLoading !== null;
+  // kept as they were while saved results load in batches (each batch would rebuild these lists and redraw every card)
+  const frozenKeys = useRef({ titles: "", brands: "" });
+  const titlesKey = bgLoading ? frozenKeys.current.titles : (frozenKeys.current.titles = results.map((r) => r.title).join("\n"));
   const vIndex = React.useMemo(() => buildVariantIndex([...sheetTitles, ...titlesKey.split("\n")]),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [sheetTitles, titlesKey, titleTick]);
   if (variantIndex !== vIndex) setVariantIndex(vIndex);
-  const brandsKey = results.map((r) => r.brand || "").join("\n");
+  const brandsKey = bgLoading ? frozenKeys.current.brands : (frozenKeys.current.brands = results.map((r) => r.brand || "").join("\n"));
   React.useMemo(() => setKnownBrands([...sheetTitles, ...titlesKey.split("\n")], brandsKey.split("\n")), [sheetTitles, titlesKey, brandsKey]);
   // Private label: who sells the profitable listings (product page, saved in Neon for 30 days)
   const [sellerNote, setSellerNote] = useState("");
@@ -2606,7 +2640,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
   const [aiTick, setAiTick] = useState(0); // look again for products finished while the reader was busy
   useEffect(() => { void aiEnabled().then(setAiOn); }, []);
   useEffect(() => {
-    if (!aiOn?.enabled || aiBusy.current) return;
+    if (!aiOn?.enabled || aiBusy.current || bgLoading) return; // after the saved results are in (they come in batches)
     // Only listings the title reader is not sure about (owner, 15 Dec 2026): Other sizes with a close title too
     // Other sizes never go to the AI (owner, 18 Dec 2026: AI only when size and pack match): the title reader and the
     // product page decide them
@@ -2649,7 +2683,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
         }
       }
     })();
-  }, [results, aiOn, aiTick, extVersion]);
+  }, [results, aiOn, aiTick, extVersion, bgLoading]);
   const sellerTried = useRef<Set<string>>(new Set());
   const sellerAttempts = useRef<Map<string, number>>(new Map());
   const needSize = useRef<Set<string>>(new Set()); // ASINs read for their product-page size (Other sizes)
@@ -2894,7 +2928,6 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
   // jumps to the furthest product you saved to the Google Sheet.
   const [resumeAt, setResumeAt] = useState<{ searched: number; total: number; next: number } | null>(null);
   const [reviewedPos, setReviewedPos] = useState(0);
-  const [savedLoading, setSavedLoading] = useState<{ done: number; total: number } | null>(null);
   const [savedNote, setSavedNote] = useState("");
   const loadToken = useRef(0);
   function savedRowFor(p: MappedProduct, hit: { result: unknown; checkedAt: number }): AmazonMatchRow | null {
@@ -2910,30 +2943,69 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
     setReviewedPos(0);
     const fileAll = mappedProducts(src, map).filter((p) => p.title || p.ean);
     if (!fileAll.length) return;
-    // Loading message instead of the Start step (owner, 24 Dec 2026: "Load file should show the searched records, not ask to search")
+    // Fast Load file (owner, 24 Dec 2026: "faster file loading that never slows down the PC"): first only WHICH products
+    // were searched and when (tiny), so the page shows at once; then the saved results themselves, the page you land on
+    // first, the rest in the background 100 at a time. Only one page of cards is ever drawn.
     const keys = [...new Set(fileAll.map(checkedKey))];
     setSavedLoading({ done: 0, total: keys.length });
     setSavedNote("");
-    const [look, pos, added] = await Promise.all([lookupChecked(keys, (done, total) => { if (token === loadToken.current) setSavedLoading({ done, total }); }), lastSaved, lookupAdded(fileAll)]);
+    const [sum, pos, added] = await Promise.all([lookupSummary(keys), lastSaved, lookupAdded(fileAll)]);
     if (token !== loadToken.current) return; // another file was loaded meanwhile
-    setSavedLoading(null);
     addedRef.current = added;
     setReviewedPos(pos);
-    const rows = fileAll.map((p) => {
-      const hit = look.found.get(checkedKey(p));
-      const r = hit && savedRowFor(p, hit);
-      return r ? applyAdded(r, added.get(checkedKey(p))) : { ...emptyRow(p, "error", "Not searched yet."), regalImageUrl: p.regalImageUrl };
+    if (!sum.found.size) {
+      setSavedLoading(null);
+      setSavedNote(sum.note ? `Could not load saved results (${sum.note}).` : "This file has not been searched yet: check the columns, then press Start search.");
+      return;
+    }
+    const rows: AmazonMatchRow[] = fileAll.map((p) => {
+      const at = sum.found.get(checkedKey(p));
+      return at ? { ...emptyRow(p, "pending", "Loading the saved result…"), regalImageUrl: p.regalImageUrl, savedAt: at, savedLoading: true }
+        : { ...emptyRow(p, "error", "Not searched yet."), regalImageUrl: p.regalImageUrl };
     });
-    const searched = rows.filter(wasSearched).length;
-    if (!searched) { setSavedNote(look.note ? `Could not load saved results (${look.note}).` : "This file has not been searched yet: check the columns, then press Start search."); return; }
     checkRun.current = new Map(fileAll.map((p) => [p.rowNumber, p]));
     setResults(rows);
     setHasRun(true);
+    const searched = rows.filter(wasSearched).length;
     const next = rows.findIndex((r) => !wasSearched(r));
     setResumeAt({ searched, total: rows.length, next: next < 0 ? 0 : next + 1 });
     // Where you left off (owner, 14 Dec 2026): the product of the last save to the sheet, else the one searched most recently
     const target = pos > 0 ? pos : lastSearchedOf(rows, (_r, i) => i + 1);
     if (target > 1) jumpTo(target);
+    // load order: the page you land on, then outwards from it
+    const home = Math.floor(Math.max(0, target - 1) / PAGE_SIZE) * PAGE_SIZE;
+    const order = rows.map((r, i) => [r, i] as const).filter(([r]) => r.savedLoading)
+      .sort(([, a], [, b]) => {
+        const pa = a >= home && a < home + PAGE_SIZE ? -1 : Math.abs(a - home), pb = b >= home && b < home + PAGE_SIZE ? -1 : Math.abs(b - home);
+        return pa - pb || a - b;
+      });
+    const byRow = new Map(fileAll.map((p) => [p.rowNumber, p]));
+    const todoKeys = [...new Set(order.map(([r]) => checkedKey(byRow.get(r.rowNumber)!)))];
+    let done = 0;
+    setSavedLoading({ done: 0, total: todoKeys.length });
+    const homeKeys = new Set(order.filter(([, i]) => i >= home && i < home + PAGE_SIZE).map(([r]) => checkedKey(byRow.get(r.rowNumber)!)));
+    for (let i = 0; i < todoKeys.length;) {
+      const size = i === 0 && homeKeys.size ? homeKeys.size : 200; // the page you are on first (small: quick), then 200 at a time
+      const chunk = todoKeys.slice(i, i + size);
+      i += size;
+      const look = await lookupChecked(chunk);
+      if (token !== loadToken.current) return;
+      setResults((cur) => cur.map((row) => {
+        if (!row.savedLoading) return row;
+        const p = byRow.get(row.rowNumber);
+        const hit = p && look.found.get(checkedKey(p));
+        if (!p || !hit) return row;
+        const r = savedRowFor(p, hit);
+        return r ? applyAdded(r, added.get(checkedKey(p))) : { ...row, savedLoading: false, status: "error", message: "Not searched yet." };
+      }));
+      done += chunk.length;
+      setSavedLoading({ done, total: todoKeys.length });
+      await new Promise((r) => window.setTimeout(r, 60)); // let the page breathe between batches
+    }
+    if (token !== loadToken.current) return;
+    // anything the register no longer had: searched again later
+    setResults((cur) => cur.map((row) => (row.savedLoading ? { ...row, savedLoading: false, status: "error", message: "Not searched yet." } : row)));
+    setSavedLoading(null);
   }
   // A long file takes a moment to draw: try for up to 10 s until the product's card is there (owner, 14 Dec 2026: the
   // page never jumped because the card did not exist yet)
@@ -2988,7 +3060,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
   const [photoTick, setPhotoTick] = useState(0);
   useEffect(() => {
     const site = supplierSite.trim();
-    if (!offers || !site || photoBusy.current || !source || !mapping || !results.length) return;
+    if (!offers || !site || photoBusy.current || !source || !mapping || !results.length || bgLoading) return;
     let host = "";
     try { host = new URL(/^https?:\/\//i.test(site) ? site : `https://${site}`).hostname.replace(/^www\./, ""); } catch { return; }
     if (photoCount.current.login === host) return;
@@ -3015,7 +3087,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
       if (c.login !== host) setPhotoTick((t) => t + 1);
     });
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [results, offers, supplierSite, photoTick]);
+  }, [results, offers, supplierSite, photoTick, bgLoading]);
 
   // Supplier offers: a value typed in the offer table (one box per row; "all rows" fills the empty ones)
   function setOfferCell(rowIndex: number, col: number, value: string) {
@@ -3241,10 +3313,23 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
       // saved result is shown instead (owner, 5 Dec 2026), so a dropped connection or a Stop never loses a product.
       if (opts.skipChecked !== false && fileAll.length) {
         setExtStatus("Checking which products were searched before…");
-        const [look, added] = await Promise.all([lookupChecked([...new Set(fileAll.map(checkedKey))]), lookupAdded(fileAll)]);
+        // Results already on the page (Load file) are used as they are, so Start doesn't fetch them all again (24 Dec 2026)
+        const onPage = new Map<number, AmazonMatchRow>();
+        for (const r of results) {
+          const q = checkRun.current.get(r.rowNumber);
+          if (q && !r.savedLoading && wasSearched(r)) onPage.set(r.rowNumber, r);
+        }
+        const fromPage = (p: MappedProduct) => {
+          const r = onPage.get(p.rowNumber), q = checkRun.current.get(p.rowNumber);
+          return r && q && checkedKey(q) === checkedKey(p) && !(freshSince && (r.savedAt ?? Date.now()) < freshSince) ? r : undefined;
+        };
+        const need = [...new Set(fileAll.filter((p) => !fromPage(p)).map(checkedKey))];
+        const [look, added] = await Promise.all([lookupChecked(need), lookupAdded(fileAll)]);
         addedRef.current = added;
         if (look.note) setCheckedNote(`Could not check earlier searches (${look.note}), so every product is searched.`);
         for (const p of fileAll) {
+          const mine = fromPage(p);
+          if (mine) { saved.set(p.rowNumber, mine); continue; }
           const hit = look.found.get(checkedKey(p));
           if (!hit || (freshSince && hit.checkedAt < freshSince)) continue;
           const r = savedRowFor(p, hit);
@@ -3574,6 +3659,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
 
   // Fill missing / broken supplier photos once per product, a few at a time.
   useEffect(() => {
+    if (bgLoading) return;
     const todo = results.filter((r) => r.status !== "pending" && r.supplierSite?.status !== "missing" && r.supplierSite?.status !== "failed" && !imageTried.current.has(`${r.ean}|${r.regalImageUrl}`)).slice(0, 4);
     if (!todo.length) return;
     todo.forEach((r) => imageTried.current.add(`${r.ean}|${r.regalImageUrl}`));
@@ -3590,7 +3676,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
       }));
     });
     return () => { live = false; };
-  }, [results, regalCosts]);
+  }, [results, regalCosts, bgLoading]);
 
   // Product page for a few ASINs, read by the extension in the Amazon tab: £ price, category (fee) and large photo.
   function requestDetails(asins: string[]): Promise<Record<string, ListingDetails>> {
@@ -3656,7 +3742,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
   // or low profit) is read once for its brand and sellers; private-label listings are then left out. Saved in Neon.
   useEffect(() => { runningRef.current = isRunning; }, [isRunning]);
   useEffect(() => {
-    if (isRunning || !extVersion || sellerBusy.current || !dictionaryReady()) return;
+    if (isRunning || !extVersion || sellerBusy.current || !dictionaryReady() || bgLoading) return;
     // Brand / seller reading needs extension 1.6.8 or newer (owner, 9 Dec 2026)
     if (!versionAtLeast(extVersion, "1.6.8")) return; // too old to read brands: see oldExtension below
     const todo: string[] = [], laterOthers: string[] = [], matchAsins = new Set<string>();
@@ -3727,7 +3813,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
       }
     })();
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [results, isRunning, extVersion, regalCosts, profitSettings, titleTick]);
+  }, [results, isRunning, extVersion, regalCosts, profitSettings, titleTick, bgLoading]);
 
   // "Read product pages" on Other sizes (owner, 11 Dec 2026): size, number of items and price from each product page,
   // 5 at a time; saved in Neon so each listing is read once
@@ -3910,10 +3996,33 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
   // Shared lookups the cards read: a new object when any of them changes, so the cards draw again (see ProductCard)
   const cardGlobals = React.useMemo(() => ({}), // eslint-disable-next-line react-hooks/exhaustive-deps
     [vIndex, priceMarks, packMarks, brandReviews, brandsKey, titleTick]);
+  matchGlobals = cardGlobals;
   const selectedTotal = results.reduce((sum, result) => sum + selectedListings(result).length, 0);
-  const profitableFlags = React.useMemo(() => results.map((r) => r.status === "pending" || productHasProfit(r, supplierCostFor(r, regalCosts, profitSettings), profitSettings)),
+  // worked out once per result object; only new or changed results cost anything (24 Dec 2026: background loading)
+  const profitCache = React.useMemo(() => new WeakMap<AmazonMatchRow, boolean>(), // eslint-disable-next-line react-hooks/exhaustive-deps
+    [regalCosts, profitSettings, cardGlobals]);
+  // filled in the browser's idle time, a few products at a time, so a big file never blocks the page (24 Dec 2026)
+  const [profitTick, setProfitTick] = useState(0);
+  useEffect(() => {
+    const todo = results.filter((r) => r.status !== "pending" && profitCache.get(r) === undefined);
+    if (!todo.length) return;
+    let cancelled = false, i = 0;
+    const idle = (cb: () => void) => (typeof window.requestIdleCallback === "function" ? window.requestIdleCallback(cb, { timeout: 500 }) : setTimeout(cb, 16));
+    const step = () => {
+      if (cancelled) return;
+      const until = performance.now() + 12;
+      while (i < todo.length && performance.now() < until) {
+        const r = todo[i++];
+        profitCache.set(r, productHasProfit(r, supplierCostFor(r, regalCosts, profitSettings), profitSettings));
+      }
+      if (i < todo.length) idle(step); else setProfitTick((t) => t + 1);
+    };
+    idle(step);
+    return () => { cancelled = true; };
+  }, [results, regalCosts, profitSettings, profitCache]);
+  const profitableFlags = React.useMemo(() => results.map((r) => r.status === "pending" || profitCache.get(r) === true),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [results, regalCosts, profitSettings, cardGlobals]);
+    [results, profitCache, profitTick]);
   // The global filter never hides a product: it sets which matches every product shows (owner, 3 Dec 2026 14:00).
   // Position in the whole file (so "Start at product 400" still shows 400 of 813)
   const fileProducts = React.useMemo(() => products.filter((p) => p.title || p.ean), [products]);
@@ -4137,6 +4246,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
                 {orphanRun.stopping ? "Stopping…" : <button type="button" className="pc-linkbtn" onClick={() => window.postMessage({ source: "finder-page", type: "FINDER_STOP" }, window.location.origin)}>Stop it</button>}
               </p>
             ) : null}
+            {savedLoading && hasRun ? <p className="side-line" role="status" title="Saved results load in the background, the page you are on first; Start is ready when they are in">Loading saved results · {savedLoading.done} of {savedLoading.total}</p> : null}
             {savedNote && !isRunning && !hasRun ? <p className="side-muted resume-note" role="status">{savedNote}</p> : null}
             {resumeAt && !isRunning ? (
               <p className="side-muted resume-note" role="status">
@@ -4210,11 +4320,11 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
         </aside>
 
         <section className="finder-main" aria-label="Search results">
-          {savedLoading ? (
+          {savedLoading && !hasRun ? (
             <div className="saved-loading" role="status">
               <span className="spinner" aria-hidden="true" />
               <div><strong>Loading the saved search results…</strong>
-                <span>{savedLoading.done} of {savedLoading.total} products checked. Products searched before are shown here; nothing is searched on Amazon.</span></div>
+                <span>Checking which of {savedLoading.total} products were searched before. Nothing is searched on Amazon.</span></div>
             </div>
           ) : null}
           {headerAsk ? (

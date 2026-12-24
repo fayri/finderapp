@@ -1,6 +1,6 @@
 # FinderApp: full specification (rebuild guide)
 
-Last updated 24 Dec 2026 (after PR #76). This is the single source for rebuilding FinderApp. It lists every rule the owner has set and how the app applies it. Where it disagrees with older sections of PROJECT_BRAIN.md, this file wins.
+Last updated 24 Dec 2026 (fast Load file). This is the single source for rebuilding FinderApp. It lists every rule the owner has set and how the app applies it. Where it disagrees with older sections of PROJECT_BRAIN.md, this file wins.
 
 ## 1. What it is, where it lives
 
@@ -175,7 +175,12 @@ Last updated 24 Dec 2026 (after PR #76). This is the single source for rebuildin
   | `listing_overrides` | units, price, moved, size_text per EAN+ASIN |
   | `ext_log` | extension log |
 
-- **Uploaded files list:** "Load file" shows the saved results at once, with a loading box and no Start needed. It jumps to the product of the **last save to the sheet**, else the product **searched most recently**. Never-searched files say so.
+- **Uploaded files list:** "Load file" shows the saved results with no Start needed. It jumps to the product of the **last save to the sheet**, else the product **searched most recently**. Never-searched files say so.
+- **Fast loading (never slows the PC):**
+  1. `/api/checked` `summary` tells which products were searched and when; this is tiny and returns in under a second. Placeholder cards ("Loading the saved result…") show at once.
+  2. Full results load in the background: the page you land on first, then 200 at a time with a pause between batches.
+  3. While loading, the AI, brand, photo readers and the shared word/brand lists wait. Matches and profit flags are cached per result object, and the profitable count is worked out in idle time.
+  4. Start reuses the results already on the page instead of fetching them again.
 
 ## 10. Screen layout
 
