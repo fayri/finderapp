@@ -2848,3 +2848,15 @@ a.row-note { display: inline-flex; align-items: center; gap: 2px; font-size: 11p
 .saved-loading span:not(.spinner) { font-size: 13px; color: #4338ca; }
 .offer-columns-fold > summary { cursor: pointer; font-weight: 700; color: #334155; margin: 0 0 10px; }
 .offer-columns-fold[open] > summary { display: none; }
+.pc-status.check { background: #ffedd5; color: #9a3412; }
+.pc-row-wrap.st-brand { box-shadow: inset 5px 0 0 #fb923c; }
+/* Sheet buttons (owner, 25 Dec 2026) */
+.sheet-btns { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.sheet-btns .secondary-button { justify-content: center; width: 100%; }
+.sheet-remove:not(:disabled) { color: #b42318; border-color: #fca5a5; }
+.sheet-confirm { padding: 8px; background: #fffbeb; border: 1px solid #f59e0b; border-radius: 8px; font-size: 12px; }
+.sheet-confirm p { margin: 0 0 4px; color: #b45309; font-weight: 600; }
+.sheet-confirm ul { margin: 0 0 6px 16px; padding: 0; max-height: 120px; overflow-y: auto; }
+.sheet-confirm-red { background: #fef2f2; border-color: #f87171; }
+.sheet-confirm-red p { color: #b42318; }
+.sheet-remove-go { background: #b42318 !important; border-color: #b42318 !important; }

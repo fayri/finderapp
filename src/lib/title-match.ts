@@ -70,6 +70,9 @@ const SOFT = new Set([
   "fresh", "clean", "deep", "natural", "unisex", "adult", "adults", "item", "items", "unit", "units", "piece", "pieces",
   "single", "double", "brand", "packaging", "vary", "may", "pick", "choose", "any", "style", "design",
   "flushable", "biodegradable", "moist", "wet", "advanced", "eco", "plastic", "vegan", "gentle", "pro",
+  // trade and material words (owner, 25 Dec 2026: BRASSO PROFESSIONAL POLISH is "Brasso Liquid Metal Polish")
+  "professional", "prof", "trade", "catering", "commercial", "industrial", "heavy", "duty", "metal", "steel", "stainless",
+  "glass", "wood", "wooden", "leather", "liquid", "solid", "concentrate", "concentrated",
 ]);
 const lettersOnly = (s: string) => (s || "").toLowerCase().replace(/[^a-z0-9]/g, "");
 const stem = (w: string) => (w.length > 4 ? w.replace(/(ies)$/, "y").replace(/(es|s)$/, "") : w);
