@@ -165,6 +165,7 @@ Last updated 25 Dec 2026 (sheet Add / Update / Remove, tab counts). This is the 
   - **Add:** ticked listings not on the sheet yet. A duplicate of an existing EAN+ASIN asks first, then highlights yellow.
   - **Update:** ticked listings already on the sheet; their rows are rewritten in place with the current price, pack and profit.
   - **Remove:** ticked listings already on the sheet; the rows are deleted after a red confirm box, and the listings can be added again.
+  - **Updating the sheet script:** paste the new code but keep the `SHARED_PIN` line, which must equal Render `SHEET_PIN`. Then Deploy → Manage deployments → Edit (pencil) → Version "New version" → Deploy, which keeps the same link. "New deployment" makes a new link that must then go into `DEFAULT_SHEET_URL` or Render `SHEET_URL`. Full steps are in `sheets/README.md`.
   - Sheet web app (25 Dec script): `https://script.google.com/macros/s/AKfycbx2JNvN5J13jVlMxDg2YaG_zNXaII9XgI4243hvqJqM-kBMgtRKGHKBSLtRo8bwUE-KPw/exec`, the default in `src/app/api/sheet/route.ts`. Render env `SHEET_URL` overrides it.
   - `/api/sheet` relays the actions check / append / update / remove / keys to the Apps Script (`sheets/finder-sheet-writer.gs`, 25 Dec version); the server adds the PIN.
   - "Saved" marks come from the sheet itself (action `keys`); an old script keeps the browser's own marks.

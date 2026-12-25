@@ -1,12 +1,15 @@
 /*
  * Product Finder -> Google Sheet ("Save selected to Google Sheet" button on /amazon).
  *
- * One-time setup (sheet owner):
- *  1. Open the team sheet -> Extensions -> Apps Script. Delete any code there and paste this whole file.
- *  2. Change SHARED_PIN below to a short secret (e.g. 4821). Teammates type the same PIN on the Finder page once.
- *  3. Deploy -> New deployment -> type "Web app": Execute as "Me", Who has access "Anyone". Deploy, approve,
- *     copy the Web app URL (https://script.google.com/macros/s/.../exec) and paste it on the Finder page
- *     (Profit settings -> Google Sheet link). After later code changes: Deploy -> Manage deployments -> Edit -> New version.
+ * Setup (checked against the app's code on 25 Dec 2026):
+ *  - The PIN lives on the server: Render -> Environment -> SHEET_PIN. SHARED_PIN below must be exactly the same value.
+ *    Nobody types a PIN on the Finder page (Settings says "the sheet link and PIN are built in").
+ *  - The web app link is built into the app (src/app/api/sheet/route.ts, DEFAULT_SHEET_URL). Render -> Environment ->
+ *    SHEET_URL, if set, overrides it. There is no link box on the Finder page.
+ *  - To change this code later and KEEP the same link: Extensions -> Apps Script, paste the new code (keep your SHARED_PIN
+ *    line), Save, then Deploy -> Manage deployments -> pencil (Edit) on the existing web app -> Version: "New version" ->
+ *    Deploy. Do NOT use "New deployment": that makes a new link, which then has to be put into the app (code or SHEET_URL).
+ *  - First time only: Deploy -> New deployment -> type "Web app", Execute as "Me", Who has access "Anyone".
  *
  * Actions (owner, 25 Dec 2026: add, update and remove from the Finder page, one button each):
  *  - append: adds rows to the tab SHEET_NAME (columns matched by the header names in row 1). A product already on the
