@@ -2798,15 +2798,21 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
   React.useMemo(() => setKnownBrands([...sheetTitles, ...titlesKey.split("\n")], brandsKey.split("\n")), [sheetTitles, titlesKey, brandsKey]);
   // Private label: who sells the profitable listings (product page, saved in Neon for 30 days)
   const [sellerNote, setSellerNote] = useState("");
-  // AI title reader (owner, 14 Dec 2026): every product's listings are read once by Claude (saved in Neon), in the
-  // background, also while the search runs (it does not touch Amazon)
+  // AI title reader (owner, 14 Dec 2026): listings are read once by the AI (saved in Neon), in the background, also while
+  // the search runs (it does not touch Amazon). ONLY the page of products being looked at (owner, 25 Dec 2026: opening the
+  // Regal list queued 1,048 products and spent credits on products nobody was looking at). It waits 2 s on a page first, so
+  // paging through costs nothing, and stops when the page is left or another file is loaded.
   const [aiNote, setAiNote] = useState("");
   const [aiOn, setAiOn] = useState<AiStatus | null>(null);
   const aiTried = useRef<Set<string>>(new Set());
   const aiBusy = useRef(false);
+  const aiPageKeys = useRef<Set<string>>(new Set()); // the products on the page now
   const [aiTick, setAiTick] = useState(0); // look again for products finished while the reader was busy
   useEffect(() => { void aiEnabled().then(setAiOn); }, []);
   useEffect(() => {
+    const first = Math.min(page, Math.max(0, Math.ceil(results.length / PAGE_SIZE) - 1)) * PAGE_SIZE;
+    const onPage = results.slice(first, first + PAGE_SIZE);
+    aiPageKeys.current = new Set(onPage.map((r) => r.key));
     if (!aiOn?.enabled || aiBusy.current || bgLoading) return; // after the saved results are in (they come in batches)
     // Only listings the title reader is not sure about (owner, 15 Dec 2026): Other sizes with a close title too
     // Other sizes never go to the AI (owner, 18 Dec 2026: AI only when size and pack match): the title reader and the
@@ -2820,14 +2826,16 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
         page: [c.sizeFrom, c.countFrom, c.pageBullets ? `about this item: ${c.pageBullets.slice(0, 280)}` : ""].filter(Boolean).join("; ") })),
     ].filter((l) => l.asin).slice(0, 30);
     const triedKey = (r: AmazonMatchRow, l: Array<{ asin: string }>) => `${r.key}|${l.map((x) => x.asin).sort().join(",")}`;
-    const todo = results.filter((r) => r.status !== "pending").map((r) => ({ r, listings: aiListings(r) }))
+    const todo = onPage.filter((r) => r.status !== "pending").map((r) => ({ r, listings: aiListings(r) }))
       .filter(({ r, listings }) => listings.length && !aiTried.current.has(triedKey(r, listings)));
     if (!todo.length) return;
     aiBusy.current = true;
     void (async () => {
-      let failed = "", paused = false, model = "";
+      let failed = "", paused = false, model = "", left = false;
       try {
+        await new Promise((ok) => window.setTimeout(ok, 2000)); // only passing by: nothing is read
         for (const [i, { r, listings }] of todo.entries()) {
+          if (!aiPageKeys.current.has(r.key)) { left = true; break; } // page left or another file loaded
           const tried = triedKey(r, listings);
           aiTried.current.add(tried);
           setAiNote(`AI reading ${listings.length} listing${listings.length === 1 ? "" : "s"} whose pack count the title and product page don't make clear: product ${i + 1} of ${todo.length}`);
@@ -2846,11 +2854,11 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
         } else {
           setAiNote(failed || (model ? `AI title reader: last read by ${model}` : ""));
           void aiEnabled().then(setAiOn); // today's usage
-          if (!failed) setAiTick((t) => t + 1);
+          if (!failed || left) setAiTick((t) => t + 1);
         }
       }
     })();
-  }, [results, aiOn, aiTick, extVersion, bgLoading]);
+  }, [results, page, aiOn, aiTick, extVersion, bgLoading]);
   const sellerTried = useRef<Set<string>>(new Set());
   const sellerAttempts = useRef<Map<string, number>>(new Map());
   const needSize = useRef<Set<string>>(new Set()); // ASINs read for their product-page size (Other sizes)
