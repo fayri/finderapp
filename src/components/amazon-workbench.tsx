@@ -903,9 +903,10 @@ const sheetReady = (cfg: SheetCfg) => Boolean(cfg.pinOnServer) || cfg.pin.trim()
 // Google Sheet (owner, 25 Dec 2026): one button each for Add, Update and Remove, working on the ticked listings, so one
 // click does only that. Add = ticked ones not on the sheet yet; Update and Remove = ticked ones already on it (Remove is
 // confirmed first). "Saved" comes from the sheet itself when its script is the 25 Dec one (action "keys").
-function SheetSaver({ rows, savedKeys, onSaved, onRemoved, cfg, onOpenSettings, scriptOld }: {
+function SheetSaver({ rows, savedKeys, onSaved, onRemoved, cfg, onOpenSettings, scriptOld, updateReady }: {
   rows: () => SheetRow[]; savedKeys: Set<string>; onSaved: (keys: string[]) => void; onRemoved: (keys: string[]) => void; cfg: SheetCfg; onOpenSettings: () => void;
   scriptOld: boolean;
+  updateReady: boolean; // the sheet's script has the safe Update (version 2, 25 Dec 2026): the first one overwrote notes and formulas
 }) {
   const [state, setState] = useState<{ step: "idle" | "checking" | "confirm" | "confirmRemove" | "saving" | "done" | "error"; text: string; rows?: SheetRow[]; dups?: number[][] }>({ step: "idle", text: "" });
   const ready = sheetReady(cfg);
@@ -916,7 +917,7 @@ function SheetSaver({ rows, savedKeys, onSaved, onRemoved, cfg, onOpenSettings, 
     const r = await fetch("/api/sheet", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ pin: cfg.pinOnServer ? "" : cfg.pin.trim(), action, rows: list }) });
     const d = await r.json();
     if (!d.ok) throw new Error(/unknown action/i.test(String(d.error)) ? "The sheet's script is the old one: paste the new script once (see the note below), then try again." : d.error || "The sheet did not accept the rows.");
-    return d as { duplicates?: number[][]; added?: number; firstRow?: number; lastRow?: number; highlighted?: number[]; sheet?: string; updated?: number[]; missing?: string[]; removed?: number };
+    return d as { duplicates?: number[][]; added?: number; firstRow?: number; lastRow?: number; highlighted?: number[]; sheet?: string; updated?: number[]; missing?: string[]; removed?: number; formulas?: number };
   }
   async function append(list: SheetRow[]) {
     setState({ step: "saving", text: `Adding ${list.length} row(s)…` });
@@ -942,7 +943,7 @@ function SheetSaver({ rows, savedKeys, onSaved, onRemoved, cfg, onOpenSettings, 
       const d = await call("update", onSheet);
       const miss = d.missing?.length ?? 0;
       if (miss) onRemoved(d.missing ?? []); // not on the sheet any more (deleted there by hand): can be added again
-      setState({ step: "done", text: `Updated ${d.updated?.length ?? 0} row(s) with the current price, pack and profit.${miss ? ` ${miss} not on the sheet any more: tick and Add them.` : ""}` });
+      setState({ step: "done", text: `Updated ${d.updated?.length ?? 0} row(s): selling price, profit, supplier cost and pack.${d.formulas ? ` ${d.formulas} cell(s) with a formula left as they are.` : ""}${miss ? ` ${miss} not on the sheet any more: tick and Add them.` : ""}` });
     } catch (e) { setState({ step: "error", text: e instanceof Error ? e.message : String(e) }); }
   }
   async function remove() {
@@ -968,8 +969,8 @@ function SheetSaver({ rows, savedKeys, onSaved, onRemoved, cfg, onOpenSettings, 
         {busy ? "Working…" : `Add ${pending.length || ""} to sheet`}
       </button>
       <div className="sheet-btns">
-        <button type="button" className="secondary-button" disabled={!ready || busy || !onSheet.length || scriptOld} onClick={update}
-          title={scriptOld ? "Needs the new sheet script (note below)" : "Rewrites the ticked listings' rows on the sheet with the current price, pack and profit"}>Update {onSheet.length || ""}</button>
+        <button type="button" className="secondary-button" disabled={!ready || busy || !onSheet.length || !updateReady} onClick={update}
+          title={!updateReady ? "Needs the new sheet script (note below)" : "On the sheet, for the ticked listings: selling price, profit, supplier cost, pack and the Finder's own note. Your notes, formulas and other columns are not touched"}>Update {onSheet.length || ""}</button>
         <button type="button" className="secondary-button sheet-remove" disabled={!ready || busy || !onSheet.length || scriptOld} onClick={() => setState({ step: "confirmRemove", text: "" })}
           title={scriptOld ? "Needs the new sheet script (note below)" : "Deletes the ticked listings' rows from the sheet (asks first)"}>Remove {onSheet.length || ""}</button>
       </div>
@@ -988,7 +989,7 @@ function SheetSaver({ rows, savedKeys, onSaved, onRemoved, cfg, onOpenSettings, 
           <button type="button" className="text-button" onClick={() => setState({ step: "idle", text: "" })}>Cancel</button>
         </div>
       ) : state.text ? <p role="status" style={{ margin: 0, fontSize: "12px", color: state.step === "error" ? "#b42318" : state.step === "done" ? "#0f7a3d" : "#475569" }}>{state.text}</p> : null}
-      {scriptOld && ready ? <p className="side-muted warn-text" style={{ margin: 0, fontSize: "12px" }}>Update and Remove need the new sheet script: paste it once in the sheet&apos;s Apps Script and deploy a new version (same link).</p> : null}
+      {(scriptOld || !updateReady) && ready && onSheet.length ? <p className="side-muted warn-text" style={{ margin: 0, fontSize: "12px" }}>{scriptOld ? "Update and Remove need" : "Update is off until the sheet has"} the new sheet script. In the sheet: Extensions → Apps Script, paste it (keep your PIN line), then Deploy → Manage deployments → Edit → New version.</p> : null}
       {!ready ? <button type="button" className="text-button side-linkbtn" onClick={onOpenSettings}>Type the sheet PIN in Settings</button> : null}
     </div>
   );
@@ -2642,6 +2643,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
   // "Saved" from the sheet itself (owner, 25 Dec 2026): the same on every computer, and rows deleted in the sheet show
   // as not saved. An old sheet script without "keys" keeps the marks of this browser.
   const [sheetScriptOld, setSheetScriptOld] = useState(false);
+  const [sheetUpdateReady, setSheetUpdateReady] = useState(false);
   useEffect(() => {
     let live = true;
     const pin = (() => { try { return JSON.parse(localStorage.getItem("finder.sheet") || "{}").pin || ""; } catch { return ""; } })();
@@ -2649,6 +2651,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
       .then((r) => r.json()).then((d) => {
         if (!live) return;
         if (d?.ok && Array.isArray(d.keys)) {
+          setSheetUpdateReady(Number(d.version) >= 2);
           const next = new Set<string>(d.keys);
           setSavedKeys(next);
           try { window.localStorage.setItem("finder.saved", JSON.stringify([...next].slice(-20000))); } catch { /* ignore */ }
@@ -4428,7 +4431,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
               <span className="side-muted">{results.filter((r, i) => r.status !== "pending" && profitableFlags[i]).length} of {results.length} products have a profitable match ({gbp(minProfitOf(profitSettings))}+ per unit)</span>
               <strong className="side-label">Google Sheet</strong>
               <SheetSaver rows={() => sheetRowsFor(results, source, profitSettings, regalCosts, regalSheet, offers ? (uploadedFile?.name || source?.fileName || "offer file") : "")} savedKeys={savedKeys} onSaved={(keys) => { markSaved(keys); noteReviewed(keys); }}
-                onRemoved={unmarkSaved} scriptOld={sheetScriptOld}
+                onRemoved={unmarkSaved} scriptOld={sheetScriptOld} updateReady={sheetUpdateReady}
                 cfg={sheetCfg} onOpenSettings={() => setSettingsOpen(true)} />
               <button type="button" className="secondary-button export-button side-wide" onClick={() => downloadSelected(results, uploadedFile?.name ?? source?.fileName ?? "amazon-matches", profitSettings, regalCosts)} disabled={!selectedTotal}>
                 <Download size={15} aria-hidden="true" /> Download ticked ({selectedTotal})

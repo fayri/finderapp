@@ -21,5 +21,5 @@ new link is put into the code (`DEFAULT_SHEET_URL`) or into Render's `SHEET_URL`
 **First setup only**: Deploy -> New deployment -> type "Web app", Execute as "Me", Who has access "Anyone"; put the link in
 `DEFAULT_SHEET_URL` (or Render `SHEET_URL`) and the PIN in Render `SHEET_PIN` and in `SHARED_PIN`.
 
-**What it does**: add (duplicates of the same EAN + ASIN are warned about, then highlighted yellow), update (rewrites those rows
-in place), remove (deletes those rows; the page asks first), keys (lists the EAN|ASIN on the sheet for the "Saved" marks).
+**What it does**: add (duplicates of the same EAN + ASIN are warned about, then highlighted yellow), update (only price, profit, supplier
+cost, pack and the Finder's own note; formulas, your own text and other columns stay), remove (deletes those rows; the page asks first), keys (lists the EAN|ASIN on the sheet for the "Saved" marks).

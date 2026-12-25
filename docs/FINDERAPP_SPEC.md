@@ -1,6 +1,6 @@
 # FinderApp: full specification (rebuild guide)
 
-Last updated 25 Dec 2026 (one card per product, column choice remembered). This is the single source for rebuilding FinderApp. It lists every rule the owner has set and how the app applies it. Where it disagrees with older sections of PROJECT_BRAIN.md, this file wins.
+Last updated 25 Dec 2026 (safe Update on the sheet, script version 2). This is the single source for rebuilding FinderApp. It lists every rule the owner has set and how the app applies it. Where it disagrees with older sections of PROJECT_BRAIN.md, this file wins.
 
 ## 1. What it is, where it lives
 
@@ -170,7 +170,7 @@ Last updated 25 Dec 2026 (one card per product, column choice remembered). This 
 
 - **Google Sheet:** three buttons work on the ticked listings, each doing only its own job:
   - **Add:** ticked listings not on the sheet yet. A duplicate of an existing EAN+ASIN asks first, then highlights yellow.
-  - **Update:** ticked listings already on the sheet; their rows are rewritten in place with the current price, pack and profit.
+  - **Update:** ticked listings already on the sheet. It writes only Net Profit, Selling Price (per unit), Sterling Price, Sterling Unit and Pack, and in Notes only the Finder's own text. Formulas, everything typed by hand (also inside Notes or in Description) and all other columns are never touched. The button is off until the sheet's script reports version 2.
   - **Remove:** ticked listings already on the sheet; the rows are deleted after a red confirm box, and the listings can be added again.
   - **Updating the sheet script:** paste the new code but keep the `SHARED_PIN` line, which must equal Render `SHEET_PIN`. Then Deploy → Manage deployments → Edit (pencil) → Version "New version" → Deploy, which keeps the same link. "New deployment" makes a new link that must then go into `DEFAULT_SHEET_URL` or Render `SHEET_URL`. Full steps are in `sheets/README.md`.
   - Sheet web app (25 Dec script): `https://script.google.com/macros/s/AKfycbx2JNvN5J13jVlMxDg2YaG_zNXaII9XgI4243hvqJqM-kBMgtRKGHKBSLtRo8bwUE-KPw/exec`, the default in `src/app/api/sheet/route.ts`. Render env `SHEET_URL` overrides it.
