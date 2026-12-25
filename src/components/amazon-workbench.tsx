@@ -49,7 +49,8 @@ import { brandInTitle, buildVariantIndex, dictionaryReady, highlightParts, impor
 import { dimensionCheck, measures, sizeInText, sizeUnderstood, supplierUnit, titleHasSize, unitCheck, unitsFromSize } from "@/lib/unit-size";
 import { readTitles, aiEnabled, type AiRead, type AiStatus } from "@/lib/ai-read";
 import { readTitle } from "@/lib/title-reader";
-import { OFFER_FIELDS, TYPED, offerMissing, prepareOffer, readOfferFile, storeOfferPhotos, type OfferField } from "@/lib/offer-file";
+import { OFFER_FIELDS, TYPED, costBasis, isRegalLayout, offerMissing, prepareOffer, readOfferFile, storeOfferPhotos, typeColumn, type OfferField } from "@/lib/offer-file";
+import { NOT_CHOSEN, NOT_IN_FILE, fromChoice, loadChoice, saveChoice } from "@/lib/column-choice";
 import { lengthCount, lengthPair, missedByOldReader, nTimesWord, packCountOf, packsOfSupplierCount, timesToX } from "@/lib/pack-count";
 import { AMAZON_BRAND, brandReason, privateLabelReason, setBrandVerdicts, setKnownBrands } from "@/lib/private-label";
 import { buildAmazonProductSearchQuery, buildAmazonSearchUrl } from "@/lib/amazon-search-url";
@@ -166,6 +167,12 @@ function initialMapping(source: ParsedSource): ColumnMapping {
 }
 
 
+// Supplier offers: the columns still to be chosen by the owner (nothing is searched or loaded before that)
+function toChoose(map: ColumnMapping): string[] {
+  return [map.title === null ? "Product title" : "", map.cost === null ? "Cost price" : "", map.cost !== null && !map.costIs ? "The cost is" : "",
+    map.size === null ? "Size" : "", map.pack === null ? "Pack" : "", map.ean === NOT_CHOSEN ? "EAN" : ""].filter(Boolean);
+}
+
 function cell(row: string[], index: number | null): string {
   return index === null ? "" : (row[index] ?? "").trim();
 }
@@ -209,6 +216,23 @@ function uniqueProducts(products: MappedProduct[]): MappedProduct[] {
     if (!unique.has(product.key)) unique.set(product.key, product);
   }
   return Array.from(unique.values());
+}
+
+// The file's products, one card each (owner, 25 Dec 2026): a Google Sheet export has one row per SAVED LISTING, so a product
+// with 2 saved listings came twice (Gillette Mach 3, "14 of 57" and "15 of 57" with the same results). Rows with the same
+// EAN, title, size, pack, brand AND cost are one product; another pack or another cost stays a product of its own.
+function productsOfFile(products: MappedProduct[]): MappedProduct[] {
+  const byKey = new Map<string, MappedProduct>();
+  for (const p of products) {
+    if (!p.title && !p.ean) continue;
+    const cost = parseCost(p.cost);
+    const k = `${checkedKey(p)}|${Number.isFinite(cost) ? cost : ""}`;
+    const first = byKey.get(k);
+    if (!first) byKey.set(k, p);
+    else if ((!first.regalImageUrl && p.regalImageUrl) || (!first.weightKg && p.weightKg)) // a photo or weight only a later row has
+      byKey.set(k, { ...first, regalImageUrl: first.regalImageUrl || p.regalImageUrl, weightKg: first.weightKg || p.weightKg });
+  }
+  return [...byKey.values()];
 }
 
 async function readImageLabelText(
@@ -2509,6 +2533,7 @@ function ColumnSelect({
   value,
   onChange,
   noneLabel,
+  ask,
 }: {
   field: keyof ColumnMapping;
   label: string;
@@ -2517,16 +2542,20 @@ function ColumnSelect({
   value: number | null;
   onChange: (field: keyof ColumnMapping, value: number | null) => void;
   noneLabel?: string; // a required column that can be typed instead (Supplier offers)
+  ask?: boolean; // the owner chooses: nothing is picked until then, and "not in my file" is a choice of its own
 }) {
+  const open = ask && (value === null || value === NOT_CHOSEN);
   return (
     <label className="amazon-column-field" htmlFor={`amazon-column-${field}`}>
       <span>{label}{required ? " *" : ""}</span>
       <select
         id={`amazon-column-${field}`}
-        value={value ?? ""}
-        onChange={(event) => onChange(field, event.target.value === "" ? null : Number(event.target.value))}
+        className={open ? "column-open" : undefined}
+        value={open ? "" : value ?? ""}
+        onChange={(event) => { if (ask && event.target.value === "") return; onChange(field, event.target.value === "" ? null : Number(event.target.value)); }}
       >
-        {!required || noneLabel ? <option value="">{noneLabel || "Not provided"}</option> : null}
+        {ask ? <><option value="">Choose a column…</option><option value={NOT_IN_FILE}>{noneLabel || "Not in my file"}</option></>
+          : !required || noneLabel ? <option value="">{noneLabel || "Not provided"}</option> : null}
         {source.headers.map((header, index) => (/^Column [A-Z]+$/.test(header) && index !== value && !source.rows.some((r) => (r[index] ?? "").trim())) ? null : (
           <option key={`${field}-${index}`} value={index}>
             {/\((typed|from [^)]*|supplier website)\)$/.test(header) || header === "Section" ? `+ ${header}` : `${columnLetter(index)} - ${header || "(no name)"}`}
@@ -2950,18 +2979,19 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
         // offers: always searched fresh; the file (with what you type) is saved when the search starts. Photos in the
         // sheet are stored first so the rows carry a short link to each
         const photoUrls = parsed.images ? await storeOfferPhotos(parsed.images) : {};
-        const [src, map] = readOfferFile(parsed, photoUrls);
+        const [src, map] = await offerColumns(parsed, photoUrls);
         setSource(src); setMapping(map); setUploadedFile(file); setFileId("");
         // products searched before show their saved result at once and are not searched again (owner, 18 Dec 2026:
         // "same rule as Amazon matching"; it also saves AI credits)
         const info = saveFileInfo("offers", src).then((r) => { setFileId(r.id); setFilesTick((t) => t + 1); return r.lastSavedPos; });
-        void showSaved(src, map, info);
+        if (toChoose(map).length) void info.then((pos) => setReviewedPos(pos)); // shown as soon as the columns are chosen
+        else void showSaved(src, map, info);
         return;
       }
+      const map = await amazonColumns(parsed);
       setSource(parsed);
-      setMapping(initialMapping(parsed));
+      setMapping(map);
       setUploadedFile(file);
-      const map = initialMapping(parsed);
       const info = saveFileInfo("amazon", parsed).then((r) => { setFileId(r.id); setFilesTick((t) => t + 1); return r.lastSavedPos; });
       void showSaved(parsed, map, info);
     } catch (error) {
@@ -2970,6 +3000,41 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
       setIsParsing(false);
       if (inputRef.current) inputRef.current.value = "";
     }
+  }
+
+  // Which columns a file starts with (owner, 25 Dec 2026): the ones you chose last time for a file with these column names;
+  // else, on Supplier offers, only the Regal layout is picked by the app and every other file is left for you to choose
+  const [columnsFrom, setColumnsFrom] = useState<"" | "remembered" | "regal">("");
+  async function offerColumns(parsed: ParsedSource, photoUrls: Record<number, string> = {}): Promise<[ParsedSource, ColumnMapping]> {
+    const [src, guess] = readOfferFile(parsed, photoUrls);
+    const known = await loadChoice("offers", src);
+    if (known) {
+      let s = src, m: ColumnMapping = { ...guess, ...fromChoice(src, known) } as ColumnMapping;
+      m.ean ??= NOT_CHOSEN;
+      for (const [f] of OFFER_FIELDS) { // "typed" columns are the app's own: added again when this copy of the file has none
+        const was = known.fields[f];
+        if (m[f] === null && was && was !== "none" && was.h.endsWith(TYPED)) [s, m] = typeColumn(s, m, f);
+      }
+      setColumnsFrom("remembered");
+      return [s, m];
+    }
+    if (isRegalLayout(src.headers)) { setColumnsFrom("regal"); return prepareOffer(src, guess); }
+    setColumnsFrom("");
+    const photo = guess.image !== null && src.headers[guess.image] === "Photo (from file)" ? guess.image : null; // photos inside the sheet
+    return [src, { ean: NOT_CHOSEN, title: null, brand: null, variant: null, size: null, pack: null, image: photo, cost: null, weight: null, costIs: undefined }];
+  }
+  async function amazonColumns(parsed: ParsedSource): Promise<ColumnMapping> {
+    const auto = initialMapping(parsed), known = await loadChoice("amazon", parsed);
+    if (!known) return auto;
+    const m = fromChoice(parsed, known);
+    return { ...auto, ...m, ean: m.ean ?? auto.ean } as ColumnMapping;
+  }
+  // One click for the clear ones; the price is always left to you
+  function fillAllButPrice() {
+    if (!source || !mapping) return;
+    const [src, g] = readOfferFile(source);
+    applyMapping(src, { ...mapping, title: mapping.title ?? g.title, size: mapping.size ?? g.size, pack: mapping.pack ?? g.pack, brand: mapping.brand ?? g.brand,
+      ean: mapping.ean === NOT_CHOSEN ? g.ean ?? NOT_CHOSEN : mapping.ean });
   }
 
   async function openSavedFile(f: SavedFile) {
@@ -2981,12 +3046,13 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
       const info = await loadFileInfo(f.id);
       if (!info) { setErrorMessage("That file could not be opened."); return; }
       if (offers) {
-        const [src, map] = readOfferFile(info.source);
+        const [src, map] = await offerColumns(info.source);
         setSource(src); setMapping(map); setUploadedFile(null); setFileId(f.id);
-        void showSaved(src, map, Promise.resolve(info.lastSavedPos));
+        if (toChoose(map).length) { loadToken.current++; setSavedLoading(null); setSavedNote(""); setReviewedPos(info.lastSavedPos); }
+        else void showSaved(src, map, Promise.resolve(info.lastSavedPos));
         return;
       }
-      const parsed = info.source, map = initialMapping(parsed);
+      const parsed = info.source, map = await amazonColumns(parsed);
       setSource(parsed);
       setMapping(map);
       setUploadedFile(null);
@@ -3013,7 +3079,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
     const token = ++loadToken.current;
     setResumeAt(null);
     setReviewedPos(0);
-    const fileAll = mappedProducts(src, map).filter((p) => p.title || p.ean);
+    const fileAll = productsOfFile(mappedProducts(src, map));
     if (!fileAll.length) return;
     // Fast Load file (owner, 24 Dec 2026: "faster file loading that never slows down the PC"): first only WHICH products
     // were searched and when (tiny), so the page shows at once; then the saved results themselves, the page you land on
@@ -3189,14 +3255,18 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
   }
 
   function updateMapping(field: keyof ColumnMapping, value: number | null) {
-    if (!mapping) return;
+    if (!mapping || !source) return;
     if (field === "ean" && value === null) return;
-    let src = source, map: ColumnMapping = { ...mapping, [field]: value };
-    if (offers && source) {
-      // a required column taken off gets its typed column back; the price type follows the new column's name
-      [src, map] = prepareOffer(source, { ...mapping, [field]: value, ...(field === "cost" ? { costIs: undefined } : {}) });
-      setSource(src); setMapping(map);
-    } else setMapping(map);
+    // "Not in my file" on a required column: a typed column (one box per row). The price type follows the column's name
+    // only when the name says it; else you choose it.
+    if (offers && value === NOT_IN_FILE && field !== "ean") { applyMapping(...typeColumn(source, mapping, field as OfferField)); return; }
+    applyMapping(source, { ...mapping, [field]: value, ...(offers && field === "cost" ? { costIs: costBasis(source.headers[value ?? -1]) } : {}) });
+  }
+  function applyMapping(src: ParsedSource, map: ColumnMapping) {
+    setSource(src); setMapping(map);
+    const ready = !offers || !toChoose(map).length;
+    if (ready) saveChoice(offers ? "offers" : "amazon", src, map); // remembered for the next file with these column names
+    setColumnsFrom("");
     setResumeAt(null);
     setResults([]);
     setHasRun(false);
@@ -3204,7 +3274,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
     // the saved results for the new columns are shown straight away, no Start needed (owner, 25 Dec 2026: the loading box
     // never ended after a column was changed, because the reload was cancelled and never started again)
     setSavedLoading(null);
-    if (src && !isRunning) void showSaved(src, map, Promise.resolve(reviewedPos));
+    if (ready && !isRunning) void showSaved(src, map, Promise.resolve(reviewedPos));
     else loadToken.current++;
   }
 
@@ -3346,7 +3416,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
     } else setSingleNote("");
     const headers = ["Image URL", "Title", "EAN", "Pack", "Size", "Brand", "Sterling Price"];
     const one: ParsedSource = { fileName: "single product", fileKind: "csv", headers, rows: [[item.imageUrl, item.title, item.ean, item.pack, item.size, item.brand, item.cost]], eanColumnIndex: 2, headerRowNumber: 1 };
-    const map = initialMapping(one);
+    const map: ColumnMapping = { ...initialMapping(one), costIs: "pack" };
     setUploadedFile(null);
     setSource(one);
     setMapping(map);
@@ -3373,13 +3443,15 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
         return;
       }
       if (offers) {
+        const open = srcArg ? [] : toChoose(mapping);
+        if (open.length) { setErrorMessage(`Choose the column for: ${open.join(", ")}.`); return; }
         const missing = offerMissing(source, mapping);
         if (missing) { setErrorMessage(`Type the missing title or unit cost on ${missing} row${missing === 1 ? "" : "s"} of the offer table first.`); return; }
         void saveFileInfo("offers", source).then((r) => { setFileId(r.id); setFilesTick((t) => t + 1); });
       }
       const startAt = opts.skipChecked === false ? 1 : Math.max(1, parseInt(optStartRow, 10) || 1); // a typed single product ignores it
       const endAt = opts.skipChecked === false ? 0 : parseInt(optEndRow, 10) || 0;
-      const fileAll = mappedProducts(source, mapping).filter((p) => p.title || p.ean).slice(startAt - 1, endAt >= startAt ? endAt : undefined);
+      const fileAll = productsOfFile(mappedProducts(source, mapping)).slice(startAt - 1, endAt >= startAt ? endAt : undefined);
       if (!opts.resume) { runStartedAt.current = Date.now(); autoRetried.current.clear(); setPage(0); }
       // "Search again products searched before": saved results count only if made in this run (so Resume carries on)
       const freshSince = optForce ? runStartedAt.current : optRefresh ? Date.now() - Math.max(0, parseFloat(optRefreshDays) || 0) * 86400000 : 0;
@@ -4104,7 +4176,8 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
     [results, profitCache, profitTick]);
   // The global filter never hides a product: it sets which matches every product shows (owner, 3 Dec 2026 14:00).
   // Position in the whole file (so "Start at product 400" still shows 400 of 813)
-  const fileProducts = React.useMemo(() => products.filter((p) => p.title || p.ean), [products]);
+  const fileProducts = React.useMemo(() => productsOfFile(products), [products]);
+  const repeatedRows = React.useMemo(() => products.filter((p) => p.title || p.ean).length, [products]) - fileProducts.length;
   const rangeStart = Math.min(Math.max(1, parseInt(optStartRow, 10) || 1), Math.max(1, fileProducts.length));
   const rangeEnd = Math.min(parseInt(optEndRow, 10) || fileProducts.length, fileProducts.length);
   const filePosition = new Map(fileProducts.length ? fileProducts.map((p, i) => [p.rowNumber, i + 1]) : results.map((r, i) => [r.rowNumber, i + 1]));
@@ -4266,6 +4339,9 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
               </label>
             ) : null}
             <SavedFiles page={offers ? "offers" : "amazon"} refreshKey={filesTick} activeId={fileId} onOpen={(f) => void openSavedFile(f)} disabled={isRunning || isParsing} />
+            {repeatedRows > 0 ? (
+              <p className="side-muted" title="Rows with the same EAN, title, size, pack, brand and cost are shown as one product with all its listings">{fileProducts.length} products: {repeatedRows} repeated row{repeatedRows === 1 ? "" : "s"} joined.</p>
+            ) : null}
             {unknownSizes.length ? (
               <p className="side-muted warn-text" title={unknownSizes.join(" · ")}>Size not understood on {unknownSizes.length} kind{unknownSizes.length === 1 ? "" : "s"} of row ({unknownSizes.slice(0, 4).join(", ")}{unknownSizes.length > 4 ? "…" : ""}): those products are matched by title and brand only.</p>
             ) : null}
@@ -4310,7 +4386,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
                     <input type="number" min={0} value={optRefreshDays} disabled={optForce || !optRefresh} onChange={(e) => setOptRefreshDays(e.target.value)} /> days</label>
                 </details>
               ) : null}
-              <button type="button" className="primary-button start-button side-wide" onClick={() => { const resume = canResume; setCanResume(false); void startMatching(undefined, undefined, { resume }); }} disabled={!source || isParsing || !!savedLoading || (queueSize === 0 && !offers)}
+              <button type="button" className="primary-button start-button side-wide" onClick={() => { const resume = canResume; setCanResume(false); void startMatching(undefined, undefined, { resume }); }} disabled={!source || isParsing || !!savedLoading || (offers && !!mapping && toChoose(mapping).length > 0) || (queueSize === 0 && !offers)}
                 title={canResume ? "Carry on with the file: products already searched are shown from the saved results, only the rest are searched" : undefined}>
                 {canResume ? `Resume search (${results.filter((r) => r.status === "pending" || /not searched/i.test(r.message || "")).length} left)`
                   : resumeAt?.next && !optStartRow && !optEndRow && !optForce && !optRefresh ? `Start search · carry on from product ${resumeAt.next}`
@@ -4418,28 +4494,35 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
             <section className="offer-columns" aria-label="Match your columns">
               <div className="offer-columns-head">
                 <strong>Match your columns</strong>
+                {toChoose(mapping).length ? (
+                  <span className="columns-todo" role="status">Still to choose: <b>{toChoose(mapping).join(", ")}</b>. Results of products searched before then show by themselves.{" "}
+                    {mapping.title === null || mapping.size === null || mapping.pack === null || mapping.ean === NOT_CHOSEN ? (
+                      <button type="button" className="pc-small-btn" onClick={fillAllButPrice} title="Fills title, size, pack, EAN and brand from the column names. Check them. The cost is always yours to choose.">Fill all but the price</button>
+                    ) : null}</span>
+                ) : <span className="columns-ok">{columnsFrom === "remembered" ? "✔ Your columns from last time (a file with the same column names)." : columnsFrom === "regal" ? "✔ Regal layout: columns picked for you." : "✔ Columns chosen and remembered for this file."} Change any of them here.</span>}
                 <span>For each field, pick the column of <b>{uploadedFile?.name || source.fileName}</b> that holds it. * = required; a required field your file doesn&apos;t have can be typed in the table below.</span>
               </div>
               <div className="amazon-column-grid offer-column-grid">
-                <ColumnSelect field="title" label="Product title" required source={source} value={mapping.title} onChange={updateMapping} noneLabel="Not in my file (type it below)" />
-                <ColumnSelect field="cost" label="Unit cost" required source={source} value={mapping.cost ?? null} onChange={updateMapping} noneLabel="Not in my file (type it below)" />
+                <ColumnSelect ask field="title" label="Product title" required source={source} value={mapping.title} onChange={updateMapping} noneLabel="Not in my file (type it below)" />
+                <ColumnSelect ask field="cost" label="Cost price" required source={source} value={mapping.cost ?? null} onChange={updateMapping} noneLabel="Not in my file (type it below)" />
                 <label className="amazon-column-field">
                   <span>The cost is *</span>
-                  <select value={mapping.costIs ?? "unit"} onChange={(e) => setMapping({ ...mapping, costIs: e.target.value === "pack" ? "pack" : "unit" })}>
+                  <select className={mapping.cost !== null && !mapping.costIs ? "column-open" : undefined} value={mapping.costIs ?? ""} onChange={(e) => { if (e.target.value) applyMapping(source, { ...mapping, costIs: e.target.value === "pack" ? "pack" : "unit" }); }}>
+                    <option value="">Choose…</option>
                     <option value="unit">per unit (one item)</option>
                     <option value="pack">per case (the whole Pack)</option>
                   </select>
                 </label>
-                <ColumnSelect field="size" label="Size" required source={source} value={mapping.size} onChange={updateMapping} noneLabel="Not in my file (type it below)" />
-                <ColumnSelect field="pack" label="Pack (case qty)" required source={source} value={mapping.pack} onChange={updateMapping} noneLabel="Not in my file (type it below)" />
-                <ColumnSelect field="ean" label="EAN / barcode" source={source} value={mapping.ean} onChange={updateMapping} />
+                <ColumnSelect ask field="size" label="Size" required source={source} value={mapping.size} onChange={updateMapping} noneLabel="Not in my file (type it below)" />
+                <ColumnSelect ask field="pack" label="Pack (case qty)" required source={source} value={mapping.pack} onChange={updateMapping} noneLabel="Not in my file (type it below)" />
+                <ColumnSelect ask field="ean" label="EAN / barcode" required source={source} value={mapping.ean} onChange={updateMapping} />
                 <ColumnSelect field="brand" label="Brand (else read from the title)" source={source} value={mapping.brand} onChange={updateMapping} />
                 <ColumnSelect field="image" label="Photo" source={source} value={mapping.image} onChange={updateMapping} />
               </div>
             </section>
             </details>
           ) : null}
-          {offers && source && mapping ? (
+          {offers && source && mapping && !toChoose(mapping).length ? (
             <OfferTable source={source} mapping={mapping} open={(!hasRun && !savedLoading) || offerMissing(source, mapping) > 0} disabled={isRunning}
               onCell={setOfferCell} onFillAll={fillOfferColumn} />
           ) : null}
@@ -4514,14 +4597,17 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
                 );
               })}
               </div>
-              {pager}
+              <div className="pc-bottom-bar">
+                {pager}
+                <button type="button" className="pc-small-btn" onClick={() => window.scrollTo({ top: 0, behavior: "smooth" })}>↑ Jump to top</button>
+              </div>
             </>
           ) : (
             <div className="finder-empty">
               <span className="empty-icon"><ExternalLink size={18} /></span>
               <div>
                 <strong>{offers ? "Your offer check will appear here" : "Your Amazon comparison will appear here"}</strong>
-                <p>{offers ? "Add the supplier's offer file (.xlsx or .csv) in the panel, check the columns, type anything missing in the table, then press Start search. Every product is searched fresh."
+                <p>{offers ? "Add the supplier's offer file (.xlsx or .csv) in the panel and choose its columns. Products searched before show at once; Start search looks up the rest."
                   : "Add a supplier file in the panel and press Start search. To search one product, open More in the panel."}</p>
               </div>
             </div>
