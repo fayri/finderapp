@@ -3108,6 +3108,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
     setResumeAt(null);
     setReviewedPos(0);
     loadToken.current++;
+    setSavedLoading(null);
     setResults([]);
     setHasRun(false);
     setErrorMessage("");
@@ -3118,16 +3119,21 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
   function updateMapping(field: keyof ColumnMapping, value: number | null) {
     if (!mapping) return;
     if (field === "ean" && value === null) return;
+    let src = source, map: ColumnMapping = { ...mapping, [field]: value };
     if (offers && source) {
       // a required column taken off gets its typed column back; the price type follows the new column's name
-      const [src, map] = prepareOffer(source, { ...mapping, [field]: value, ...(field === "cost" ? { costIs: undefined } : {}) });
+      [src, map] = prepareOffer(source, { ...mapping, [field]: value, ...(field === "cost" ? { costIs: undefined } : {}) });
       setSource(src); setMapping(map);
-    } else setMapping({ ...mapping, [field]: value });
-    loadToken.current++;
+    } else setMapping(map);
     setResumeAt(null);
     setResults([]);
     setHasRun(false);
     setErrorMessage("");
+    // the saved results for the new columns are shown straight away, no Start needed (owner, 25 Dec 2026: the loading box
+    // never ended after a column was changed, because the reload was cancelled and never started again)
+    setSavedLoading(null);
+    if (src && !isRunning) void showSaved(src, map, Promise.resolve(reviewedPos));
+    else loadToken.current++;
   }
 
   // Owner, 1 Dec 2026: searching from the server (Render, Frankfurt) times out and shows non-UK results, so the
@@ -3289,7 +3295,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
     if (!serverSearch) {
       const source = srcArg ?? sourceState, mapping = mapArg ?? mappingState;
       if (!source || !mapping || isRunning) return;
-      loadToken.current++; // a saved-results preview still loading must not replace this search
+      loadToken.current++; setSavedLoading(null); // a saved-results preview still loading must not replace this search
       if (!extVersion) {
         setErrorMessage("Install the Product Finder Chrome extension to search (it runs in your own Chrome with your UK address and £ prices), then reload this page.");
         return;
