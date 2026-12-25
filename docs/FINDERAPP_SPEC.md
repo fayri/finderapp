@@ -1,6 +1,6 @@
 # FinderApp: full specification (rebuild guide)
 
-Last updated 25 Dec 2026 (safe Update on the sheet, script version 2). This is the single source for rebuilding FinderApp. It lists every rule the owner has set and how the app applies it. Where it disagrees with older sections of PROJECT_BRAIN.md, this file wins.
+Last updated 25 Dec 2026 (Match your columns opens and closes). This is the single source for rebuilding FinderApp. It lists every rule the owner has set and how the app applies it. Where it disagrees with older sections of PROJECT_BRAIN.md, this file wins.
 
 ## 1. What it is, where it lives
 
@@ -40,6 +40,7 @@ Last updated 25 Dec 2026 (safe Update on the sheet, script version 2). This is t
   - For every other file the dropdowns start on "Choose a column…"; the owner chooses title, cost, size, pack and EAN (or "Not in my file"). "Fill all but the price" fills the clear ones in one click; the price is always the owner's choice.
   - "The cost is" (per unit / per case) is filled only when the column's name says it (Case Unit Price, Piece price, Case price). For names such as Bulk Price or Pallet Price the owner chooses.
   - Nothing is loaded or searched until all are chosen; saved results then show by themselves.
+  - The "Match your columns" box opens and closes by its heading, which always stays visible. It closes by itself once results show or load.
   - **The choice is remembered** (Neon `column_choices`, `src/lib/column-choice.ts`) per page and per set of column names, so the same file, or a newer file with the same column names, needs no mapping on any computer. /amazon remembers changes the same way. Files without real column names (A, B, C) are remembered by file name.
 - **Header row:** the app shows the top 25 rows and asks which row holds the column names, auto-detecting it from header words. The owner can also choose "no column-names row", which uses the letters A, B, C. Dropdowns show columns as "C - Header".
 - **/offers column matching (`src/lib/offer-file.ts`, `readOfferFile`):**

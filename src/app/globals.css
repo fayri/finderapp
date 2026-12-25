@@ -2847,7 +2847,7 @@ a.row-note { display: inline-flex; align-items: center; gap: 2px; font-size: 11p
 .saved-loading div { display: grid; gap: 2px; }
 .saved-loading span:not(.spinner) { font-size: 13px; color: #4338ca; }
 .offer-columns-fold > summary { cursor: pointer; font-weight: 700; color: #334155; margin: 0 0 10px; }
-.offer-columns-fold[open] > summary { display: none; }
+/* the heading stays when open: it is also what closes the box (owner, 25 Dec 2026: "only expanding but no collapse") */
 .pc-status.check { background: #ffedd5; color: #9a3412; }
 .pc-row-wrap.st-brand { box-shadow: inset 5px 0 0 #fb923c; }
 /* Sheet buttons (owner, 25 Dec 2026) */
