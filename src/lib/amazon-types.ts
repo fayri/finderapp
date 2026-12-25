@@ -79,6 +79,7 @@ export interface AmazonMatchResponse {
   message: string;
   regalImageUrl: string;
   supplierImageFrom?: string; // where a missing supplier photo was found
+  supplierPage?: string; // the product page on the supplier's website that photo came from
   supplierSite?: { status: "found" | "missing" | "failed"; url: string; note: string }; // supplier website check (rows without a photo)
   discoveredBrand?: string;
   bestCandidate: AmazonSearchCandidate | null;
@@ -92,6 +93,7 @@ export interface AmazonMatchResponse {
 
 export interface AmazonMatchRow extends AmazonProductInput {
   supplierImageFrom?: string; // where a missing supplier photo was found
+  supplierPage?: string; // the product page on the supplier's website that photo came from
   supplierSite?: { status: "found" | "missing" | "failed"; url: string; note: string }; // supplier website check (rows without a photo)
   brandSource?: "supplier" | "amazon";
   rowNumber: number;

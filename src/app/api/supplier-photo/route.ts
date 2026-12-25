@@ -2,9 +2,10 @@
 // image from the supplier using title or EAN, then search on Amazon"; "photos are usually there without a login - if a
 // login is needed, skip it and say so"). The server opens the site's search page for the EAN or title, then the first
 // product page that fits, and takes its main photo (og:image / product data).
-//   GET ?site=<supplier address or a search page address>&q=<EAN, product code or title>
+//   GET ?site=<supplier address or a search page address>&code=<supplier's code>&q=<EAN>&q=<title>
 //     -> {ok:true, image, page} | {ok:false, login?:true, error}
 import { neon } from "@neondatabase/serverless";
+import { realEan, searchLink, searchTemplate } from "@/lib/supplier-site";
 
 export const maxDuration = 60;
 
@@ -14,11 +15,9 @@ const LOGIN = /\/(log-?in|sign-?in|account\/login|customer\/account\/login|my-ac
 
 function searchUrls(site: string, q: string): string[] {
   const enc = encodeURIComponent(q);
-  if (site.includes("{q}")) return [site.replace("{q}", enc)];
-  const u = new URL(site);
-  const key = ["q", "s", "search", "query", "keyword", "keywords", "k", "term", "text", "search_query"].find((k) => u.searchParams.has(k));
-  if (key) { u.searchParams.set(key, q); return [u.toString()]; }
-  const o = u.origin;
+  const template = searchTemplate(site);
+  if (template) return [searchLink(template, q)];
+  const o = new URL(site).origin; // only the website's address: the usual search addresses are tried
   return [`${o}/search?q=${enc}`, `${o}/catalogsearch/result/?q=${enc}`, `${o}/search?type=product&q=${enc}`, `${o}/?s=${enc}&post_type=product`, `${o}/search?query=${enc}`];
 }
 
@@ -50,24 +49,38 @@ function productPhoto(html: string, base: string): string {
 }
 const isProductPage = (html: string) => /<meta[^>]+og:type["'][^>]+content=["'](?:og:)?product/i.test(html) || /"@type"\s*:\s*"Product"/.test(html);
 const words = (t: string) => t.toLowerCase().replace(/[^a-z0-9 ]+/g, " ").split(/\s+/).filter((w) => w.length > 2 && !/^\d+(ml|g|l|s)?$/.test(w));
-function fits(html: string, q: string): boolean {
+type Ask = { q: string; code?: boolean; title: string };
+// The supplier's code: the product page's address ends with it (Regal: /centrefeed-2ply-blue-110m-p-6663) or the page gives
+// it as its code. A bare number somewhere on the page proves nothing.
+function codeFits(html: string, url: string, code: string): boolean {
+  const c = code.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  let path = url; try { path = decodeURIComponent(new URL(url).pathname); } catch { /* as it is */ }
+  return new RegExp(`(^|[-_/])${c}(\\.html?)?/?$`, "i").test(path)
+    || new RegExp(`(sku|mpn|code|ref|reference|item no\\.?|product no\\.?)["'\\s:#.]{0,6}${c}(?![\\w-])`, "i").test(html.replace(/<[^>]+>/g, " ")) || new RegExp(`"(sku|mpn|productID)"\\s*:\\s*"?${c}["\\s,}]`, "i").test(html);
+}
+function fits(html: string, url: string, { q, code, title }: Ask): boolean {
   const text = (html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] || "") + " " + (html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i)?.[1] || "");
+  if (code) { // the code, and at least a third of the title's words when a title is known (a code can be another shop's number)
+    const t = words(title), have = new Set(words(text.replace(/<[^>]+>/g, " ")));
+    return codeFits(html, url, q) && (!t.length || t.filter((w) => have.has(w)).length / t.length >= 0.34);
+  }
   if (/^\d{8,14}$/.test(q)) return html.includes(q) || html.includes(q.replace(/^0+/, ""));
-  if (/^[A-Za-z0-9-]{5,20}$/.test(q) && /\d/.test(q)) return html.toLowerCase().includes(q.toLowerCase()); // supplier product code
   const want = words(q), have = new Set(words(text.replace(/<[^>]+>/g, " ")));
   return want.length > 0 && want.filter((w) => have.has(w)).length / want.length >= 0.5;
 }
 
 type Found = { image: string; page: string } | { login: true } | null;
 const LOGIN_ERR = "the supplier's website needs a login to show products";
-async function findPhoto(site: string, q: string): Promise<Found> {
+async function findPhoto(site: string, ask: Ask): Promise<Found> {
+    const { q } = ask;
     for (const url of searchUrls(site, q)) {
       let page;
       try { page = await get(url); } catch { continue; }
       if (needsLogin(page)) return { login: true };
       if (page.status >= 400) continue;
       // the search went straight to the product
-      if (isProductPage(page.html) && fits(page.html, q)) {
+      const moved = new URL(page.url).pathname !== new URL(url).pathname; // Regal goes from the search to the product by itself
+      if ((isProductPage(page.html) || moved) && fits(page.html, page.url, ask)) {
         const image = productPhoto(page.html, page.url);
         if (image) return { image, page: page.url };
       }
@@ -82,7 +95,7 @@ async function findPhoto(site: string, q: string): Promise<Found> {
         .map((l) => {
           const hay = (l.href + " " + l.text).toLowerCase().replace(/[^a-z0-9]+/g, " ");
           const hits = want.filter((w) => hay.includes(w)).length;
-          const score = (code.length >= 5 && !/\s/.test(code) && hay.replace(/\s/g, "").includes(code.replace(/[^a-z0-9]/g, "")) ? 10 : 0)
+          const score = (code.length >= (ask.code ? 3 : 5) && !/\s/.test(code) && hay.replace(/\s/g, "").includes(code.replace(/[^a-z0-9]/g, "")) ? 10 : 0)
             + (want.length ? hits / want.length : 0) * 5 + (/\/(products?|p|item|items|product-page)\/|\.html?(\?|$)/i.test(l.href) ? 1 : 0)
             + (l.tile ? 1.5 : 0); // a product tile on the results page (photo / "product" link)
           return { href: l.href, score };
@@ -93,7 +106,7 @@ async function findPhoto(site: string, q: string): Promise<Found> {
         let prod;
         try { prod = await get(link); } catch { continue; }
         if (needsLogin(prod)) return { login: true };
-        if (!fits(prod.html, q)) continue;
+        if (!fits(prod.html, prod.url, ask)) continue;
         const image = productPhoto(prod.html, prod.url);
         if (image) return { image, page: prod.url };
       }
@@ -108,22 +121,29 @@ const dbUrl = () => (process.env.DATABASE_URL || "").trim();
 let ready: Promise<unknown> | null = null;
 function sql() {
   const db = neon(dbUrl());
+  // Photos kept under a zero barcode were another product's (owner, 25 Dec 2026: green hand towels on a blue centrefeed roll):
+  // they and their copies are dropped and looked up again
   if (!ready) ready = db`create table if not exists supplier_photos (key text primary key, image text not null, page text not null default '', found_at timestamptz not null default now())`
+    .then(() => db`delete from supplier_photos where key ~ '[|]0{6,}[0-9]*$' or page in (select page from supplier_photos where key ~ '[|]0{6,}[0-9]*$' and page <> '')`)
     .catch((e) => { ready = null; throw e; });
   return { db, ready };
 }
 const cacheKey = (host: string, q: string) => `${host.replace(/^www\./, "")}|${q.toLowerCase().replace(/\s+/g, " ").trim()}`;
 
-//   GET ?site=<address>&q=<EAN>&q=<code>&q=<title>  (tried in that order) -> {ok, image, page, saved?} | {ok:false, login?, error}
+//   GET ?site=<address>&code=<code>&q=<EAN>&q=<title>  (tried in that order) -> {ok, image, page, saved?} | {ok:false, login?, error}
 export async function GET(req: Request) {
   const p = new URL(req.url).searchParams;
-  const qs = [...new Set(p.getAll("q").map((x) => x.trim().slice(0, 200)).filter(Boolean))].slice(0, 4);
+  const code = (p.get("code") || "").trim().slice(0, 40);
+  // a barcode of zeros is not searched: it "fits" every product
+  const words_ = [...new Set(p.getAll("q").map((x) => x.trim().slice(0, 200)).filter((x) => x && (!/^\d+$/.test(x) || realEan(x))))].slice(0, 3);
+  const title = words_.find((x) => !/^\d+$/.test(x)) || "";
+  const asks: Ask[] = [...(/^[\w./-]{3,40}$/.test(code) && /\d/.test(code) ? [{ q: code, code: true, title }] : []), ...words_.map((q) => ({ q, title }))];
   let site = (p.get("site") || "").trim();
   if (site && !/^https?:\/\//i.test(site)) site = "https://" + site;
   let host = "";
   try { host = new URL(site).hostname; } catch { /* checked below */ }
-  if (!qs.length || !host || PRIVATE.test(host)) return Response.json({ ok: false, error: "Type the supplier's website address (https://…)." });
-  const keys = qs.map((q) => cacheKey(host, q));
+  if (!asks.length || !host || PRIVATE.test(host)) return Response.json({ ok: false, error: "Type the supplier's website address (https://…)." });
+  const keys = asks.map((a) => cacheKey(host, a.code ? `code:${a.q}` : a.q));
   let cache: ReturnType<typeof sql> | null = null;
   if (dbUrl()) {
     try {
@@ -134,11 +154,12 @@ export async function GET(req: Request) {
     } catch { cache = null; }
   }
   try {
-    for (const q of qs) {
-      const f = await findPhoto(site, q);
+    for (const [i, a] of asks.entries()) {
+      const f = await findPhoto(site, a);
       if (f && "login" in f) return Response.json({ ok: false, login: true, error: LOGIN_ERR });
       if (f) {
-        if (cache) for (const k of keys) await cache.db`insert into supplier_photos (key, image, page) values (${k}, ${f.image}, ${f.page}) on conflict (key) do update set image = excluded.image, page = excluded.page, found_at = now()`.catch(() => {});
+        // kept under the barcode only when the barcode found it: two products can share one barcode
+        if (cache) for (const k of keys.filter((_k, j) => j === i || !realEan(asks[j].q) || asks[j].code)) await cache.db`insert into supplier_photos (key, image, page) values (${k}, ${f.image}, ${f.page}) on conflict (key) do update set image = excluded.image, page = excluded.page, found_at = now()`.catch(() => {});
         return Response.json({ ok: true, image: f.image, page: f.page });
       }
     }
