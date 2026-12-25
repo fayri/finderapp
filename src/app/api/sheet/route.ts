@@ -4,7 +4,8 @@
 export const maxDuration = 30;
 
 const DEFAULT_SHEET_URL =
-  "https://script.google.com/macros/s/AKfycbwNzFiByYZBYljfDs-LRXkfLTbWpLgiKzsVClJibSi1ZJClKU3U9sYosh256F9-9SMQlg/exec";
+  // the 25 Dec 2026 script (add, update, remove, keys); the owner deployed it as a new web app
+  "https://script.google.com/macros/s/AKfycbx2JNvN5J13jVlMxDg2YaG_zNXaII9XgI4243hvqJqM-kBMgtRKGHKBSLtRo8bwUE-KPw/exec";
 const sheetUrl = () => (process.env.SHEET_URL || DEFAULT_SHEET_URL).trim();
 const serverPin = () => (process.env.SHEET_PIN || "").trim();
 

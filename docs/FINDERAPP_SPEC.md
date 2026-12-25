@@ -88,7 +88,9 @@ Last updated 25 Dec 2026 (sheet Add / Update / Remove, tab counts). This is the 
    - Gift sets count only with every word.
    - Spec conflicts (ply, 2in1, SPF, bio/non-bio, soft/medium/hard) make a variant.
    - **Other model:** a naming word of yours is missing (TWISTER) and the listing names its own model right after the brand (ZigZag, Max White). Descriptive words (colours, original, new, flushable, …) are never model names.
+   - Trade and material words (professional, metal, liquid, glass, …) are never model names either (25 Dec 2026, Brasso).
    - Variants go to **Other variants**.
+   - **A listing already on the Google Sheet is never moved out of the matches by a rule**; only the owner's "Move to…" moves it.
 4. **Owner overrides win:** the "Move to…" dropdown on each listing (Other sizes / Other variants / Not this product) is saved per EAN+ASIN with an undo, and "Add as a match" brings any listing back.
 5. A close Other size (title ≥ 66%) whose title shows no size has its product page read; if the page shows your size, it becomes a match.
 
@@ -163,6 +165,7 @@ Last updated 25 Dec 2026 (sheet Add / Update / Remove, tab counts). This is the 
   - **Add:** ticked listings not on the sheet yet. A duplicate of an existing EAN+ASIN asks first, then highlights yellow.
   - **Update:** ticked listings already on the sheet; their rows are rewritten in place with the current price, pack and profit.
   - **Remove:** ticked listings already on the sheet; the rows are deleted after a red confirm box, and the listings can be added again.
+  - Sheet web app (25 Dec script): `https://script.google.com/macros/s/AKfycbx2JNvN5J13jVlMxDg2YaG_zNXaII9XgI4243hvqJqM-kBMgtRKGHKBSLtRo8bwUE-KPw/exec`, the default in `src/app/api/sheet/route.ts`. Render env `SHEET_URL` overrides it.
   - `/api/sheet` relays the actions check / append / update / remove / keys to the Apps Script (`sheets/finder-sheet-writer.gs`, 25 Dec version); the server adds the PIN.
   - "Saved" marks come from the sheet itself (action `keys`); an old script keeps the browser's own marks.
   - A listing can be ticked only once its brand is confirmed. "Download ticked" makes a CSV.

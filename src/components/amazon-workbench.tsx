@@ -541,8 +541,12 @@ function unitSizeOthers(result: AmazonMatchRow): OtherSizeListing[] {
 // Matches: right brand and size, not another variant of the brand (those are under "Other variants"), best words first.
 // The AI title reader's view on the product (high confidence only) overrules the title-word check (owner, 15 Dec 2026)
 const aiSameProduct = (c: AmazonSearchCandidate) => (c.ai && c.ai.confidence === "high" && c.ai.sameProduct !== undefined ? c.ai.sameProduct : undefined);
+// Listings on the Google Sheet (owner, 25 Dec 2026: saved Brasso listings were later put under Other variants by a rule)
+let onSheet = new Set<string>();
+const isOnSheet = (result: AmazonMatchRow, c: AmazonSearchCandidate) => !!c.asin && onSheet.has(`${String(result.ean || "").replace(/\D/g, "").replace(/^0+/, "")}|${c.asin}`);
 const isVariant = (result: AmazonMatchRow, c: AmazonSearchCandidate) => {
   if (c.addedByYou) return false;
+  if (isOnSheet(result, c) && !movedOf(result, c.asin)) return false; // you saved it to the sheet: a rule never moves it out
   const mv = movedOf(result, c.asin); // moved by you: Other variants, or not this product (shown there with an undo)
   if (mv === "variant" || mv === "not") return true;
   const ai = aiSameProduct(c);
@@ -4069,8 +4073,9 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
   const unknownSizes = React.useMemo(() => [...new Set(products.map((p) => p.size.trim()).filter((z) => z && !sizeUnderstood(z)))], [products]);
   // Shared lookups the cards read: a new object when any of them changes, so the cards draw again (see ProductCard)
   const cardGlobals = React.useMemo(() => ({}), // eslint-disable-next-line react-hooks/exhaustive-deps
-    [vIndex, priceMarks, packMarks, brandReviews, brandsKey, titleTick]);
+    [vIndex, priceMarks, packMarks, brandReviews, brandsKey, titleTick, savedKeys]);
   matchGlobals = cardGlobals;
+  onSheet = savedKeys;
   const selectedTotal = results.reduce((sum, result) => sum + selectedListings(result).length, 0);
   // worked out once per result object; only new or changed results cost anything (24 Dec 2026: background loading)
   const profitCache = React.useMemo(() => new WeakMap<AmazonMatchRow, boolean>(), // eslint-disable-next-line react-hooks/exhaustive-deps
