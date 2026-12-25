@@ -1,6 +1,6 @@
 # FinderApp: full specification (rebuild guide)
 
-Last updated 25 Dec 2026 (sheet Add / Update / Remove, tab counts). This is the single source for rebuilding FinderApp. It lists every rule the owner has set and how the app applies it. Where it disagrees with older sections of PROJECT_BRAIN.md, this file wins.
+Last updated 25 Dec 2026 (one card per product, Sterling Price recognised). This is the single source for rebuilding FinderApp. It lists every rule the owner has set and how the app applies it. Where it disagrees with older sections of PROJECT_BRAIN.md, this file wins.
 
 ## 1. What it is, where it lives
 
@@ -34,13 +34,14 @@ Last updated 25 Dec 2026 (sheet Add / Update / Remove, tab counts). This is the 
 ## 3. Reading supplier files
 
 - **Accepted:** `.xlsx` / `.csv`, up to 5 MB, any number of rows. There is no per-run limit (`MAX_PRODUCTS_PER_RUN` 50,000). The extension gets 500 products per batch.
+- **One card per product:** rows with the same EAN, title, size, pack, brand and cost are one product, shown once with all its listings. A Google Sheet export has one row per saved listing, so the same product repeats there. Another pack or another cost stays a separate product. The panel says how many repeated rows were joined.
 - **Header row:** the app shows the top 25 rows and asks which row holds the column names, auto-detecting it from header words. The owner can also choose "no column-names row", which uses the letters A, B, C. Dropdowns show columns as "C - Header".
 - **/offers column matching (`src/lib/offer-file.ts`, `readOfferFile`):**
   - Category or section rows are skipped.
   - Embedded photos are stored (`/api/offer-images`).
   - Size is read from the description when there is no size column.
   - Pack comes from SALES UNIT inner/outer case.
-  - Unit cost comes from case unit / piece / unit / pallet unit price.
+  - Unit cost comes from case unit / piece / unit / pallet unit price. Without one of those, "Sterling Price" (Regal list, Google Sheet export) is used as the price per case. A typed price column is used only when something was typed in it.
   - EANs of 11–12 digits are padded to 13.
   - Required: **title, unit cost or case price, size, pack**. A missing required field gets a typed column with one input box per row.
   - The owner picks "cost is per unit / per case". VAT and PMP are ignored.

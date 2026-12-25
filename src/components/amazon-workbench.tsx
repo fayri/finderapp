@@ -211,6 +211,23 @@ function uniqueProducts(products: MappedProduct[]): MappedProduct[] {
   return Array.from(unique.values());
 }
 
+// The file's products, one card each (owner, 25 Dec 2026): a Google Sheet export has one row per SAVED LISTING, so a product
+// with 2 saved listings came twice (Gillette Mach 3, "14 of 57" and "15 of 57" with the same results). Rows with the same
+// EAN, title, size, pack, brand AND cost are one product; another pack or another cost stays a product of its own.
+function productsOfFile(products: MappedProduct[]): MappedProduct[] {
+  const byKey = new Map<string, MappedProduct>();
+  for (const p of products) {
+    if (!p.title && !p.ean) continue;
+    const cost = parseCost(p.cost);
+    const k = `${checkedKey(p)}|${Number.isFinite(cost) ? cost : ""}`;
+    const first = byKey.get(k);
+    if (!first) byKey.set(k, p);
+    else if ((!first.regalImageUrl && p.regalImageUrl) || (!first.weightKg && p.weightKg)) // a photo or weight only a later row has
+      byKey.set(k, { ...first, regalImageUrl: first.regalImageUrl || p.regalImageUrl, weightKg: first.weightKg || p.weightKg });
+  }
+  return [...byKey.values()];
+}
+
 async function readImageLabelText(
   product: AmazonProductInput,
   signal: AbortSignal,
@@ -3013,7 +3030,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
     const token = ++loadToken.current;
     setResumeAt(null);
     setReviewedPos(0);
-    const fileAll = mappedProducts(src, map).filter((p) => p.title || p.ean);
+    const fileAll = productsOfFile(mappedProducts(src, map));
     if (!fileAll.length) return;
     // Fast Load file (owner, 24 Dec 2026: "faster file loading that never slows down the PC"): first only WHICH products
     // were searched and when (tiny), so the page shows at once; then the saved results themselves, the page you land on
@@ -3379,7 +3396,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
       }
       const startAt = opts.skipChecked === false ? 1 : Math.max(1, parseInt(optStartRow, 10) || 1); // a typed single product ignores it
       const endAt = opts.skipChecked === false ? 0 : parseInt(optEndRow, 10) || 0;
-      const fileAll = mappedProducts(source, mapping).filter((p) => p.title || p.ean).slice(startAt - 1, endAt >= startAt ? endAt : undefined);
+      const fileAll = productsOfFile(mappedProducts(source, mapping)).slice(startAt - 1, endAt >= startAt ? endAt : undefined);
       if (!opts.resume) { runStartedAt.current = Date.now(); autoRetried.current.clear(); setPage(0); }
       // "Search again products searched before": saved results count only if made in this run (so Resume carries on)
       const freshSince = optForce ? runStartedAt.current : optRefresh ? Date.now() - Math.max(0, parseFloat(optRefreshDays) || 0) * 86400000 : 0;
@@ -4104,7 +4121,8 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
     [results, profitCache, profitTick]);
   // The global filter never hides a product: it sets which matches every product shows (owner, 3 Dec 2026 14:00).
   // Position in the whole file (so "Start at product 400" still shows 400 of 813)
-  const fileProducts = React.useMemo(() => products.filter((p) => p.title || p.ean), [products]);
+  const fileProducts = React.useMemo(() => productsOfFile(products), [products]);
+  const repeatedRows = React.useMemo(() => products.filter((p) => p.title || p.ean).length, [products]) - fileProducts.length;
   const rangeStart = Math.min(Math.max(1, parseInt(optStartRow, 10) || 1), Math.max(1, fileProducts.length));
   const rangeEnd = Math.min(parseInt(optEndRow, 10) || fileProducts.length, fileProducts.length);
   const filePosition = new Map(fileProducts.length ? fileProducts.map((p, i) => [p.rowNumber, i + 1]) : results.map((r, i) => [r.rowNumber, i + 1]));
@@ -4266,6 +4284,9 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
               </label>
             ) : null}
             <SavedFiles page={offers ? "offers" : "amazon"} refreshKey={filesTick} activeId={fileId} onOpen={(f) => void openSavedFile(f)} disabled={isRunning || isParsing} />
+            {repeatedRows > 0 ? (
+              <p className="side-muted" title="Rows with the same EAN, title, size, pack, brand and cost are shown as one product with all its listings">{fileProducts.length} products: {repeatedRows} repeated row{repeatedRows === 1 ? "" : "s"} joined.</p>
+            ) : null}
             {unknownSizes.length ? (
               <p className="side-muted warn-text" title={unknownSizes.join(" · ")}>Size not understood on {unknownSizes.length} kind{unknownSizes.length === 1 ? "" : "s"} of row ({unknownSizes.slice(0, 4).join(", ")}{unknownSizes.length > 4 ? "…" : ""}): those products are matched by title and brand only.</p>
             ) : null}
