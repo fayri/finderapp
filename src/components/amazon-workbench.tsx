@@ -50,7 +50,7 @@ import { dimensionCheck, measures, sizeInText, sizeUnderstood, supplierUnit, tit
 import { readTitles, aiEnabled, type AiRead, type AiStatus } from "@/lib/ai-read";
 import { readTitle } from "@/lib/title-reader";
 import { OFFER_FIELDS, TYPED, costBasis, isRegalLayout, offerMissing, prepareOffer, readOfferFile, storeOfferPhotos, typeColumn, type OfferField } from "@/lib/offer-file";
-import { NOT_CHOSEN, NOT_IN_FILE, fromChoice, loadChoice, saveChoice } from "@/lib/column-choice";
+import { MAX_INFO, NOT_CHOSEN, NOT_IN_FILE, fromChoice, infoName, infoValues, loadChoice, saveChoice, type InfoColumn } from "@/lib/column-choice";
 import { lengthCount, lengthPair, missedByOldReader, nTimesWord, packCountOf, packsOfSupplierCount, timesToX } from "@/lib/pack-count";
 import { AMAZON_BRAND, brandReason, privateLabelReason, setBrandVerdicts, setKnownBrands } from "@/lib/private-label";
 import { buildAmazonProductSearchQuery, buildAmazonSearchUrl } from "@/lib/amazon-search-url";
@@ -131,6 +131,7 @@ interface ColumnMapping {
   cost: number | null;
   weight?: number | null;
   costIs?: "unit" | "pack"; // what the price column holds (Supplier offers: chosen by the owner)
+  info?: InfoColumn[]; // extra columns shown in product info (never used for matching)
 }
 
 interface MappedProduct extends AmazonProductInput {
@@ -221,18 +222,33 @@ function uniqueProducts(products: MappedProduct[]): MappedProduct[] {
 // The file's products, one card each (owner, 25 Dec 2026): a Google Sheet export has one row per SAVED LISTING, so a product
 // with 2 saved listings came twice (Gillette Mach 3, "14 of 57" and "15 of 57" with the same results). Rows with the same
 // EAN, title, size, pack, brand AND cost are one product; another pack or another cost stays a product of its own.
+const cardKey = (p: MappedProduct) => { const cost = parseCost(p.cost); return `${checkedKey(p)}|${Number.isFinite(cost) ? cost : ""}`; };
 function productsOfFile(products: MappedProduct[]): MappedProduct[] {
   const byKey = new Map<string, MappedProduct>();
   for (const p of products) {
     if (!p.title && !p.ean) continue;
-    const cost = parseCost(p.cost);
-    const k = `${checkedKey(p)}|${Number.isFinite(cost) ? cost : ""}`;
+    const k = cardKey(p);
     const first = byKey.get(k);
     if (!first) byKey.set(k, p);
     else if ((!first.regalImageUrl && p.regalImageUrl) || (!first.weightKg && p.weightKg)) // a photo or weight only a later row has
       byKey.set(k, { ...first, regalImageUrl: first.regalImageUrl || p.regalImageUrl, weightKg: first.weightKg || p.weightKg });
   }
   return [...byKey.values()];
+}
+
+type ProductInfo = ReturnType<typeof infoValues>;
+// The extra columns of every card, by its row number: a product joined from several rows shows each different value
+function productInfo(source: ParsedSource | null, info: InfoColumn[] | undefined, products: MappedProduct[]): Map<number, ProductInfo> {
+  const out = new Map<number, ProductInfo>();
+  if (!source || !info?.length) return out;
+  const rowsOf = new Map<string, number[]>();
+  for (const p of products) {
+    if (!p.title && !p.ean) continue;
+    const k = cardKey(p), rows = rowsOf.get(k);
+    if (rows) rows.push(p.rowNumber); else rowsOf.set(k, [p.rowNumber]);
+  }
+  for (const rows of rowsOf.values()) out.set(rows[0], infoValues(source, info, rows));
+  return out;
 }
 
 async function readImageLabelText(
@@ -1220,7 +1236,7 @@ export type ListingFilter = "profitable" | "low" | "loss" | "all" | "other" | "v
 // buttons did not react). Callbacks are left out of the comparison: the page passes ones that always call its latest code.
 // "globals" changes when the shared lookups the cards read (dictionary, variants, brand and price checks) change.
 type ProductCardProps = React.ComponentProps<typeof ProductCardView> & { globals?: unknown };
-const CARD_DATA: Array<keyof ProductCardProps> = ["result", "profit", "defaultFilter", "extensionReady", "savedKeys", "busy", "position", "total", "activity", "queueAhead", "queued", "listingSort", "globals"];
+const CARD_DATA: Array<keyof ProductCardProps> = ["result", "profit", "defaultFilter", "extensionReady", "savedKeys", "busy", "position", "total", "activity", "queueAhead", "queued", "listingSort", "globals", "info"];
 const sameSup = (a: SupplierCost, b: SupplierCost) => a === b || (Object.keys(a) as Array<keyof SupplierCost>).every((k) => Object.is(a[k], b[k]));
 const ProductCard = React.memo(function ProductCard({ globals: _globals, ...props }: ProductCardProps) {
   void _globals;
@@ -1451,7 +1467,20 @@ function brandLabel(result: AmazonMatchRow): string {
   return guess ? `${guess} (from title)` : "—";
 }
 
-function SupplierPanel({ result, sup, onSetImage, onPhotoNow }: { result: AmazonMatchRow; sup: SupplierCost; onSetImage?: (url: string) => void; onPhotoNow?: () => Promise<string> }) {
+// A supplier code with a small copy button (owner, 25 Dec 2026)
+function CodeValue({ value }: { value: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <span className="pc-code">{value}
+      <button type="button" className="pc-code-copy" title={copied ? "Copied" : `Copy ${value}`} aria-label={copied ? "Copied" : `Copy ${value}`}
+        onClick={() => { navigator.clipboard?.writeText(value).then(() => { setCopied(true); window.setTimeout(() => setCopied(false), 1200); }).catch(() => {}); }}>
+        {copied ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
+      </button>
+    </span>
+  );
+}
+
+function SupplierPanel({ result, sup, info, onSetImage, onPhotoNow }: { result: AmazonMatchRow; sup: SupplierCost; info?: ProductInfo; onSetImage?: (url: string) => void; onPhotoNow?: () => Promise<string> }) {
   const [photoBusy, setPhotoBusy] = useState(false);
   const [photoMsg, setPhotoMsg] = useState("");
   const [pasted, setPasted] = useState("");
@@ -1473,6 +1502,9 @@ function SupplierPanel({ result, sup, onSetImage, onPhotoNow }: { result: Amazon
       <h3 className="pc-title">{result.title || "No title"}</h3>
       <dl className="pc-facts">
         {facts.map(([k, v]) => (<React.Fragment key={k}><dt>{k}</dt><dd>{v}</dd></React.Fragment>))}
+        {info?.map((x, i) => (
+          <React.Fragment key={`info-${i}`}><dt>{x.name}</dt><dd>{x.code ? x.values.map((v) => <CodeValue key={v} value={v} />) : x.values.join(" · ")}</dd></React.Fragment>
+        ))}
       </dl>
       <p className="pc-muted">Cost from {sup.source}</p>
       {result.supplierSite && result.supplierSite.status !== "found" ? (
@@ -1669,8 +1701,9 @@ function PackEdit({ k, supPack, byYou, from, onSave }: { k: ListingProfit; supPa
 function ProductCardView({
   result, profit, sup, onToggle, onToggleAll, onOverride, onFetchDetails, extensionReady, savedKeys, defaultFilter, onSetImage, onSearchAgain, busy,
   position, total, activity, queueAhead, queued, onPriceOk, onReadPages, onAddOther, onRemoveAdded, listingSort = "profit", onListingSort, onConfirmBrand, onKeepListing,
-  onCheckPack, onPhotoNow, onMove,
+  onCheckPack, onPhotoNow, onMove, info,
 }: {
+  info?: ProductInfo; // extra columns of your file to show in product info
   result: AmazonMatchRow; profit: ProfitSettings; sup: SupplierCost; savedKeys?: Set<string>; defaultFilter: ListingFilter;
   onToggle: (key: string) => void; onToggleAll: (keys: string[], select: boolean) => void;
   onOverride: (key: string, patch: { price?: number; units?: number; preset?: FeePreset; sizeText?: string }) => void;
@@ -1727,7 +1760,7 @@ function ProductCardView({
   }
   return (
     <article className="pc-card" id={position ? `product-${position}` : undefined}>
-      <SupplierPanel result={result} sup={sup} onSetImage={onSetImage} onPhotoNow={onPhotoNow} />
+      <SupplierPanel result={result} sup={sup} info={info} onSetImage={onSetImage} onPhotoNow={onPhotoNow} />
       <section className="pc-listings" aria-label={`Amazon listings for ${result.title}`}>
         <header className="pc-head">
           <div className="pc-head-title">
@@ -2567,6 +2600,36 @@ function ColumnSelect({
   );
 }
 
+// More columns of your file in product info (owner, 25 Dec 2026: "like supplier's code"): pick a column, name it, remove it
+function InfoColumns({ source, info, onChange }: { source: ParsedSource; info: InfoColumn[]; onChange: (info: InfoColumn[]) => void }) {
+  const rename = (col: number, v: string) => {
+    const name = v.replace(/\s+/g, " ").trim().slice(0, 40) || infoName(source.headers[col] ?? "");
+    if (info.some((x) => x.col === col && x.name !== name)) onChange(info.map((x) => (x.col === col ? { ...x, name } : x)));
+    return name;
+  };
+  const free = source.headers.map((h, i) => [h, i] as const).filter(([h, i]) => !info.some((x) => x.col === i) && !h.endsWith(TYPED) && h !== "Photo (from file)"
+    && source.rows.some((r) => (r[i] ?? "").trim())); // a column with nothing in it is not offered
+  return (
+    <div className="info-columns" role="group" aria-label="More columns in product info">
+      <span className="info-columns-title" title="Shown on every product under EAN. Not used for matching, the search or the Google Sheet.">Also show in product info</span>
+      {info.map((x) => (
+        <span className="info-column" key={x.col}>
+          <small>{columnLetter(x.col)} - {source.headers[x.col] || "(no name)"}</small>
+          <input type="text" key={x.name} defaultValue={x.name} maxLength={40} aria-label={`Name shown for column ${source.headers[x.col]}`} title="The name shown on the card: change it if you like"
+            onBlur={(e) => { e.currentTarget.value = rename(x.col, e.currentTarget.value); }} onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }} />
+          <button type="button" title="Stop showing it" aria-label={`Stop showing ${x.name}`} onClick={() => onChange(info.filter((y) => y.col !== x.col))}>✕</button>
+        </span>
+      ))}
+      {info.length < MAX_INFO ? (
+        <select value="" aria-label="Add a column to product info" onChange={(e) => { if (e.target.value === "") return; const col = Number(e.target.value); onChange([...info, { col, name: infoName(source.headers[col] ?? "") }]); }}>
+          <option value="">+ Add a column…</option>
+          {free.map(([h, i]) => <option key={i} value={i}>{columnLetter(i)} - {h || "(no name)"}</option>)}
+        </select>
+      ) : <small className="side-muted">{MAX_INFO} is the most, to keep the cards compact.</small>}
+    </div>
+  );
+}
+
 export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersion: string; mode?: "amazon" | "offers" }) {
   const offers = mode === "offers"; // Supplier offers page (owner, 15 Dec 2026)
   const inputRef = useRef<HTMLInputElement>(null);
@@ -3264,6 +3327,13 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
     // only when the name says it; else you choose it.
     if (offers && value === NOT_IN_FILE && field !== "ean") { applyMapping(...typeColumn(source, mapping, field as OfferField)); return; }
     applyMapping(source, { ...mapping, [field]: value, ...(offers && field === "cost" ? { costIs: costBasis(source.headers[value ?? -1]) } : {}) });
+  }
+  // Extra columns in product info: only what the cards show changes, so results are neither reloaded nor searched again
+  function setInfoColumns(info: InfoColumn[]) {
+    if (!mapping || !source) return;
+    const map = { ...mapping, info };
+    setMapping(map);
+    if (!offers || !toChoose(map).length) saveChoice(offers ? "offers" : "amazon", source, map); // else kept with the choice once it is complete
   }
   function applyMapping(src: ParsedSource, map: ColumnMapping) {
     setSource(src); setMapping(map);
@@ -4180,6 +4250,8 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
   // The global filter never hides a product: it sets which matches every product shows (owner, 3 Dec 2026 14:00).
   // Position in the whole file (so "Start at product 400" still shows 400 of 813)
   const fileProducts = React.useMemo(() => productsOfFile(products), [products]);
+  const infoColumns = mapping?.info;
+  const infoByRow = React.useMemo(() => productInfo(source, infoColumns, products), [source, infoColumns, products]);
   const repeatedRows = React.useMemo(() => products.filter((p) => p.title || p.ean).length, [products]) - fileProducts.length;
   const rangeStart = Math.min(Math.max(1, parseInt(optStartRow, 10) || 1), Math.max(1, fileProducts.length));
   const rangeEnd = Math.min(parseInt(optEndRow, 10) || fileProducts.length, fileProducts.length);
@@ -4370,6 +4442,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
                 </label>
               ) : null}
             </div>
+                <InfoColumns source={source} info={mapping.info ?? []} onChange={setInfoColumns} />
               </details>
             ) : null}
             {isRunning ? (
@@ -4521,6 +4594,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
                 <ColumnSelect field="brand" label="Brand (else read from the title)" source={source} value={mapping.brand} onChange={updateMapping} />
                 <ColumnSelect field="image" label="Photo" source={source} value={mapping.image} onChange={updateMapping} />
               </div>
+              <InfoColumns source={source} info={mapping.info ?? []} onChange={setInfoColumns} />
             </section>
             </details>
           ) : null}
@@ -4569,6 +4643,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
                   key={`${result.key}-${result.rowNumber}-${listingFilter}`}
                   globals={cardGlobals}
                   result={result}
+                  info={infoByRow.get(row)}
                   profit={profitSettings}
                   sup={supplierCostFor(result, regalCosts, profitSettings)}
                   defaultFilter={listingFilter}

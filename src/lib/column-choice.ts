@@ -8,8 +8,18 @@ export const FIELDS = ["ean", "title", "brand", "variant", "size", "pack", "imag
 export const NOT_CHOSEN = -1, NOT_IN_FILE = -2; // for the EAN column, which has no typed column of its own
 const ADDED = /\((typed|from [^)]*|supplier website)\)$|^Section$/; // columns the app adds itself: not part of the file's layout
 
-type Mapping = { [K in (typeof FIELDS)[number]]?: number | null } & { costIs?: "unit" | "pack" };
-export type Choice = { fields: Record<string, { h: string; n: number } | "none" | null>; costIs?: "unit" | "pack" };
+/** Extra columns shown in product info (owner, 25 Dec 2026: "add more columns in product info like supplier's code"). Shown
+ *  only: never used for matching, the search or the Google Sheet. */
+export interface InfoColumn { col: number; name: string }
+export const MAX_INFO = 6;
+
+type Mapping = { [K in (typeof FIELDS)[number]]?: number | null } & { costIs?: "unit" | "pack"; info?: InfoColumn[] };
+export type Choice = { fields: Record<string, { h: string; n: number } | "none" | null>; costIs?: "unit" | "pack"; info?: Array<{ h: string; n: number; name: string }> };
+const nth = (src: ParsedSource, i: number) => ({ h: src.headers[i], n: src.headers.slice(0, i).filter((h) => h === src.headers[i]).length });
+function find(src: ParsedSource, v: { h: string; n: number }): number | null {
+  const at = src.headers.flatMap((h, i) => (h === v.h ? [i] : []));
+  return at.length > v.n ? at[v.n] : null;
+}
 
 /** The file's layout: its own column names. Names that say nothing (A, B, C or "Column D") go with the file's name, so
  *  two suppliers' files without column names never share a choice. */
@@ -25,9 +35,9 @@ export function toChoice(src: ParsedSource, map: Mapping): Choice {
     const i = map[f];
     if (i === null || i === undefined || i === NOT_CHOSEN) fields[f] = null;
     else if (i === NOT_IN_FILE) fields[f] = "none";
-    else fields[f] = { h: src.headers[i], n: src.headers.slice(0, i).filter((h) => h === src.headers[i]).length };
+    else fields[f] = nth(src, i);
   }
-  return { fields, costIs: map.costIs };
+  return { fields, costIs: map.costIs, info: map.info?.length ? map.info.map((x) => ({ ...nth(src, x.col), name: x.name })) : undefined };
 }
 
 /** Column numbers for this file from a remembered choice; a column that is not there comes back as null. */
@@ -36,10 +46,26 @@ export function fromChoice(src: ParsedSource, c: Choice): Mapping {
   for (const f of FIELDS) {
     const v = c.fields?.[f];
     if (v === "none") { out[f] = NOT_IN_FILE; continue; }
-    const at = v ? src.headers.map((h, i) => [h, i] as const).filter(([h]) => h === v.h).map(([, i]) => i) : [];
-    out[f] = v && at.length > v.n ? at[v.n] : null;
+    out[f] = v ? find(src, v) : null;
   }
+  const info = (Array.isArray(c.info) ? c.info : []).flatMap((x) => { const col = find(src, x); return col === null ? [] : [{ col, name: String(x.name || x.h) }]; });
+  if (info.length) out.info = info.slice(0, MAX_INFO);
   return out;
+}
+
+/** The name a column starts with: the Regal list calls its product code "No", which says nothing on a card. */
+export function infoName(header: string): string {
+  const h = header.replace(/\s+/g, " ").trim();
+  return /^(no\.?|code|(item|product|stock|supplier'?s?)\s*(code|no\.?|number)|sku)$/i.test(h) ? "Supplier code" : h.slice(0, 40) || "Column";
+}
+export const isCode = (name: string, header: string) => /\b(code|sku|ref|reference|barcode|ean|no|number|model|mpn)\b/i.test(`${name} ${header}`);
+/** What a product shows for the extra columns: empty ones left out; rows joined into one product show every different value. */
+export function infoValues(src: ParsedSource, info: InfoColumn[], rowNumbers: number[]): Array<{ name: string; values: string[]; code: boolean }> {
+  return info.flatMap(({ col, name }) => {
+    const values = [...new Set(rowNumbers.map((n) => (src.rows[n - 1]?.[col] ?? "").replace(/\s+/g, " ").trim())
+      .map((v) => (/^-?\d+\.\d{7,}$/.test(v) ? String(Math.round(Number(v) * 10000) / 10000) : v)).filter(Boolean))]; // 0.30000000000000004 -> 0.3
+    return values.length ? [{ name, values, code: isCode(name, src.headers[col] ?? "") }] : [];
+  });
 }
 
 export async function loadChoice(page: string, src: ParsedSource): Promise<Choice | null> {

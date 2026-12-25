@@ -2868,3 +2868,15 @@ a.row-note { display: inline-flex; align-items: center; gap: 2px; font-size: 11p
 .pc-bottom-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; margin: 4px 0 24px; }
 .pc-bottom-bar .pc-pager { margin: 0; }
 .pc-bottom-bar > .pc-small-btn { margin-left: auto; }
+/* More columns in product info (owner, 25 Dec 2026) */
+.info-columns { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin-top: 10px; padding-top: 10px; border-top: 1px solid #e2e8f0; font-size: 13px; }
+.info-columns-title { font-weight: 700; color: #475569; }
+.info-column { display: inline-flex; align-items: center; gap: 6px; padding: 3px 4px 3px 8px; border: 1px solid #c7d2fe; border-radius: 8px; background: #eef2ff; max-width: 100%; }
+.info-column small { color: #64748b; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 130px; }
+.info-column input { width: 120px; min-width: 0; padding: 3px 6px; border: 1px solid #cbd5e1; border-radius: 5px; background: #fff; font-size: 13px; font-weight: 600; }
+.info-column button { border: 0; background: none; color: #64748b; cursor: pointer; padding: 2px 6px; font-size: 13px; }
+.info-column button:hover { color: #b91c1c; }
+.info-columns select { max-width: 100%; padding: 5px 7px; border: 1px solid #cbd5e1; border-radius: 6px; background: #fff; font-size: 13px; }
+.pc-code { display: inline-flex; align-items: center; gap: 3px; margin-right: 8px; user-select: text; }
+.pc-code-copy { display: inline-flex; border: 0; background: none; color: #64748b; cursor: pointer; padding: 3px; }
+.pc-code-copy:hover { color: #2563eb; }

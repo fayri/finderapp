@@ -7,6 +7,7 @@ import { normalizeEan } from "@/lib/spreadsheet";
 export interface OfferMapping {
   ean: number; title: number | null; brand: number | null; variant: number | null; size: number | null; pack: number | null;
   image: number | null; cost: number | null; weight?: number | null; costIs?: "unit" | "pack";
+  info?: Array<{ col: number; name: string }>; // extra columns shown in product info
 }
 const cell = (row: string[], index: number | null) => (index === null ? "" : (row[index] ?? "").trim());
 
