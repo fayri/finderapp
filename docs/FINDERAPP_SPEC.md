@@ -47,9 +47,9 @@ Last updated 25 Dec 2026 (one card per product, column choice remembered). This 
   - Embedded photos are stored (`/api/offer-images`).
   - Size is read from the description when there is no size column.
   - Pack comes from SALES UNIT inner/outer case.
-  - Unit cost comes from case unit / piece / unit / pallet unit price. Without one of those, "Sterling Price" (Regal list, Google Sheet export) is used as the price per case. A typed price column is used only when something was typed in it.
+  - Cost: "Sterling Price" (per case) is picked for the Regal layout only; in every other file the owner chooses the cost column.
   - EANs of 11–12 digits are padded to 13.
-  - Required: **title, unit cost or case price, size, pack**. A missing required field gets a typed column with one input box per row.
+  - Required: **title, unit cost or case price, size, pack**. "Not in my file" on one of them gives a typed column with one input box per row.
   - The owner picks "cost is per unit / per case". VAT and PMP are ignored.
 - **Size column units understood (`src/lib/unit-size.ts`):**
   - Weight: mg g kg oz lb stone quintal tonne
