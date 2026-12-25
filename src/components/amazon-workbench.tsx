@@ -4496,7 +4496,6 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
             <summary>Match your columns</summary>
             <section className="offer-columns" aria-label="Match your columns">
               <div className="offer-columns-head">
-                <strong>Match your columns</strong>
                 {toChoose(mapping).length ? (
                   <span className="columns-todo" role="status">Still to choose: <b>{toChoose(mapping).join(", ")}</b>. Results of products searched before then show by themselves.{" "}
                     {mapping.title === null || mapping.size === null || mapping.pack === null || mapping.ean === NOT_CHOSEN ? (
