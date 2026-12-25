@@ -26,9 +26,26 @@ export function prepareOffer(source: ParsedSource, mapping: OfferMapping): [Pars
     rows = rows.map((r) => [...r, ""]);
     map[field] = headers.length - 1;
   }
-  if (!map.costIs) map.costIs = map.cost !== null && /unit|piece|each|ea\b/i.test(headers[map.cost!] ?? "") ? "unit" : map.cost !== null && headers[map.cost!]?.endsWith(TYPED) ? "unit" : "pack";
+  if (!map.costIs) map.costIs = costBasis(headers[map.cost!]) ?? "pack";
   return [{ ...source, headers, rows }, map];
 }
+/** "Not in my file" for one required field: its typed column (one box per row). */
+export function typeColumn(source: ParsedSource, mapping: OfferMapping, field: OfferField): [ParsedSource, OfferMapping] {
+  const filled: OfferMapping = { ...mapping };
+  for (const [f] of OFFER_FIELDS) if (f !== field) filled[f] = mapping[f] ?? 0; // only this field gets a typed column
+  const [src, map] = prepareOffer(source, { ...filled, [field]: null });
+  return [src, { ...mapping, [field]: map[field], ...(field === "cost" ? { costIs: "unit" as const } : {}) }];
+}
+/** What a price column holds, only when its name says so ("Case Unit Price", "Piece price", "Case price"); "Pallet
+ *  price" or "Bulk price" say nothing: the owner chooses (25 Dec 2026). */
+export function costBasis(header: string | undefined): "unit" | "pack" | undefined {
+  const h = header ?? "";
+  if (h.endsWith(TYPED) || /unit|piece|each|\bea\b/i.test(h)) return "unit";
+  return /case|carton|outer|^sterling\s*price$/i.test(h) ? "pack" : undefined;
+}
+/** The Regal list and Google Sheet exports made from it: the only layout whose columns the app picks by itself (owner,
+ *  25 Dec 2026: "don't map yourself for every file, sometimes it'll be bulk price; for Regal it's OK"). */
+export const isRegalLayout = (headers: string[]) => /^sterling\s*price$/im.test(headers.map((x) => x.trim()).join("\n")) && /^sterling\s*unit$/im.test(headers.map((x) => x.trim()).join("\n"));
 // Rows that can't be searched yet: no title or no unit cost (a missing size or pack is typed if known, else the search
 // goes by the title, as on Amazon matching)
 export function offerMissing(source: ParsedSource, mapping: OfferMapping): number {
@@ -104,5 +121,5 @@ export function readOfferFile(parsed: ParsedSource, photoUrls: Record<number, st
   const photos = kept.some((k) => k.photo) || h.includes("Photo (from file)") ? add("Photo (from file)", (k) => k.photo) : find(/image\s*url|photo\s*url|^image$|picture/i);
   if (kept.some((k) => k.section)) add("Section", (k) => k.section);
   const mapping: OfferMapping = { ean: eanCol, title, brand, variant: null, size, pack, image: photos, cost, weight: null, costIs: packCost !== null ? "pack" : "unit" };
-  return prepareOffer({ ...parsed, headers, rows, images: undefined }, mapping);
+  return [{ ...parsed, headers, rows, images: undefined }, mapping]; // the app's guess: used by itself for the Regal layout only
 }

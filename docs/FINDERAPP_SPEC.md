@@ -1,6 +1,6 @@
 # FinderApp: full specification (rebuild guide)
 
-Last updated 25 Dec 2026 (one card per product, Sterling Price recognised). This is the single source for rebuilding FinderApp. It lists every rule the owner has set and how the app applies it. Where it disagrees with older sections of PROJECT_BRAIN.md, this file wins.
+Last updated 25 Dec 2026 (one card per product, column choice remembered). This is the single source for rebuilding FinderApp. It lists every rule the owner has set and how the app applies it. Where it disagrees with older sections of PROJECT_BRAIN.md, this file wins.
 
 ## 1. What it is, where it lives
 
@@ -34,7 +34,13 @@ Last updated 25 Dec 2026 (one card per product, Sterling Price recognised). This
 ## 3. Reading supplier files
 
 - **Accepted:** `.xlsx` / `.csv`, up to 5 MB, any number of rows. There is no per-run limit (`MAX_PRODUCTS_PER_RUN` 50,000). The extension gets 500 products per batch.
-- **One card per product:** rows with the same EAN, title, size, pack, brand and cost are one product, shown once with all its listings. A Google Sheet export has one row per saved listing, so the same product repeats there. Another pack or another cost stays a separate product. The panel says how many repeated rows were joined.
+- **One card per product:** repeated rows are joined by EAN, when title, size, pack, brand and cost agree too. A Google Sheet export has one row per saved listing, so the same product repeats there (57 rows = 44 products). EAN alone is not safe: in the Regal list 27 EANs come twice with another pack or price (single and case), and 3 EANs are shared by two different products (Zoflora Midnight Bloom / Pine & Sandalwood). The panel says how many repeated rows were joined.
+- **Who chooses the columns (/offers, 25 Dec 2026):**
+  - The app picks columns by itself only for the Regal layout (Sterling Price + Sterling Unit): Sterling Price, per case.
+  - For every other file the dropdowns start on "Choose a column…"; the owner chooses title, cost, size, pack and EAN (or "Not in my file"). "Fill all but the price" fills the clear ones in one click; the price is always the owner's choice.
+  - "The cost is" (per unit / per case) is filled only when the column's name says it (Case Unit Price, Piece price, Case price). For names such as Bulk Price or Pallet Price the owner chooses.
+  - Nothing is loaded or searched until all are chosen; saved results then show by themselves.
+  - **The choice is remembered** (Neon `column_choices`, `src/lib/column-choice.ts`) per page and per set of column names, so the same file, or a newer file with the same column names, needs no mapping on any computer. /amazon remembers changes the same way. Files without real column names (A, B, C) are remembered by file name.
 - **Header row:** the app shows the top 25 rows and asks which row holds the column names, auto-detecting it from header words. The owner can also choose "no column-names row", which uses the letters A, B, C. Dropdowns show columns as "C - Header".
 - **/offers column matching (`src/lib/offer-file.ts`, `readOfferFile`):**
   - Category or section rows are skipped.
@@ -185,6 +191,7 @@ Last updated 25 Dec 2026 (one card per product, Sterling Price recognised). This
   | `price_checks` | £3+ prices marked OK |
   | `brand_reviews` | page-brand verdicts |
   | `listing_overrides` | units, price, moved, size_text per EAN+ASIN |
+  | `column_choices` | the owner's column choice per set of column names |
   | `ext_log` | extension log |
 
 - **Uploaded files list:** "Load file" shows the saved results with no Start needed. It jumps to the product of the **last save to the sheet**, else the product **searched most recently**. Never-searched files say so.
@@ -204,7 +211,7 @@ Last updated 25 Dec 2026 (one card per product, Sterling Price recognised). This
   - at the end, one-line status: AI is paused / AI reading · n of N, product pages reading, AI today
 - **Top bar:** Hide panel, nav (Regal lookup, Amazon matching, Supplier offers), BUILD, Settings (sheet link and PIN, profit settings, Regal check).
 - **Results:**
-  - **Pages of 50 products** (Previous / Next / page list, top and bottom). Cards redraw only when their own data changes.
+  - **Pages of 50 products** (Previous / Next / page list, top and bottom). "Jump to top" at the bottom. Cards redraw only when their own data changes.
   - "Jump to last searched" (most recent search) and "Jump to last saved to sheet" (latest save).
 - **Product card:**
   - **Left:** supplier photo, title, size, pack, pack price, unit cost, weight, brand, EAN; cost source; Regal / Amazon search links.

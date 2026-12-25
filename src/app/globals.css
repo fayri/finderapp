@@ -2860,3 +2860,11 @@ a.row-note { display: inline-flex; align-items: center; gap: 2px; font-size: 11p
 .sheet-confirm-red { background: #fef2f2; border-color: #f87171; }
 .sheet-confirm-red p { color: #b42318; }
 .sheet-remove-go { background: #b42318 !important; border-color: #b42318 !important; }
+
+/* Columns to choose, jump to top (owner, 25 Dec 2026) */
+.amazon-column-field select.column-open { border-color: #f59e0b; background: #fffbeb; }
+.columns-todo { color: #92400e !important; }
+.columns-ok { color: #166534 !important; }
+.pc-bottom-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; margin: 4px 0 24px; }
+.pc-bottom-bar .pc-pager { margin: 0; }
+.pc-bottom-bar > .pc-small-btn { margin-left: auto; }

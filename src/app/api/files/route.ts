@@ -4,6 +4,8 @@
 //   GET ?id=...                  -> {ok, source}   (the parsed file: headers + rows)
 //   POST {action:"save", page, browserId, source} -> {ok, id, existing}
 //   POST {action:"progress", id, searched, total}  -> {ok}
+//   POST {action:"columns-get", page, layout}      -> {ok, choice|null}   (remembered column choice for these column names)
+//   POST {action:"columns-set", page, layout, choice} -> {ok}
 //   POST {action:"hide", id}                       -> {ok}   (leaves the list; its search results stay saved)
 //   POST {action:"reviewed", id, position}         -> {ok, position}   (product of the LAST save to the Google Sheet (24 Dec 2026);
 //                                                      the page jumps there when the file is loaded, owner 10 Dec 2026)
@@ -24,6 +26,8 @@ function sql() {
     )`.then(() => q`create index if not exists uploaded_files_page on uploaded_files (page, hidden, uploaded_at desc)`)
       .then(() => q`alter table uploaded_files add column if not exists last_saved_pos integer not null default 0`)
       .then(() => q`alter table uploaded_files add column if not exists last_saved_at timestamptz`)
+      .then(() => q`create table if not exists column_choices (page text not null, layout text not null, choice jsonb not null,
+        updated_at timestamptz not null default now(), primary key (page, layout))`)
       .catch((e) => { ready = null; throw e; });
   }
   return { q, ready };
@@ -80,6 +84,19 @@ export async function POST(req: Request) {
       await q`insert into uploaded_files (id, page, name, hash, row_count, browser_id, total, source)
         values (${id}, ${page(b.page)}, ${source.fileName}, ${hash}, ${rows.length}, ${str(b.browserId, 64)}, ${rows.length}, ${json}::jsonb)`;
       return Response.json({ ok: true, id, existing: false });
+    }
+    // The owner's column choice per layout (its column names), see lib/column-choice.ts (owner, 25 Dec 2026)
+    if (b.action === "columns-get" || b.action === "columns-set") {
+      const layout = createHash("sha256").update(str(b.layout, 20000)).digest("hex");
+      if (b.action === "columns-get") {
+        const rows = (await q`select choice from column_choices where page = ${page(b.page)} and layout = ${layout}`) as Array<{ choice: unknown }>;
+        return Response.json({ ok: true, choice: rows[0]?.choice ?? null });
+      }
+      const json = JSON.stringify(b.choice ?? null);
+      if (json === "null" || json.length > 5000) return Response.json({ ok: false, error: "Bad choice." }, { status: 400 });
+      await q`insert into column_choices (page, layout, choice) values (${page(b.page)}, ${layout}, ${json}::jsonb)
+        on conflict (page, layout) do update set choice = excluded.choice, updated_at = now()`;
+      return Response.json({ ok: true });
     }
     if (b.action === "progress") {
       await q`update uploaded_files set scanned_at = now(), searched = ${Math.max(0, Number(b.searched) || 0)}, total = ${Math.max(0, Number(b.total) || 0)}
