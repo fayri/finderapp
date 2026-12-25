@@ -1,6 +1,6 @@
 # FinderApp: full specification (rebuild guide)
 
-Last updated 25 Dec 2026 (more columns in product info). This is the single source for rebuilding FinderApp. It lists every rule the owner has set and how the app applies it. Where it disagrees with older sections of PROJECT_BRAIN.md, this file wins.
+Last updated 25 Dec 2026 (AI reads only the page being viewed). This is the single source for rebuilding FinderApp. It lists every rule the owner has set and how the app applies it. Where it disagrees with older sections of PROJECT_BRAIN.md, this file wins.
 
 ## 1. What it is, where it lives
 
@@ -22,6 +22,7 @@ Last updated 25 Dec 2026 (more columns in product info). This is the single sour
   - Test before asking to merge.
   - One-click actions with clear messages; a compact, responsive layout with nothing clipped or overlapping.
   - Never run AI requests on the owner's keys for testing without asking.
+  - Loading a file on the live site starts the AI reader: when checking the live site, block `POST /api/ai-read` in the page before loading a file.
 
 ## 2. Pages
 
@@ -123,6 +124,7 @@ Last updated 25 Dec 2026 (more columns in product info). This is the single sour
   - Supplier size SINGLE / 1 / each = one item.
 - **AI title reader (`/api/ai-read`):** tries Gemini → OpenAI → Claude (`AI_ORDER`), with cooldowns per provider; usage is logged in `ai_usage` and shown as "AI today".
   - It is used **only** when size/pack match 100% and title words ≥ 50%, the title reader is unsure (after the product page is read) or the title words say variant/mixed/gift set.
+  - **Only the page being viewed (25 Dec 2026):** the AI reads the 50 products of the page shown, never the rest of the file. It waits 2 seconds on a page first (paging through costs nothing) and stops when the page is left or another file is loaded. Answers are kept, so a listing is paid for once.
   - Other sizes and Other models never use AI credits.
   - When every model is out of quota: "AI is paused", tried again in 15 minutes.
 - **Typed by the owner (saved per EAN + ASIN in `listing_overrides`):**
