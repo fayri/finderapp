@@ -1,6 +1,6 @@
 # FinderApp: full specification (rebuild guide)
 
-Last updated 24 Dec 2026 (fast Load file). This is the single source for rebuilding FinderApp. It lists every rule the owner has set and how the app applies it. Where it disagrees with older sections of PROJECT_BRAIN.md, this file wins.
+Last updated 25 Dec 2026 (sheet Add / Update / Remove, tab counts). This is the single source for rebuilding FinderApp. It lists every rule the owner has set and how the app applies it. Where it disagrees with older sections of PROJECT_BRAIN.md, this file wins.
 
 ## 1. What it is, where it lives
 
@@ -140,7 +140,8 @@ Last updated 24 Dec 2026 (fast Load file). This is the single source for rebuild
   - Weight: the file's weight per piece, else the Regal list, else estimated from the size.
 - **Net, margin, ROI and break-even** = (cost + packaging + shipping) / (1 − rate − 1/6). Only the shown figures are rounded.
 - **Tabs per product:**
-  - **Profitable:** net ≥ "Profitable from" (default £0.50) AND the brand confirmed on the product page or added by the owner.
+  - **Profitable:** net ≥ "Profitable from" (default £0.50) AND the brand confirmed on the product page or added by the owner. Profitable listings whose brand is still unchecked are shown in this tab with an amber "PROFIT · CHECK BRAND" label and an orange stripe, and counted apart: "Profitable (1 + 1 to check)".
+  - **Rule for every tab:** its number is counted with the same test that fills the list.
   - **Low profit:** £0 to £0.50, yellow.
   - **Not profitable:** red.
   - **All**, **Private label**, **Other variants**, **Other sizes**.
@@ -158,7 +159,13 @@ Last updated 24 Dec 2026 (fast Load file). This is the single source for rebuild
 
 ## 9. Saving and records
 
-- **Google Sheet:** "Add N to Google Sheet" posts ticked listings to `/api/sheet`; the server adds the PIN; append-only, with the sheet's own duplicate highlight. A listing is ticked only once its brand is confirmed. The browser remembers saved EAN|ASIN ("Saved"). "Download ticked" makes a CSV.
+- **Google Sheet:** three buttons work on the ticked listings, each doing only its own job:
+  - **Add:** ticked listings not on the sheet yet. A duplicate of an existing EAN+ASIN asks first, then highlights yellow.
+  - **Update:** ticked listings already on the sheet; their rows are rewritten in place with the current price, pack and profit.
+  - **Remove:** ticked listings already on the sheet; the rows are deleted after a red confirm box, and the listings can be added again.
+  - `/api/sheet` relays the actions check / append / update / remove / keys to the Apps Script (`sheets/finder-sheet-writer.gs`, 25 Dec version); the server adds the PIN.
+  - "Saved" marks come from the sheet itself (action `keys`); an old script keeps the browser's own marks.
+  - A listing can be ticked only once its brand is confirmed. "Download ticked" makes a CSV.
 - **Neon tables:**
 
   | Table | Holds |

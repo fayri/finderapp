@@ -15,7 +15,8 @@ export async function GET() {
 export async function POST(req: Request) {
   let body: { action?: string; rows?: unknown; pin?: string };
   try { body = await req.json(); } catch { return Response.json({ ok: false, error: "Bad request." }, { status: 400 }); }
-  if (body.action !== "check" && body.action !== "append") return Response.json({ ok: false, error: "Unknown action." }, { status: 400 });
+  // add, update, remove and keys (owner, 25 Dec 2026) need the sheet script of 25 Dec (sheets/finder-sheet-writer.gs)
+  if (!["check", "append", "update", "remove", "keys"].includes(String(body.action))) return Response.json({ ok: false, error: "Unknown action." }, { status: 400 });
   const rows = Array.isArray(body.rows) ? body.rows.slice(0, 2000) : [];
   const pin = serverPin() || String(body.pin ?? "").trim();
   if (!pin) return Response.json({ ok: false, error: "No sheet PIN: add SHEET_PIN in Render, or type the PIN in Settings." });

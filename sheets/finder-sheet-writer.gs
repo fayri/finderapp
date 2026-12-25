@@ -8,9 +8,13 @@
  *     copy the Web app URL (https://script.google.com/macros/s/.../exec) and paste it on the Finder page
  *     (Profit settings -> Google Sheet link). After later code changes: Deploy -> Manage deployments -> Edit -> New version.
  *
- * It only appends rows to the tab SHEET_NAME (columns matched by the header names in row 1) and never edits or deletes
- * existing rows, except: when a saved product (same EAN + ASIN) is already on the sheet, the old row(s) and the new row
- * are highlighted yellow and the new row's Notes say which row it repeats (owner, 2 Dec 2026: warn and highlight).
+ * Actions (owner, 25 Dec 2026: add, update and remove from the Finder page, one button each):
+ *  - append: adds rows to the tab SHEET_NAME (columns matched by the header names in row 1). A product already on the
+ *    sheet (same EAN + ASIN): old and new rows highlighted yellow, the new row's Notes say which row it repeats.
+ *  - update: rewrites the row(s) with the same EAN + ASIN in place (formatting kept); rows not on the sheet are reported.
+ *  - remove: deletes the row(s) with the same EAN + ASIN (the page asks the owner to confirm first).
+ *  - keys:   lists every EAN|ASIN on the sheet, so the page shows "Saved" from the sheet itself.
+ *  - check:  which of the given rows are already on the sheet.
  */
 var SHARED_PIN = "YOUR_PIN";
 var SHEET_NAME = "Sheet3";
@@ -45,6 +49,28 @@ function doPost(e) {
 
     if (data.action === "check") {
       return json_({ ok: true, sheet: SHEET_NAME, count: rows.length, duplicates: dups, header: header });
+    }
+    if (data.action === "keys") {
+      return json_({ ok: true, sheet: SHEET_NAME, keys: Object.keys(existing) });
+    }
+    if (data.action === "update") {
+      var updated = [], missing = [];
+      rows.forEach(function (row, i) {
+        if (!dups[i].length) { missing.push(key_(row["EAN"], row["Ref. ASIN"])); return; }
+        dups[i].forEach(function (n) {
+          var cur = sheet.getRange(n, 1, 1, lastCol).getValues()[0];
+          var next = header.map(function (h, c) { var v = h ? row[h] : undefined; return v === undefined || v === null || v === "" ? cur[c] : v; });
+          sheet.getRange(n, 1, 1, lastCol).setValues([next]);
+          updated.push(n);
+        });
+      });
+      return json_({ ok: true, updated: updated, missing: missing });
+    }
+    if (data.action === "remove") {
+      var gone = [];
+      rows.forEach(function (row, i) { dups[i].forEach(function (n) { if (gone.indexOf(n) < 0) gone.push(n); }); });
+      gone.sort(function (a, b) { return b - a; }).forEach(function (n) { sheet.deleteRow(n); });
+      return json_({ ok: true, removed: gone.length, rows: gone.sort(function (a, b) { return a - b; }) });
     }
     if (data.action !== "append") return json_({ ok: false, error: "Unknown action." });
     if (!rows.length) return json_({ ok: true, added: 0 });

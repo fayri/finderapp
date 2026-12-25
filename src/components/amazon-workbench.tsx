@@ -872,19 +872,23 @@ const sheetKey = (row: SheetRow) => `${String(row["EAN"] ?? "").replace(/\D/g, "
 type SheetCfg = { url: string; pin: string; pinOnServer?: boolean };
 const sheetReady = (cfg: SheetCfg) => Boolean(cfg.pinOnServer) || cfg.pin.trim().length > 0;
 
-function SheetSaver({ rows, savedKeys, onSaved, cfg, onOpenSettings }: {
-  rows: () => SheetRow[]; savedKeys: Set<string>; onSaved: (keys: string[]) => void; cfg: SheetCfg; onOpenSettings: () => void;
+// Google Sheet (owner, 25 Dec 2026): one button each for Add, Update and Remove, working on the ticked listings, so one
+// click does only that. Add = ticked ones not on the sheet yet; Update and Remove = ticked ones already on it (Remove is
+// confirmed first). "Saved" comes from the sheet itself when its script is the 25 Dec one (action "keys").
+function SheetSaver({ rows, savedKeys, onSaved, onRemoved, cfg, onOpenSettings, scriptOld }: {
+  rows: () => SheetRow[]; savedKeys: Set<string>; onSaved: (keys: string[]) => void; onRemoved: (keys: string[]) => void; cfg: SheetCfg; onOpenSettings: () => void;
+  scriptOld: boolean;
 }) {
-  const [state, setState] = useState<{ step: "idle" | "checking" | "confirm" | "saving" | "done" | "error"; text: string; rows?: SheetRow[]; dups?: number[][] }>({ step: "idle", text: "" });
+  const [state, setState] = useState<{ step: "idle" | "checking" | "confirm" | "confirmRemove" | "saving" | "done" | "error"; text: string; rows?: SheetRow[]; dups?: number[][] }>({ step: "idle", text: "" });
   const ready = sheetReady(cfg);
   const all = rows();
   const pending = all.filter((r) => !savedKeys.has(sheetKey(r)));
-  const alreadySaved = all.length - pending.length;
-  async function call(action: "check" | "append", list: SheetRow[]) {
+  const onSheet = all.filter((r) => savedKeys.has(sheetKey(r)));
+  async function call(action: "check" | "append" | "update" | "remove", list: SheetRow[]) {
     const r = await fetch("/api/sheet", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ pin: cfg.pinOnServer ? "" : cfg.pin.trim(), action, rows: list }) });
     const d = await r.json();
-    if (!d.ok) throw new Error(d.error || "The sheet did not accept the rows.");
-    return d as { duplicates?: number[][]; added?: number; firstRow?: number; lastRow?: number; highlighted?: number[]; sheet?: string };
+    if (!d.ok) throw new Error(/unknown action/i.test(String(d.error)) ? "The sheet's script is the old one: paste the new script once (see the note below), then try again." : d.error || "The sheet did not accept the rows.");
+    return d as { duplicates?: number[][]; added?: number; firstRow?: number; lastRow?: number; highlighted?: number[]; sheet?: string; updated?: number[]; missing?: string[]; removed?: number };
   }
   async function append(list: SheetRow[]) {
     setState({ step: "saving", text: `Adding ${list.length} row(s)…` });
@@ -894,8 +898,8 @@ function SheetSaver({ rows, savedKeys, onSaved, cfg, onOpenSettings }: {
       setState({ step: "done", text: `Added ${d.added} row(s) to ${d.sheet ?? "Sheet3"} (rows ${d.firstRow}–${d.lastRow}).${d.highlighted?.length ? ` ${d.highlighted.length} were already on the sheet: highlighted yellow.` : ""}` });
     } catch (e) { setState({ step: "error", text: e instanceof Error ? e.message : String(e) }); }
   }
-  async function start() {
-    if (!pending.length) { setState({ step: "error", text: all.length ? "The ticked listings are already saved." : "Tick at least one Amazon listing first." }); return; }
+  async function add() {
+    if (!pending.length) { setState({ step: "error", text: all.length ? "The ticked listings are already on the sheet: use Update." : "Tick at least one Amazon listing first." }); return; }
     setState({ step: "checking", text: `Checking the sheet for ${pending.length} row(s)…` });
     try {
       const d = await call("check", pending);
@@ -904,27 +908,59 @@ function SheetSaver({ rows, savedKeys, onSaved, cfg, onOpenSettings }: {
       else await append(pending);
     } catch (e) { setState({ step: "error", text: e instanceof Error ? e.message : String(e) }); }
   }
+  async function update() {
+    setState({ step: "saving", text: `Updating ${onSheet.length} row(s) on the sheet…` });
+    try {
+      const d = await call("update", onSheet);
+      const miss = d.missing?.length ?? 0;
+      if (miss) onRemoved(d.missing ?? []); // not on the sheet any more (deleted there by hand): can be added again
+      setState({ step: "done", text: `Updated ${d.updated?.length ?? 0} row(s) with the current price, pack and profit.${miss ? ` ${miss} not on the sheet any more: tick and Add them.` : ""}` });
+    } catch (e) { setState({ step: "error", text: e instanceof Error ? e.message : String(e) }); }
+  }
+  async function remove() {
+    setState({ step: "saving", text: `Removing ${onSheet.length} listing(s) from the sheet…` });
+    try {
+      const d = await call("remove", onSheet);
+      onRemoved(onSheet.map(sheetKey));
+      setState({ step: "done", text: `Removed ${d.removed ?? 0} row(s) from the sheet. Those listings can be added again.` });
+    } catch (e) { setState({ step: "error", text: e instanceof Error ? e.message : String(e) }); }
+  }
   const dupList = (state.dups ?? []).map((d, i) => (d.length ? `${state.rows?.[i]["Description"]} (${state.rows?.[i]["Ref. ASIN"]}): row ${d.join(", ")}` : "")).filter(Boolean);
   const busy = state.step === "checking" || state.step === "saving";
   return (
     <div className="side-sheet" aria-label="Google Sheet">
       <span style={{ fontSize: "12px", color: "#475569" }}>
-        {pending.length} ticked to add{alreadySaved ? ` · ${alreadySaved} already saved` : ""}
+        Ticked: {pending.length} not on the sheet · {onSheet.length} on the sheet
       </span>
       {pending.some((r) => !String(r["EAN"] ?? "").trim()) ? (
         <span className="warn-text" style={{ fontSize: "12px" }}>{pending.filter((r) => !String(r["EAN"] ?? "").trim()).length} row(s) without an EAN: the sheet can&apos;t check them for duplicates</span>
       ) : null}
-      <button type="button" className="primary-button" disabled={!ready || busy || !pending.length} onClick={start} style={{ width: "100%", justifyContent: "center" }}>
-        {busy ? "Saving…" : `Add ${pending.length || ""} to Google Sheet`}
+      <button type="button" className="primary-button" disabled={!ready || busy || !pending.length} onClick={add} style={{ width: "100%", justifyContent: "center" }}
+        title="Adds the ticked listings that are not on the sheet yet">
+        {busy ? "Working…" : `Add ${pending.length || ""} to sheet`}
       </button>
+      <div className="sheet-btns">
+        <button type="button" className="secondary-button" disabled={!ready || busy || !onSheet.length || scriptOld} onClick={update}
+          title={scriptOld ? "Needs the new sheet script (note below)" : "Rewrites the ticked listings' rows on the sheet with the current price, pack and profit"}>Update {onSheet.length || ""}</button>
+        <button type="button" className="secondary-button sheet-remove" disabled={!ready || busy || !onSheet.length || scriptOld} onClick={() => setState({ step: "confirmRemove", text: "" })}
+          title={scriptOld ? "Needs the new sheet script (note below)" : "Deletes the ticked listings' rows from the sheet (asks first)"}>Remove {onSheet.length || ""}</button>
+      </div>
       {state.step === "confirm" ? (
-        <div role="alertdialog" style={{ padding: "8px", background: "#fffbeb", border: "1px solid #f59e0b", borderRadius: "8px", fontSize: "12px" }}>
-          <p style={{ margin: "0 0 4px", color: "#b45309", fontWeight: 600 }}>{dupList.length} already on the sheet (same EAN and ASIN). Add anyway? They will be highlighted yellow with the old row(s):</p>
-          <ul style={{ margin: "0 0 6px 16px", padding: 0, maxHeight: "120px", overflowY: "auto" }}>{dupList.map((t) => <li key={t}>{t}</li>)}</ul>
+        <div role="alertdialog" className="sheet-confirm">
+          <p>{dupList.length} already on the sheet (same EAN and ASIN). Add anyway? They will be highlighted yellow with the old row(s):</p>
+          <ul>{dupList.map((t) => <li key={t}>{t}</li>)}</ul>
           <button type="button" className="primary-button" onClick={() => state.rows && append(state.rows)}>Add {state.rows?.length}</button>{" "}
           <button type="button" className="text-button" onClick={() => setState({ step: "idle", text: "" })}>Cancel</button>
         </div>
+      ) : state.step === "confirmRemove" ? (
+        <div role="alertdialog" className="sheet-confirm sheet-confirm-red">
+          <p>Delete {onSheet.length} row(s) from the Google Sheet? This can&apos;t be undone from here (you can add them again).</p>
+          <ul>{onSheet.slice(0, 30).map((r) => <li key={sheetKey(r)}>{String(r["Description"] ?? "")} ({String(r["Ref. ASIN"] ?? "")})</li>)}</ul>
+          <button type="button" className="primary-button sheet-remove-go" onClick={remove}>Delete {onSheet.length} from sheet</button>{" "}
+          <button type="button" className="text-button" onClick={() => setState({ step: "idle", text: "" })}>Cancel</button>
+        </div>
       ) : state.text ? <p role="status" style={{ margin: 0, fontSize: "12px", color: state.step === "error" ? "#b42318" : state.step === "done" ? "#0f7a3d" : "#475569" }}>{state.text}</p> : null}
+      {scriptOld && ready ? <p className="side-muted warn-text" style={{ margin: 0, fontSize: "12px" }}>Update and Remove need the new sheet script: paste it once in the sheet&apos;s Apps Script and deploy a new version (same link).</p> : null}
       {!ready ? <button type="button" className="text-button side-linkbtn" onClick={onOpenSettings}>Type the sheet PIN in Settings</button> : null}
     </div>
   );
@@ -1634,11 +1670,16 @@ function ProductCardView({
   const privates = privateListings(result);
   const profits = matches.map((c) => listingProfit(result, c, sup, profit));
   const minProfit = minProfitOf(profit);
+  // Every tab's number is counted with the SAME test that fills the tab (owner, 25 Dec 2026: "Profitable (0)" showed a
+  // profitable listing whose brand was not checked yet). Profitable ones with the brand still to check are shown in the
+  // tab with an amber label and counted apart ("0 + 1 to check"); only brand-checked ones count as profitable.
+  const countUnder = (f: ListingFilter) => profits.filter((k) => showUnder(f, k, minProfit)).length;
   const profitableCount = profits.filter((k, i) => isProfitable(k, minProfit) && brandConfirmed(matches[i])).length;
+  const toCheckCount = countUnder("profitable") - profitableCount;
   const waitingBrand = profits.filter((k, i) => k.calc && k.calc.net > 0 && !brandConfirmed(matches[i])).length;
-  const lowCount = profits.filter((k) => isLowProfit(k, minProfit)).length;
+  const lowCount = countUnder("low");
   const priceless = profits.filter(needsPrice).length;
-  const lossCount = profits.filter(isLoss).length;
+  const lossCount = countUnder("loss");
   const netOf = (k: ListingProfit) => (k.calc ? k.calc.net : -Infinity);
   const shown = matches.map((c, i) => [c, profits[i], i] as const).filter(([, k]) => showUnder(filter, k, minProfit))
     .sort((a, b) => (listingSort === "profit" ? netOf(b[1]) - netOf(a[1]) : 0) || a[2] - b[2])
@@ -1681,7 +1722,7 @@ function ProductCardView({
           <div className="pc-head-tools">
             {!pending ? (
               <div className="pc-seg" role="group" aria-label="Matches shown for this product" title="This product only">
-                <button type="button" aria-pressed={filter === "profitable"} onClick={() => setFilter("profitable")}>Profitable ({profitableCount})</button>
+                <button type="button" aria-pressed={filter === "profitable"} onClick={() => setFilter("profitable")} title={toCheckCount ? `${toCheckCount} more would be profitable once the brand on its Amazon page is checked` : undefined}>Profitable ({profitableCount}{toCheckCount ? ` + ${toCheckCount} to check` : ""})</button>
                 <button type="button" aria-pressed={filter === "low"} onClick={() => setFilter("low")} title={`Profit above £0 but under ${gbp(minProfit)} per unit: kept to watch (a shortage can let the price rise)`}>Low profit ({lowCount})</button>
                 <button type="button" aria-pressed={filter === "loss"} onClick={() => setFilter("loss")}>Not profitable ({lossCount})</button>
                 <button type="button" aria-pressed={filter === "all"} onClick={() => setFilter("all")}>All ({matches.length}{priceless ? `, ${priceless} no price` : ""})</button>
@@ -1792,7 +1833,7 @@ function ProductCardView({
             const o = overrideOf(result, candidate);
             const url = candidate.asin ? `https://www.amazon.co.uk/dp/${candidate.asin}` : candidate.productUrl;
             return (
-              <div key={key} className={`pc-row-wrap${isSel ? " is-selected" : ""}${isOpen ? " is-open" : ""}${c ? (k.tooGood ? " st-check" : c.net >= minProfit - 1e-9 ? " st-good" : c.net > 0 ? " st-low" : " st-bad") : ""}`}>
+              <div key={key} className={`pc-row-wrap${isSel ? " is-selected" : ""}${isOpen ? " is-open" : ""}${c ? (k.tooGood ? " st-check" : c.net >= minProfit - 1e-9 ? (brandConfirmed(candidate) ? " st-good" : " st-brand") : c.net > 0 ? " st-low" : " st-bad") : ""}`}>
                 <div className="pc-row" onClick={() => setOpen(isOpen ? null : key)} role="button" tabIndex={0} aria-expanded={isOpen}
                   onKeyDown={(e) => { if (e.key === "Enter") setOpen(isOpen ? null : key); }}>
                   <div className="pc-check" onClick={(e) => e.stopPropagation()}>
@@ -1877,7 +1918,9 @@ function ProductCardView({
                         {/* number and label on one line, then per pack · margin · ROI (owner, 24 Dec 2026: compact) */}
                         <div className="pc-profit-top">
                           <strong className={k.tooGood ? "pc-low" : c.net >= minProfit - 1e-9 ? "pc-good" : c.net > 0 ? "pc-low" : "pc-bad"}>{gbp(c.net)}</strong>
-                          <span className={`pc-status ${c.net >= minProfit - 1e-9 && !k.tooGood ? "good" : c.net > 0 && !k.tooGood ? "low" : "bad"}`}>{k.tooGood ? "check the price" : c.net >= minProfit - 1e-9 ? "profit" : c.net > 0 ? "low profit" : "not profitable"}</span>
+                          <span className={`pc-status ${c.net >= minProfit - 1e-9 && !k.tooGood ? (brandConfirmed(candidate) ? "good" : "check") : c.net > 0 && !k.tooGood ? "low" : "bad"}`}
+                          title={c.net >= minProfit - 1e-9 && !k.tooGood && !brandConfirmed(candidate) ? "Not counted as profitable until the brand on its Amazon page is checked (check now)" : undefined}>
+                          {k.tooGood ? "check the price" : c.net >= minProfit - 1e-9 ? (brandConfirmed(candidate) ? "profit" : "profit · check brand") : c.net > 0 ? "low profit" : "not profitable"}</span>
                         </div>
                         <span>{k.mode === "unit" ? "per unit" : "per pack"} · margin {pc(c.margin)} · ROI {pc(c.roi)}</span>
                         {k.tooGood ? (
@@ -2555,6 +2598,31 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
   const [savedKeys, setSavedKeys] = useState<Set<string>>(() => {
     try { return new Set(JSON.parse(window.localStorage.getItem("finder.saved") || "[]") as string[]); } catch { return new Set(); }
   });
+  function unmarkSaved(keys: string[]) {
+    const gone = new Set(keys);
+    setSavedKeys((cur) => {
+      const next = new Set([...cur].filter((k) => !gone.has(k)));
+      try { window.localStorage.setItem("finder.saved", JSON.stringify([...next].slice(-20000))); } catch { /* per browser only */ }
+      return next;
+    });
+  }
+  // "Saved" from the sheet itself (owner, 25 Dec 2026): the same on every computer, and rows deleted in the sheet show
+  // as not saved. An old sheet script without "keys" keeps the marks of this browser.
+  const [sheetScriptOld, setSheetScriptOld] = useState(false);
+  useEffect(() => {
+    let live = true;
+    const pin = (() => { try { return JSON.parse(localStorage.getItem("finder.sheet") || "{}").pin || ""; } catch { return ""; } })();
+    fetch("/api/sheet", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "keys", rows: [], pin }) })
+      .then((r) => r.json()).then((d) => {
+        if (!live) return;
+        if (d?.ok && Array.isArray(d.keys)) {
+          const next = new Set<string>(d.keys);
+          setSavedKeys(next);
+          try { window.localStorage.setItem("finder.saved", JSON.stringify([...next].slice(-20000))); } catch { /* ignore */ }
+        } else if (/unknown action/i.test(String(d?.error))) setSheetScriptOld(true);
+      }).catch(() => {});
+    return () => { live = false; };
+  }, []);
   function markSaved(keys: string[]) {
     setSavedKeys((cur) => {
       const next = new Set([...cur, ...keys]);
@@ -4279,6 +4347,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
               <span className="side-muted">{results.filter((r, i) => r.status !== "pending" && profitableFlags[i]).length} of {results.length} products have a profitable match ({gbp(minProfitOf(profitSettings))}+ per unit)</span>
               <strong className="side-label">Google Sheet</strong>
               <SheetSaver rows={() => sheetRowsFor(results, source, profitSettings, regalCosts, regalSheet, offers ? (uploadedFile?.name || source?.fileName || "offer file") : "")} savedKeys={savedKeys} onSaved={(keys) => { markSaved(keys); noteReviewed(keys); }}
+                onRemoved={unmarkSaved} scriptOld={sheetScriptOld}
                 cfg={sheetCfg} onOpenSettings={() => setSettingsOpen(true)} />
               <button type="button" className="secondary-button export-button side-wide" onClick={() => downloadSelected(results, uploadedFile?.name ?? source?.fileName ?? "amazon-matches", profitSettings, regalCosts)} disabled={!selectedTotal}>
                 <Download size={15} aria-hidden="true" /> Download ticked ({selectedTotal})
