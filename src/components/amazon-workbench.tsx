@@ -1663,7 +1663,7 @@ function Heartbeat({ at, stopping }: { at: number; stopping: boolean }) {
 
 // Size chip you can click to type the listing's size (owner, 24 Dec 2026): "12 rolls" for your 4pk = 3 of your units,
 // "500ml" for your 250ml = 2. The units go to the Pack (and the profit); both are kept per EAN + ASIN.
-function SizeEdit({ typed, supplierSize, onSave, children }: { typed?: string; supplierSize: string; onSave: (sizeText: string | undefined, units: number | undefined) => void; children: React.ReactNode }) {
+function SizeEdit({ typed, supplierSize, onSave, children }: { typed?: string; supplierSize: string; onSave: (sizeText: string | undefined, units: number | "keep" | undefined) => void; children: React.ReactNode }) {
   const [editing, setEditing] = useState(false);
   const [err, setErr] = useState("");
   if (!editing) {
@@ -1678,8 +1678,10 @@ function SizeEdit({ typed, supplierSize, onSave, children }: { typed?: string; s
     const text = v.trim();
     if (!text) { setEditing(false); setErr(""); onSave(undefined, undefined); return; }
     const units = unitsFromSize(text, supplierSize);
-    if (units == null) { setErr(`Can't read that against your ${supplierSize || "size"}: try e.g. 12 rolls, 500ml, 2 x 250g`); return; }
-    setEditing(false); setErr(""); onSave(text, units);
+    if (units == null) { setErr(`Can't read that against your ${supplierSize || "size"}: try e.g. 2, twin, 12 rolls, 500ml, 2 x 250g`); return; }
+    // The size of one of yours ("twin" for your 2x45g) says nothing about how many the listing holds: "12x ... (Twin Pack)"
+    // stays 12. After another typed size, the app's own count comes back.
+    setEditing(false); setErr(""); onSave(text, units !== 1 ? units : typed ? undefined : "keep");
   };
   return (
     <span className="pc-chip pc-pack-edit" onClick={(e) => e.stopPropagation()}>
@@ -1930,7 +1932,7 @@ function ProductCardView({
                   <div className="pc-info">
                     <div className="pc-row-title">{dictionaryReady() ? <HighlightedTitle title={title} m={titleMatchOf(result, candidate)} /> : title}</div>
                     <div className="pc-chips">
-                      <SizeEdit typed={o.sizeText} supplierSize={result.size || ""} onSave={(sizeText, units) => onOverride(key, { sizeText, units })}>
+                      <SizeEdit typed={o.sizeText} supplierSize={result.size || ""} onSave={(sizeText, units) => onOverride(key, units === "keep" ? { sizeText } : { sizeText, units })}>
                       {candidate.sizeFrom ? <span className="pc-chip ok" title="The title gives no size: read on the Amazon product page"><b>Size</b> {candidate.sizeFrom}</span>
                         : (() => {
                           // Count sizes: "Pack of 3 Satchets" is the supplier's 3pk (owner, 14 Dec 2026)

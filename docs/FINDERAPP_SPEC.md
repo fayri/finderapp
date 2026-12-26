@@ -110,7 +110,7 @@ Last updated 25 Dec 2026 (supplier's product search link, products without a rea
 ## 6. Pack count (how many of the supplier's units one listing holds)
 
 - **Priority:**
-  1. the owner's typed pack or size
+  1. the owner's typed pack or size. A typed size may be a weight, a count or a word (`2`, `twin`, `triple`, `12 rolls`, `2 x 250g`). When it equals one of the supplier's units (`twin` for 2x45g) the Pack stays as it was (26 Dec 2026); the Pack box changes the number of units
   2. the product page's Number of items
   3. the AI (medium/high confidence)
   4. the title reader when sure
