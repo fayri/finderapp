@@ -922,7 +922,8 @@ const sheetReady = (cfg: SheetCfg) => Boolean(cfg.pinOnServer) || cfg.pin.trim()
 // Google Sheet (owner, 25 Dec 2026): one button each for Add, Update and Remove, working on the ticked listings, so one
 // click does only that. Add = ticked ones not on the sheet yet; Update and Remove = ticked ones already on it (Remove is
 // confirmed first). "Saved" comes from the sheet itself when its script is the 25 Dec one (action "keys").
-function SheetSaver({ rows, savedKeys, onSaved, onRemoved, cfg, onOpenSettings, scriptOld, updateReady, anyTicked, onClearTicks }: {
+function SheetSaver({ rows, savedKeys, onSaved, onRemoved, cfg, onOpenSettings, scriptOld, updateReady, anyTicked, onClearTicks, onDone }: {
+  onDone: (keys: string[]) => void; // added, updated or removed: their ticks are used up (owner, 26 Dec 2026)
   anyTicked: boolean; onClearTicks: () => () => void; // unticks everything; gives back the undo
   rows: () => SheetRow[]; savedKeys: Set<string>; onSaved: (keys: string[]) => void; onRemoved: (keys: string[]) => void; cfg: SheetCfg; onOpenSettings: () => void;
   scriptOld: boolean;
@@ -944,6 +945,7 @@ function SheetSaver({ rows, savedKeys, onSaved, onRemoved, cfg, onOpenSettings, 
     try {
       const d = await call("append", list);
       onSaved(list.map(sheetKey));
+      onDone(list.map(sheetKey)); // else the tick would move on to Update and Remove
       setState({ step: "done", text: `Added ${d.added} row(s) to ${d.sheet ?? "Sheet3"} (rows ${d.firstRow}–${d.lastRow}).${d.highlighted?.length ? ` ${d.highlighted.length} were already on the sheet: highlighted yellow.` : ""}` });
     } catch (e) { setState({ step: "error", text: e instanceof Error ? e.message : String(e) }); }
   }
@@ -962,6 +964,7 @@ function SheetSaver({ rows, savedKeys, onSaved, onRemoved, cfg, onOpenSettings, 
     try {
       const d = await call("update", onSheet);
       const miss = d.missing?.length ?? 0;
+      onDone(onSheet.map(sheetKey));
       if (miss) onRemoved(d.missing ?? []); // not on the sheet any more (deleted there by hand): can be added again
       setState({ step: "done", text: `Updated ${d.updated?.length ?? 0} row(s): selling price, profit, supplier cost and pack.${d.formulas ? ` ${d.formulas} cell(s) with a formula left as they are.` : ""}${miss ? ` ${miss} not on the sheet any more: tick and Add them.` : ""}` });
     } catch (e) { setState({ step: "error", text: e instanceof Error ? e.message : String(e) }); }
@@ -971,6 +974,7 @@ function SheetSaver({ rows, savedKeys, onSaved, onRemoved, cfg, onOpenSettings, 
     try {
       const d = await call("remove", onSheet);
       onRemoved(onSheet.map(sheetKey));
+      onDone(onSheet.map(sheetKey));
       setState({ step: "done", text: `Removed ${d.removed ?? 0} row(s) from the sheet. Those listings can be added again.` });
     } catch (e) { setState({ step: "error", text: e instanceof Error ? e.message : String(e) }); }
   }
@@ -4176,6 +4180,14 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
     );
   }
 
+  function untick(keys: string[]) { // by EAN + ASIN, as on the sheet
+    const done = new Set(keys);
+    setResults((cur) => cur.map((r) => {
+      const left = r.selectedCandidateKeys?.filter((k) => !done.has(sheetKey({ EAN: r.ean, "Ref. ASIN": k })));
+      return left && left.length !== r.selectedCandidateKeys!.length ? { ...r, selectedCandidateKeys: left } : r;
+    }));
+  }
+
   // "Clear ticks" (owner, 26 Dec 2026): every tick of the file, also on pages not shown; the undo brings them back
   function clearTicks(): () => void {
     const before = new Map(results.filter((r) => r.selectedCandidateKeys?.length).map((r) => [r.rowNumber, r.selectedCandidateKeys!]));
@@ -4526,7 +4538,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
               <span className="side-muted">{results.filter((r, i) => r.status !== "pending" && profitableFlags[i]).length} of {results.length} products have a profitable match ({gbp(minProfitOf(profitSettings))}+ per unit)</span>
               <strong className="side-label">Google Sheet</strong>
               <SheetSaver rows={() => sheetRowsFor(results, source, profitSettings, regalCosts, regalSheet, offers ? (uploadedFile?.name || source?.fileName || "offer file") : "")} savedKeys={savedKeys} onSaved={(keys) => { markSaved(keys); noteReviewed(keys); }}
-                anyTicked={results.some((r) => !!r.selectedCandidateKeys?.length)} onClearTicks={clearTicks}
+                anyTicked={results.some((r) => !!r.selectedCandidateKeys?.length)} onClearTicks={clearTicks} onDone={untick}
                 onRemoved={unmarkSaved} scriptOld={sheetScriptOld} updateReady={sheetUpdateReady}
                 cfg={sheetCfg} onOpenSettings={() => setSettingsOpen(true)} />
               <button type="button" className="secondary-button export-button side-wide" onClick={() => downloadSelected(results, uploadedFile?.name ?? source?.fileName ?? "amazon-matches", profitSettings, regalCosts)} disabled={!selectedTotal}>
