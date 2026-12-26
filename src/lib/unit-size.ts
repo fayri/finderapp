@@ -122,6 +122,14 @@ export function sizeUnderstood(size: string): boolean {
   return new RegExp(`^(?:${PACK_WORDS}|small|medium|large|ex large|extra large|giant|jumbo|mini|xl|xxl)$`).test(z);
 }
 
+/** Units of a typed size when it is your size or a whole number of them (within 3%: 3 oz = 85 g), else null: Size is a
+ *  filter, so "100g" for your 2x45g is another size (owner, 26 Dec 2026). */
+export function wholeUnits(units: number | null): number | null {
+  if (units == null) return null;
+  const n = Math.round(units);
+  return n >= 1 && Math.abs(units - n) <= n * 0.03 ? n : null;
+}
+
 /** How many of the supplier's units a size typed for a listing holds (owner, 24 Dec 2026: "12 rolls" for a 4pk = 3,
  *  "500ml" for 250ml = 2, "2 x 250g" for 250g = 2, "6" for SINGLE = 6). null when the size can't be read against yours. */
 const NUMBER_WORDS: Array<[RegExp, string]> = [[/\bsingle\b/g, "1"], [/\b(?:twin|double|duo|pair|two)\b/g, "2"], [/\b(?:triple|trio|three)\b/g, "3"], [/\b(?:quad|four)\b/g, "4"]];

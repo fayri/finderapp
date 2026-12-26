@@ -46,7 +46,7 @@ import { lookupAdded, removeAdded, saveAdded, type AddedMatch } from "@/lib/adde
 import { SavedFiles } from "@/components/saved-files";
 import { browserId, loadFileInfo, reportProgress, reportReviewed, saveFileInfo, type SavedFile } from "@/lib/saved-files";
 import { brandInTitle, buildVariantIndex, dictionaryReady, highlightParts, importantWords, loadDictionary, matchTitle, type TitleMatch, type VariantIndex } from "@/lib/title-match";
-import { dimensionCheck, measures, sizeInText, sizeUnderstood, supplierUnit, titleHasSize, unitCheck, unitsFromSize } from "@/lib/unit-size";
+import { dimensionCheck, measures, sizeInText, sizeUnderstood, supplierUnit, titleHasSize, unitCheck, unitsFromSize, wholeUnits } from "@/lib/unit-size";
 import { REGAL_SEARCH, codeColumn, realEan, searchLink, searchTemplate, siteHost } from "@/lib/supplier-site";
 import { readTitles, aiEnabled, type AiRead, type AiStatus } from "@/lib/ai-read";
 import { readTitle } from "@/lib/title-reader";
@@ -1311,7 +1311,8 @@ function guessUnits(title: string, supplierSize: string): number {
 
 // Other sizes / Other variants row (owner, 14 Dec 2026): opens like a match, with the full side-by-side comparison, large
 // photos and the cost working, so a listing can be costed per unit or per pack by hand before "Add as a match".
-function OtherSizeRow({ o, result, sup, profit, onAdd, match, packCount, onZoom, onReadPage, extensionReady = false, moved, onUndoMove }: {
+function OtherSizeRow({ o, result, sup, profit, onAdd, match, packCount, onZoom, onReadPage, extensionReady = false, moved, onUndoMove, typedSize }: {
+  typedSize?: string; // the size you typed that sent it here
   o: OtherSizeListing; result: AmazonMatchRow; sup: SupplierCost; profit: ProfitSettings;
   onAdd?: (o: OtherSizeListing, units: number, price: number) => void;
   match?: TitleMatch; packCount?: number; // set for "Other variants": same size, another variant
@@ -1341,7 +1342,7 @@ function OtherSizeRow({ o, result, sup, profit, onAdd, match, packCount, onZoom,
       <div className="pc-info">
         <div className="pc-row-title">{match ? <HighlightedTitle title={o.title} m={match} /> : o.title}</div>
         <div className="pc-chips">
-          {moved ? <span className="pc-chip pc-moved" onClick={(e) => e.stopPropagation()}>{MOVED_TEXT[moved]}{onUndoMove ? <> · <button type="button" className="pc-linkbtn" onClick={onUndoMove}>undo</button></> : null}</span> : null}
+          {moved ? <span className="pc-chip pc-moved" onClick={(e) => e.stopPropagation()}>{MOVED_TEXT[moved]}{moved === "size" && typedSize ? ` (size ${typedSize}, yours is ${result.size || "?"})` : ""}{onUndoMove ? <> · <button type="button" className="pc-linkbtn" onClick={onUndoMove}>undo</button></> : null}</span> : null}
           {match ? null : <span className="pc-chip warn"><b>Size</b> {amazonSize || "not in title — check by eye"} · yours is {result.size || "?"}</span>}
           {o.pageSize ? <span className="pc-chip" title="Read on the Amazon product page"><b>Product page</b> {o.pageSize}</span> : null}
           <span className="pc-chip"><b>Price</b> {o.price || "—"}</span>
@@ -1663,7 +1664,7 @@ function Heartbeat({ at, stopping }: { at: number; stopping: boolean }) {
 
 // Size chip you can click to type the listing's size (owner, 24 Dec 2026): "12 rolls" for your 4pk = 3 of your units,
 // "500ml" for your 250ml = 2. The units go to the Pack (and the profit); both are kept per EAN + ASIN.
-function SizeEdit({ typed, supplierSize, onSave, children }: { typed?: string; supplierSize: string; onSave: (sizeText: string | undefined, units: number | "keep" | undefined) => void; children: React.ReactNode }) {
+function SizeEdit({ typed, supplierSize, onSave, children }: { typed?: string; supplierSize: string; onSave: (sizeText: string | undefined, units: number | "keep" | "other" | undefined) => void; children: React.ReactNode }) {
   const [editing, setEditing] = useState(false);
   const [err, setErr] = useState("");
   if (!editing) {
@@ -1677,11 +1678,13 @@ function SizeEdit({ typed, supplierSize, onSave, children }: { typed?: string; s
   const done = (v: string) => {
     const text = v.trim();
     if (!text) { setEditing(false); setErr(""); onSave(undefined, undefined); return; }
-    const units = unitsFromSize(text, supplierSize);
-    if (units == null) { setErr(`Can't read that against your ${supplierSize || "size"}: try e.g. 2, twin, 12 rolls, 500ml, 2 x 250g`); return; }
+    const read = unitsFromSize(text, supplierSize), units = wholeUnits(read);
+    if (read == null) { setErr(`Can't read that against your ${supplierSize || "size"}: try e.g. 2, twin, 12 rolls, 500ml, 2 x 250g`); return; }
     // The size of one of yours ("twin" for your 2x45g) says nothing about how many the listing holds: "12x ... (Twin Pack)"
     // stays 12. After another typed size, the app's own count comes back.
-    setEditing(false); setErr(""); onSave(text, units !== 1 ? units : typed ? undefined : "keep");
+    setEditing(false); setErr("");
+    if (units == null) { onSave(text, "other"); return; } // not your size: Size is a filter, it goes to Other sizes
+    onSave(text, units !== 1 ? units : typed ? undefined : "keep");
   };
   return (
     <span className="pc-chip pc-pack-edit" onClick={(e) => e.stopPropagation()}>
@@ -1740,7 +1743,7 @@ function ProductCardView({
   onReadPages?: (asins: string[]) => Promise<void>; // Other sizes: read their product pages for the size
   onCheckPack?: (asins: string[]) => Promise<void>; // "Check pack": read the product page now, then the AI if still unclear
   onPhotoNow?: () => Promise<string>; // Supplier offers: this product's photo from the supplier's website now
-  onMove?: (asin: string, to: Moved | undefined) => void; // move a listing to another tab, or back
+  onMove?: (asin: string, to: Moved | undefined, sizeText?: string) => void; // move a listing to another tab, or back
   queueAhead?: number; // still waiting: products to be searched before this one
 }) {
   const [open, setOpen] = useState<string | null>(null);
@@ -1849,7 +1852,7 @@ function ProductCardView({
               ) : null}
               {others.map((o) => (
                 <OtherSizeRow key={`${o.asin}-${o.price}-${o.pageUnits ?? ""}`} o={o} result={result} sup={sup} profit={profit}
-                  moved={movedOf(result, o.asin)} onUndoMove={onMove ? () => onMove(o.asin, undefined) : undefined}
+                  moved={movedOf(result, o.asin)} typedSize={savedOverrides.get(`${eanDigits(result.ean)}|${o.asin}`)?.sizeText} onUndoMove={onMove ? () => onMove(o.asin, undefined) : undefined}
                   onZoom={setZoom} onReadPage={onReadPages} extensionReady={extensionReady}
                   onAdd={onAddOther ? (x, units, price) => { onAddOther(x, units, price); setFilter("all"); } : undefined} />
               ))}
@@ -1932,7 +1935,7 @@ function ProductCardView({
                   <div className="pc-info">
                     <div className="pc-row-title">{dictionaryReady() ? <HighlightedTitle title={title} m={titleMatchOf(result, candidate)} /> : title}</div>
                     <div className="pc-chips">
-                      <SizeEdit typed={o.sizeText} supplierSize={result.size || ""} onSave={(sizeText, units) => onOverride(key, units === "keep" ? { sizeText } : { sizeText, units })}>
+                      <SizeEdit typed={o.sizeText} supplierSize={result.size || ""} onSave={(sizeText, units) => units === "other" ? onMove?.(candidate.asin, "size", sizeText) : onOverride(key, units === "keep" ? { sizeText } : { sizeText, units })}>
                       {candidate.sizeFrom ? <span className="pc-chip ok" title="The title gives no size: read on the Amazon product page"><b>Size</b> {candidate.sizeFrom}</span>
                         : (() => {
                           // Count sizes: "Pack of 3 Satchets" is the supplier's 3pk (owner, 14 Dec 2026)
@@ -4168,9 +4171,14 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
     }, wait));
   }
   // Move a listing to Other sizes / Other variants / not this product, or back (owner, 24 Dec 2026), kept per EAN + ASIN
-  function moveListing(rowNumber: number, asin: string, moved: Moved | undefined) {
+  // sizeText: a typed size that is not the supplier's sent it to Other sizes; the undo takes that size away again
+  function moveListing(rowNumber: number, asin: string, moved: Moved | undefined, sizeText?: string) {
     const result = results.find((r) => r.rowNumber === rowNumber);
-    if (result) saveMark(result, asin, { moved });
+    if (!result) return;
+    const was = savedOverrides.get(`${eanDigits(result.ean)}|${asin}`)?.sizeText;
+    const drop = !moved && !!was && wholeUnits(unitsFromSize(was, result.size || "")) == null;
+    if (sizeText) setResults((cur) => cur.map((r) => (r.rowNumber === rowNumber && r.overrides?.[asin] ? { ...r, overrides: { ...r.overrides, [asin]: { ...r.overrides[asin], sizeText: undefined, units: undefined } } } : r)));
+    saveMark(result, asin, { moved, ...(sizeText ? { sizeText, units: undefined } : drop ? { sizeText: undefined } : {}) });
   }
 
   // "Other sizes" / "Other variants" listing checked by eye and added to the matches (owner, 8 Dec 2026); kept in Neon so
@@ -4739,7 +4747,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
                   onKeepListing={(b) => live.current.reviewBrand(b, brandOf(result), "allow")}
                   onConfirmBrand={(asin) => live.current.saveSellerInfo({ [asin]: { sellerChecked: true, brand: brandOf(result), soldBy: "", offers: 0 } })}
                   onRemoveAdded={(asin) => live.current.removeAddedMatch(row, asin)}
-                  onMove={(asin, to) => live.current.moveListing(row, asin, to)}
+                  onMove={(asin, to, sizeText) => live.current.moveListing(row, asin, to, sizeText)}
                   savedKeys={savedKeys}
                   onSearchAgain={() => live.current.searchAgain(row)}
                   busy={isRunning}

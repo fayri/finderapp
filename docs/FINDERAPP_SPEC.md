@@ -129,7 +129,7 @@ Last updated 25 Dec 2026 (supplier's product search link, products without a rea
   - When every model is out of quota: "AI is paused", tried again in 15 minutes.
 - **Typed by the owner (saved per EAN + ASIN in `listing_overrides`):**
   - **Pack chip** ✎: pieces in the listing.
-  - **Size chip** ✎: the listing's size ("12 rolls", "500ml", "2 x 250g"), turned into units against your size. Fractions are allowed ("6 rolls" for 4pk = 1.5).
+  - **Size chip** ✎: the listing's size ("12 rolls", "500ml", "2 x 250g"), turned into units against your size. **Size is a filter (26 Dec 2026):** a typed size that is not yours or a whole number of yours ("100g" for 2x45g, "6 rolls" for 4pk) moves the listing to Other sizes, with an undo.
   - **Selling price.**
   - A listing with a typed pack never goes to the AI.
 - **Size chip wording:** "same as your 4pk" only when equal; otherwise "12 Rolls = 3 × your 4pk".
