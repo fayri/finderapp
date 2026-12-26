@@ -6,6 +6,7 @@
 //     -> {ok:true, image, page} | {ok:false, login?:true, error}
 import { neon } from "@neondatabase/serverless";
 import { realEan, searchLink, searchTemplate } from "@/lib/supplier-site";
+import { weightOnPage } from "@/lib/product-weight";
 
 export const maxDuration = 60;
 
@@ -69,9 +70,10 @@ function fits(html: string, url: string, { q, code, title }: Ask): boolean {
   return want.length > 0 && want.filter((w) => have.has(w)).length / want.length >= 0.5;
 }
 
-type Found = { image: string; page: string } | { login: true } | null;
+type Found = { image: string; page: string; html: string } | { login: true } | null;
 const LOGIN_ERR = "the supplier's website needs a login to show products";
-async function findPhoto(site: string, ask: Ask): Promise<Found> {
+// anyPage: the product page is wanted even without a photo (for its weight)
+async function findPhoto(site: string, ask: Ask, anyPage = false): Promise<Found> {
     const { q } = ask;
     for (const url of searchUrls(site, q)) {
       let page;
@@ -82,7 +84,7 @@ async function findPhoto(site: string, ask: Ask): Promise<Found> {
       const moved = new URL(page.url).pathname !== new URL(url).pathname; // Regal goes from the search to the product by itself
       if ((isProductPage(page.html) || moved) && fits(page.html, page.url, ask)) {
         const image = productPhoto(page.html, page.url);
-        if (image) return { image, page: page.url };
+        if (image || anyPage) return { image, page: page.url, html: page.html };
       }
       // first few product links on the results page
       // links to products: by the words / code / EAN in the link or its text first, then the usual product addresses
@@ -108,7 +110,7 @@ async function findPhoto(site: string, ask: Ask): Promise<Found> {
         if (needsLogin(prod)) return { login: true };
         if (!fits(prod.html, prod.url, ask)) continue;
         const image = productPhoto(prod.html, prod.url);
-        if (image) return { image, page: prod.url };
+        if (image || anyPage) return { image, page: prod.url, html: prod.html };
       }
       // nothing fitted: the next search address (Pricecheck's /search?q= shows no results; /catalogsearch/result/?q= does)
     }
@@ -144,6 +146,17 @@ export async function GET(req: Request) {
   try { host = new URL(site).hostname; } catch { /* checked below */ }
   if (!asks.length || !host || PRIVATE.test(host)) return Response.json({ ok: false, error: "Type the supplier's website address (https://…)." });
   const keys = asks.map((a) => cacheKey(host, a.code ? `code:${a.q}` : a.q));
+  // &want=weight -> {ok, weight:{kg, pack}, page} | {ok:false, page?, login?, error}: the weight on the product page
+  if (p.get("want") === "weight") {
+    try {
+      for (const a of asks) {
+        const f = await findPhoto(site, a, true);
+        if (f && "login" in f) return Response.json({ ok: false, login: true, error: LOGIN_ERR });
+        if (f) { const weight = weightOnPage(f.html); return Response.json(weight ? { ok: true, weight, page: f.page } : { ok: false, page: f.page, error: "no weight on the product page" }); }
+      }
+      return Response.json({ ok: false, error: "no matching product found on the supplier's website" });
+    } catch (e) { return Response.json({ ok: false, failed: true, error: String((e as Error)?.message || e).slice(0, 200) }); }
+  }
   let cache: ReturnType<typeof sql> | null = null;
   if (dbUrl()) {
     try {

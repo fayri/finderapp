@@ -2891,3 +2891,19 @@ a.row-note { display: inline-flex; align-items: center; gap: 2px; font-size: 11p
 .pc-from.amazon { background: #ffedd5; color: #9a3412; }
 .pc-from.supplier { background: #dbeafe; color: #1e40af; }
 .pc-breakdown td:last-child { white-space: nowrap; padding-left: 10px; }
+/* Jump to a product, order of the products, typed weight (owner, 26 Dec 2026) */
+.jump-box { position: relative; display: inline-block; }
+.jump-box input { width: 270px; max-width: 100%; padding: 6px 9px; border: 1px solid #cbd5e1; border-radius: 7px; font-size: 13px; background: #fff; }
+.jump-list { position: absolute; z-index: 30; top: calc(100% + 4px); left: 0; width: min(460px, 86vw); max-height: 320px; overflow: auto; display: grid; background: #fff; border: 1px solid #cbd5e1; border-radius: 9px; box-shadow: 0 10px 28px rgb(15 23 42 / 18%); padding: 4px; }
+.jump-list button { display: grid; grid-template-columns: 46px minmax(0, 1fr) auto; gap: 8px; align-items: baseline; text-align: left; border: 0; background: none; padding: 7px 8px; border-radius: 6px; cursor: pointer; font-size: 13px; color: #0f172a; }
+.jump-list button:hover, .jump-list button:focus { background: #eef2ff; }
+.jump-list button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.jump-list small, .jump-none { color: #64748b; font-size: 12px; }
+.jump-none { padding: 8px; }
+.pc-order { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: #475569; }
+.pc-order select { padding: 5px 7px; border: 1px solid #cbd5e1; border-radius: 6px; background: #fff; font-size: 13px; }
+.pc-found { outline: 3px solid #6366f1; outline-offset: -3px; border-radius: 12px; }
+.pc-weight-btn { border: 0; background: none; color: #2563eb; cursor: pointer; font-size: 12px; padding: 0 4px; }
+.pc-weight-from { display: block; font-size: 11px; font-weight: 500; color: #64748b; }
+.pc-weight-edit input { width: 80px; padding: 3px 6px; border: 1px solid #6366f1; border-radius: 5px; font-size: 14px; }
+.pc-weight-edit small { display: block; font-size: 11px; font-weight: 500; color: #64748b; }
