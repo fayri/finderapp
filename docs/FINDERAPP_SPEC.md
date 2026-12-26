@@ -166,7 +166,9 @@ Last updated 25 Dec 2026 (supplier's product search link, products without a rea
   - Jewellery 20% to £225, then 5%
 - **VAT:** price/6, unrounded. The digital services fee (2% of referral) is off by default.
 - **Shipping / packaging slabs:** under 2 kg £2.07 + £0.12; 2–15 kg £2.70 + £0.35; over 15 kg £4.59 + £0.35.
-  - Weight: the file's Weight column (the whole supplier pack, ÷ pack = one piece; /offers reads it since 26 Dec 2026, chosen under "Match your columns"), else the Regal list, else estimated from the size.
+  - Weight of one piece, in this order: typed by the owner; the file's Weight column (the whole supplier pack ÷ pack); the Regal list; the supplier's website; else estimated from the size.
+  - **Typed weight (26 Dec 2026):** click ✎ at Weight on the supplier panel and type the weight of ONE piece ("0.47" or "470g"). Kept in `product_weights` per EAN (title + size without a real EAN). An empty box removes it. The website never replaces it.
+  - **Weight from the website:** for products without any weight, the background reads it from the supplier's product page (`/api/supplier-photo?want=weight`, `src/lib/product-weight.ts`), one at a time, the page being viewed first, 10 seconds apart on regalsales.co.uk. "Gross / case weight" is the whole pack, any other weight is one piece; a number without a unit is ignored. "Not there" is kept 30 days. The "Get photo ... now" button gets the weight too.
 - **Gross profit, margin, ROI and break-even** = (cost + packaging + shipping) / (1 − rate − 1/6). Only the shown figures are rounded.
 - **Tabs per product:**
   - **Profitable:** gross profit ≥ "Profitable from" (default £0.50) AND the brand confirmed on the product page or added by the owner. Profitable listings whose brand is still unchecked are shown in this tab with an amber "PROFIT · CHECK BRAND" label and an orange stripe, and counted apart: "Profitable (1 + 1 to check)".
@@ -175,6 +177,8 @@ Last updated 25 Dec 2026 (supplier's product search link, products without a rea
   - **Not profitable:** red.
   - **All**, **Private label**, **Other variants**, **Other sizes**.
   - **Profit of £3 or more, price not marked OK (`price_checks`):** listed in the Profitable tab (26 Dec 2026; before, under Not profitable) with the same amber amount, red stripe, "CHECK THE PRICE" label and "Price is OK" button. Counted in "+ N to check", never as profitable until the price is marked OK.
+- **Order of the products (26 Dec 2026):** "As in the file", "Profitable first, then the others" or "Highest profit first". Groups: profitable, to check (price or brand), low profit, the rest, not searched. Product numbers stay the file's. The order is taken when chosen, when a file has finished loading and with "Sort again", never while working, so no card moves away. Remembered per browser.
+- **Jump to a product (26 Dec 2026):** one box for product number, supplier code, EAN (from 6 digits), title words or ASIN (from 5 characters), with a list of up to 8. An ASIN opens its tab and marks the listing. The two "Jump to last ..." buttons stay.
 - **Colours:** stripe on the left of each listing plus a label (PROFIT green, LOW PROFIT yellow, NOT PROFITABLE red).
 
 ## 8. Supplier cost and photos
@@ -219,6 +223,7 @@ Last updated 25 Dec 2026 (supplier's product search link, products without a rea
   | `supplier_photos` | photos found on supplier websites |
   | `added_matches` | listings added from Other sizes / variants |
   | `price_checks` | £3+ prices marked OK |
+  | `product_weights` | weight of one piece: typed, or from the supplier's website |
   | `brand_reviews` | page-brand verdicts |
   | `listing_overrides` | units, price, moved, size_text per EAN+ASIN |
   | `column_choices` | the owner's column choice per set of column names |
