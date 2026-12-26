@@ -1,6 +1,6 @@
 # FinderApp: full specification (rebuild guide)
 
-Last updated 25 Dec 2026 (AI reads only the page being viewed). This is the single source for rebuilding FinderApp. It lists every rule the owner has set and how the app applies it. Where it disagrees with older sections of PROJECT_BRAIN.md, this file wins.
+Last updated 25 Dec 2026 (supplier's product search link, products without a real EAN). This is the single source for rebuilding FinderApp. It lists every rule the owner has set and how the app applies it. Where it disagrees with older sections of PROJECT_BRAIN.md, this file wins.
 
 ## 1. What it is, where it lives
 
@@ -167,9 +167,17 @@ Last updated 25 Dec 2026 (AI reads only the page being viewed). This is the sing
 ## 8. Supplier cost and photos
 
 - **Cost:** the file's cost column (pack or unit), else the Regal price list by EAN (`public/regal_costs.json`); the built-in Regal sheet is `public/regal_sheet.json`.
+- **Supplier's product search link (/offers, 25 Dec 2026, `src/lib/supplier-site.ts`):** the owner searches any product on the supplier's website and pastes that address. The searched word becomes `{q}` (known parameters such as q, s, search; `/search/word`; or `{q}` typed by hand).
+  - Every card then has "Find on <website>: code · EAN · title", each opening that search for the product.
+  - Remembered with the column choice, so each supplier's files keep their own link. The Regal layout starts with Regal's search; any other new file starts empty (Regal's links never show for another supplier).
+  - A plain website address still finds photos by trying the usual search addresses, but gives no links; the panel says so.
+  - Supplier code column: the column shown as "Supplier code", else one named Code / SKU / Item code, else "No" in the Regal layout.
+- **Real EAN only (25 Dec 2026):** an EAN that is empty, all zeros, one repeated digit or has fewer than 7 digits after the zeros (`0000000062671`) is never searched. A zero EAN "fitted" every page, so other products without a barcode got the photo of C FOLD HAND TOWELS. The card says "not real" next to it. It stays in the saved-result key, so searched products are not lost.
 - **Photos:**
-  - The file's photo column, else regalsales.co.uk by EAN (`/api/lookup`), else, on /offers, the supplier website the owner types.
-  - `/api/supplier-photo` searches the site's search pages by EAN, product code and title, and takes the og:image or JSON-LD image. Sites behind a login are skipped and the page says so.
+  - The file's photo column, else regalsales.co.uk by EAN (`/api/lookup`), else, on /offers, the supplier's website. The card links to the page the photo came from.
+  - Regal: the photo named after the product number (`/product/image/mediumsmall/<No>_0.jpeg`), which is exact.
+  - `/api/supplier-photo` searches by supplier code, EAN, then title, and takes the og:image or JSON-LD image. A code counts only when the page's address ends with it or the page gives it as its code, and a third of the title's words agree. Sites behind a login are skipped and the page says so.
+  - A photo is kept under the EAN only when the EAN found it (two products can share one).
   - Lookups run in the background, 4 at a time, 90 s each; found photos are cached in `supplier_photos`.
   - "Get photo from supplier website now" button on each card.
 

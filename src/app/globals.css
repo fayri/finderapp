@@ -2880,3 +2880,6 @@ a.row-note { display: inline-flex; align-items: center; gap: 2px; font-size: 11p
 .pc-code { display: inline-flex; align-items: center; gap: 3px; margin-right: 8px; user-select: text; }
 .pc-code-copy { display: inline-flex; border: 0; background: none; color: #64748b; cursor: pointer; padding: 3px; }
 .pc-code-copy:hover { color: #2563eb; }
+.pc-find { margin: 6px 0 0; font-size: 13px; color: #475569; }
+.pc-find a, .pc-note a { color: #2563eb; }
+.finder-side .offer-site small.ok-text { color: #15803d; }

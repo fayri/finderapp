@@ -47,6 +47,7 @@ import { SavedFiles } from "@/components/saved-files";
 import { browserId, loadFileInfo, reportProgress, reportReviewed, saveFileInfo, type SavedFile } from "@/lib/saved-files";
 import { brandInTitle, buildVariantIndex, dictionaryReady, highlightParts, importantWords, loadDictionary, matchTitle, type TitleMatch, type VariantIndex } from "@/lib/title-match";
 import { dimensionCheck, measures, sizeInText, sizeUnderstood, supplierUnit, titleHasSize, unitCheck, unitsFromSize } from "@/lib/unit-size";
+import { REGAL_SEARCH, codeColumn, realEan, searchLink, searchTemplate, siteHost } from "@/lib/supplier-site";
 import { readTitles, aiEnabled, type AiRead, type AiStatus } from "@/lib/ai-read";
 import { readTitle } from "@/lib/title-reader";
 import { OFFER_FIELDS, TYPED, costBasis, isRegalLayout, offerMissing, prepareOffer, readOfferFile, storeOfferPhotos, typeColumn, type OfferField } from "@/lib/offer-file";
@@ -651,17 +652,18 @@ function imageLoads(src: string): Promise<boolean> {
 
 const OPEN_FACTS = ["world.openbeautyfacts.org", "world.openfoodfacts.org", "world.openproductsfacts.org", "world.openpetfoodfacts.org"];
 
-async function findSupplierImage(result: AmazonMatchRow, regal: RegalCosts): Promise<{ url: string; from: string } | null> {
+async function findSupplierImage(result: AmazonMatchRow, regal: RegalCosts): Promise<{ url: string; from: string; page?: string } | null> {
   if (result.regalImageUrl && (await imageLoads(result.regalImageUrl))) return null; // the file's own photo works
-  const digits = String(result.ean || "").replace(/\D/g, "");
+  const digits = realEan(result.ean); // a barcode of zeros finds somebody else's product
+  if (!digits) return null;
   const code = regal[digits.replace(/^0+/, "")]?.[1];
   if (code) {
     for (const n of [0, 1]) {
       const url = `https://regalsales.co.uk/product/image/mediumsmall/${code}_${n}.jpeg`;
-      if (await imageLoads(url)) return { url, from: `supplier (Regal photo for code ${code})` };
+      if (await imageLoads(url)) return { url, from: `supplier (Regal photo for code ${code})`, page: searchLink(REGAL_SEARCH, code) };
     }
   }
-  if (digits.length >= 8) {
+  {
     const eans = [...new Set([digits.replace(/^0+/, "").padStart(13, "0"), digits])];
     for (const host of OPEN_FACTS) {
       for (const ean of eans) {
@@ -1236,7 +1238,7 @@ export type ListingFilter = "profitable" | "low" | "loss" | "all" | "other" | "v
 // buttons did not react). Callbacks are left out of the comparison: the page passes ones that always call its latest code.
 // "globals" changes when the shared lookups the cards read (dictionary, variants, brand and price checks) change.
 type ProductCardProps = React.ComponentProps<typeof ProductCardView> & { globals?: unknown };
-const CARD_DATA: Array<keyof ProductCardProps> = ["result", "profit", "defaultFilter", "extensionReady", "savedKeys", "busy", "position", "total", "activity", "queueAhead", "queued", "listingSort", "globals", "info"];
+const CARD_DATA: Array<keyof ProductCardProps> = ["result", "profit", "defaultFilter", "extensionReady", "savedKeys", "busy", "position", "total", "activity", "queueAhead", "queued", "listingSort", "globals", "info", "supplierSearch", "supplierCode"];
 const sameSup = (a: SupplierCost, b: SupplierCost) => a === b || (Object.keys(a) as Array<keyof SupplierCost>).every((k) => Object.is(a[k], b[k]));
 const ProductCard = React.memo(function ProductCard({ globals: _globals, ...props }: ProductCardProps) {
   void _globals;
@@ -1480,7 +1482,7 @@ function CodeValue({ value }: { value: string }) {
   );
 }
 
-function SupplierPanel({ result, sup, info, onSetImage, onPhotoNow }: { result: AmazonMatchRow; sup: SupplierCost; info?: ProductInfo; onSetImage?: (url: string) => void; onPhotoNow?: () => Promise<string> }) {
+function SupplierPanel({ result, sup, info, search, code, onSetImage, onPhotoNow }: { result: AmazonMatchRow; sup: SupplierCost; info?: ProductInfo; search?: string; code?: string; onSetImage?: (url: string) => void; onPhotoNow?: () => Promise<string> }) {
   const [photoBusy, setPhotoBusy] = useState(false);
   const [photoMsg, setPhotoMsg] = useState("");
   const [pasted, setPasted] = useState("");
@@ -1492,13 +1494,18 @@ function SupplierPanel({ result, sup, info, onSetImage, onPhotoNow }: { result: 
     ["Unit cost", gbp(sup.unit)],
     ["Weight", sup.unitKg ? `${sup.unitKg.toFixed(3).replace(/0+$/, "").replace(/\.$/, "")} kg each${sup.pack > 1 ? ` · ${kgPack.toFixed(2)} kg pack` : ""}` : "—"],
     ["Brand", brandLabel(result)],
-    ["EAN", result.ean || "—"],
+    ["EAN", !result.ean ? "—" : realEan(result.ean) ? result.ean : `${result.ean} (not real)`],
   ];
+  // Links to this product on the supplier's website: the one in the panel; on Amazon matching Regal's, for Regal products
+  // only (owner, 15 Dec 2026: "it's not regalsales always")
+  const regalCode = sup.source.match(/^Regal (\S+)/)?.[1] ?? "";
+  const find = search || (regalCode || result.supplierSite ? REGAL_SEARCH : "");
+  const finds: [string, string][] = find ? ([["code", code || (siteHost(find) === "regalsales.co.uk" ? regalCode : "")], ["EAN", realEan(result.ean)], ["title", cleanSupplierText(result.title || "").replace(/\s*\([a-z]{1,3}\)\s*~?$/i, "")]] as [string, string][]).filter(([, v]) => v) : [];
   return (
     <aside className="pc-supplier" aria-label={`Supplier product ${result.title}`}>
       <p className="pc-kicker">Supplier</p>
       <PhotoBox src={result.regalImageUrl} alt={`Supplier photo: ${result.title}`} size={200} />
-      {result.supplierImageFrom ? <p className="pc-note warn">Photo found: {result.supplierImageFrom}. Check it is the same product.</p> : null}
+      {result.supplierImageFrom ? <p className="pc-note warn">Photo found: {result.supplierPage ? <a href={result.supplierPage} target="_blank" rel="noreferrer" title="Open the page this photo came from">{result.supplierImageFrom}&nbsp;↗</a> : result.supplierImageFrom}. Check it is the same product.</p> : null}
       <h3 className="pc-title">{result.title || "No title"}</h3>
       <dl className="pc-facts">
         {facts.map(([k, v]) => (<React.Fragment key={k}><dt>{k}</dt><dd>{v}</dd></React.Fragment>))}
@@ -1522,7 +1529,7 @@ function SupplierPanel({ result, sup, info, onSetImage, onPhotoNow }: { result: 
             </p>
           ) : null}
           No supplier photo found.{" "}
-          {result.ean ? <a href={`https://www.google.com/search?tbm=isch&q=${encodeURIComponent(String(result.ean).replace(/\D/g, ""))}`} target="_blank" rel="noreferrer">By EAN</a> : null}
+          {realEan(result.ean) ? <a href={`https://www.google.com/search?tbm=isch&q=${encodeURIComponent(String(result.ean).replace(/\D/g, ""))}`} target="_blank" rel="noreferrer">By EAN</a> : null}
           {" · "}
           <a href={`https://www.google.com/search?tbm=isch&q=${encodeURIComponent(titleWithSize(result.title, result.size).replace(/\(.*?\)|CO:\w+/g, " "))}`} target="_blank" rel="noreferrer">By title</a>
           {onSetImage ? (
@@ -1533,10 +1540,12 @@ function SupplierPanel({ result, sup, info, onSetImage, onPhotoNow }: { result: 
           ) : null}
         </div>
       ) : null}
-      {/* only for Regal products: the cost came from Regal's list, or Regal's site was checked (owner, 15 Dec 2026: "it's
-          not regalsales always") */}
-      {result.ean && result.supplierSite?.status !== "missing" && result.supplierSite?.status !== "failed" && (/^Regal/.test(sup.source) || !!result.supplierSite) ? (
-        <a className="pc-link" href={regalSearchUrl(String(result.ean).replace(/\D/g, ""))} target="_blank" rel="noreferrer" title="Check this EAN on the supplier's website by hand">Check on REGALSALES.CO.UK <ExternalLink size={12} aria-hidden="true" /></a>
+      {finds.length ? (
+        <p className="pc-find">Find on {siteHost(find)}:{" "}
+          {finds.map(([by, words], n) => (
+            <React.Fragment key={by}>{n ? " · " : ""}<a href={searchLink(find, words)} target="_blank" rel="noreferrer" title={`Search ${siteHost(find)} for ${words}`}>{by}&nbsp;↗</a></React.Fragment>
+          ))}
+        </p>
       ) : null}
       <a className="pc-link" href={amazonSearchUrl(result)} target="_blank" rel="noreferrer">Open the Amazon UK search <ExternalLink size={12} aria-hidden="true" /></a>
     </aside>
@@ -1701,8 +1710,9 @@ function PackEdit({ k, supPack, byYou, from, onSave }: { k: ListingProfit; supPa
 function ProductCardView({
   result, profit, sup, onToggle, onToggleAll, onOverride, onFetchDetails, extensionReady, savedKeys, defaultFilter, onSetImage, onSearchAgain, busy,
   position, total, activity, queueAhead, queued, onPriceOk, onReadPages, onAddOther, onRemoveAdded, listingSort = "profit", onListingSort, onConfirmBrand, onKeepListing,
-  onCheckPack, onPhotoNow, onMove, info,
+  onCheckPack, onPhotoNow, onMove, info, supplierSearch, supplierCode,
 }: {
+  supplierSearch?: string; supplierCode?: string; // the supplier's search address ({q} = the words) and this product's code
   info?: ProductInfo; // extra columns of your file to show in product info
   result: AmazonMatchRow; profit: ProfitSettings; sup: SupplierCost; savedKeys?: Set<string>; defaultFilter: ListingFilter;
   onToggle: (key: string) => void; onToggleAll: (keys: string[], select: boolean) => void;
@@ -1760,7 +1770,7 @@ function ProductCardView({
   }
   return (
     <article className="pc-card" id={position ? `product-${position}` : undefined}>
-      <SupplierPanel result={result} sup={sup} info={info} onSetImage={onSetImage} onPhotoNow={onPhotoNow} />
+      <SupplierPanel result={result} sup={sup} info={info} search={supplierSearch} code={supplierCode} onSetImage={onSetImage} onPhotoNow={onPhotoNow} />
       <section className="pc-listings" aria-label={`Amazon listings for ${result.title}`}>
         <header className="pc-head">
           <div className="pc-head-title">
@@ -2950,7 +2960,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
             if (r) r = applyAdded(r, addedFor(row.rowNumber));
             const added = r ? row.candidates.filter((c) => c.addedByYou && !r!.candidates.some((x) => x.asin === c.asin)) : [];
             if (r && added.length) r = { ...r, candidates: [...r.candidates, ...added], otherSizes: (r.otherSizes ?? []).filter((o) => !added.some((c) => c.asin === o.asin)) };
-            return r ? { ...r, rowNumber: row.rowNumber, key: row.key, cost: row.cost, costIsUnit: row.costIsUnit, weightKg: row.weightKg, supplierSite: row.supplierSite, supplierImageFrom: row.supplierImageFrom, regalImageUrl: row.regalImageUrl || r.regalImageUrl, selectedCandidateKeys: row.selectedCandidateKeys, overrides: row.overrides } : row;
+            return r ? { ...r, rowNumber: row.rowNumber, key: row.key, cost: row.cost, costIsUnit: row.costIsUnit, weightKg: row.weightKg, supplierSite: row.supplierSite, supplierImageFrom: row.supplierImageFrom, supplierPage: row.supplierPage, regalImageUrl: row.regalImageUrl || r.regalImageUrl, selectedCandidateKeys: row.selectedCandidateKeys, overrides: row.overrides } : row;
           });
         });
       }
@@ -3082,6 +3092,10 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
   async function offerColumns(parsed: ParsedSource, photoUrls: Record<number, string> = {}): Promise<[ParsedSource, ColumnMapping]> {
     const [src, guess] = readOfferFile(parsed, photoUrls);
     const known = await loadChoice("offers", src);
+    const regal = isRegalLayout(src.headers);
+    setSupplierSite(siteTyped.current ? supplierSite : known?.site ?? (regal ? REGAL_SEARCH : ""));
+    siteTyped.current = false;
+    photoCount.current = { found: 0, missing: 0, login: "" }; setPhotoNote(""); // the count is of this file
     if (known) {
       let s = src, m: ColumnMapping = { ...guess, ...fromChoice(src, known) } as ColumnMapping;
       m.ean ??= NOT_CHOSEN;
@@ -3092,7 +3106,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
       setColumnsFrom("remembered");
       return [s, m];
     }
-    if (isRegalLayout(src.headers)) { setColumnsFrom("regal"); return prepareOffer(src, guess); }
+    if (regal) { setColumnsFrom("regal"); return prepareOffer(src, guess); }
     setColumnsFrom("");
     const photo = guess.image !== null && src.headers[guess.image] === "Photo (from file)" ? guess.image : null; // photos inside the sheet
     return [src, { ean: NOT_CHOSEN, title: null, brand: null, variant: null, size: null, pack: null, image: photo, cost: null, weight: null, costIs: undefined }];
@@ -3146,7 +3160,8 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
     try {
       const [r] = agentResultsToRows([hit.result]);
       return r ? { ...r, rowNumber: p.rowNumber, key: p.key, cost: p.cost, costIsUnit: p.costIsUnit, weightKg: p.weightKg,
-        regalImageUrl: p.regalImageUrl || r.regalImageUrl, savedAt: hit.checkedAt } : null;
+        // the photo saved with a product without a real barcode may be another product's: looked up again
+        regalImageUrl: p.regalImageUrl || (realEan(p.ean) ? r.regalImageUrl : ""), savedAt: hit.checkedAt } : null;
     } catch { return null; } // an unreadable saved result: search the product again
   }
   async function showSaved(src: ParsedSource, map: ColumnMapping, lastSaved: Promise<number>) {
@@ -3155,6 +3170,8 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
     setReviewedPos(0);
     const fileAll = productsOfFile(mappedProducts(src, map));
     if (!fileAll.length) return;
+    photoFound.current.forEach((k) => photoTried.current.delete(k)); // the cards start again without them
+    photoFound.current.clear();
     // Fast Load file (owner, 24 Dec 2026: "faster file loading that never slows down the PC"): first only WHICH products
     // were searched and when (tiny), so the page shows at once; then the saved results themselves, the page you land on
     // first, the rest in the background 100 at a time. Only one page of cards is ever drawn.
@@ -3234,27 +3251,46 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
 
   // Supplier offers: product photos from the supplier's website for rows with none in the file (owner, 15 Dec 2026: usually
   // there without a login; if the site needs one, skip and say so)
-  const [supplierSite, setSupplierSite] = useState(() => { try { return typeof window === "undefined" ? "" : localStorage.getItem("finder.supplierSite") || ""; } catch { return ""; } });
+  // Kept with each supplier's column choice (owner, 25 Dec 2026: another supplier must not get Regal's links): the Regal
+  // layout starts with Regal's own search, any other new file starts empty.
+  const [supplierSite, setSupplierSite] = useState("");
+  const siteTyped = useRef(false); // typed before a file was chosen: it is for the file chosen next
+  const supplierSearch = searchTemplate(supplierSite);
+  function keepSupplierSite(value: string) { // on paste, Enter or leaving the box: never while it is half typed
+    const site = value.trim();
+    if (site === supplierSite) return;
+    setSupplierSite(site);
+    photoCount.current = { found: 0, missing: 0, login: "" }; setPhotoNote("");
+    if (!source) siteTyped.current = true;
+    else if (mapping && !toChoose(mapping).length) saveChoice("offers", source, mapping, site);
+  }
+  const supplierCodeCol = source ? codeColumn(source.headers, mapping?.info, isRegalLayout(source.headers)) : -1;
+  const supplierCodeOf = (rowNumber: number) => (supplierCodeCol >= 0 ? (source?.rows[rowNumber - 1]?.[supplierCodeCol] ?? "").trim() : "");
   const [photoNote, setPhotoNote] = useState("");
   // In the background, while the Amazon search runs (owner, 17 Dec 2026: 1,663 rows took too long when every photo was
   // fetched before the search): 4 at a time, from the top of the file. The search never waits for a photo; a photo
   // found shows on its card. Photos found are kept on the server, so a restart gets them at once; "not found" is
   // skipped and not kept.
   const photoTried = useRef<Set<string>>(new Set());
-  const siteHost = (site: string) => { try { return new URL(/^https?:\/\//i.test(site) ? site : `https://${site}`).hostname.replace(/^www\./, ""); } catch { return ""; } };
+  const photoFound = useRef<Set<string>>(new Set()); // looked up again when the file is loaded again (kept on the server: quick)
   // One product's photo from the supplier's website (EAN, product code, title); a photo found shows on its card
   async function lookupPhoto(r: AmazonMatchRow): Promise<"found" | "missing" | "login" | "error"> {
     const site = supplierSite.trim(), host = siteHost(site);
     if (!host || !source) return "error";
-    const codeCol = source.headers.findIndex((x) => /^(product\s*)?code$|^sku$|item\s*code|stock\s*code/i.test(x.trim()));
-    const code = codeCol >= 0 ? (source.rows[r.rowNumber - 1]?.[codeCol] ?? "").trim() : "";
-    const tries = [normalizeEan(r.ean || "") ?? "", /\d/.test(code) && code.length >= 5 ? code : "", cleanSupplierText(r.title || "")].filter(Boolean);
+    const code = supplierCodeOf(r.rowNumber); // the most exact on the supplier's own website; then the barcode, then the title
+    const show = (image: string, page: string) => { photoFound.current.add(`${site}|${r.key}`); setResults((cur) => cur.map((row) => (row.key === r.key ? { ...row, regalImageUrl: image, supplierImageFrom: `supplier website (${host})`, supplierPage: page || undefined } : row))); };
+    // Regal names its photos after the product number: the exact photo, without searching
+    if (host === "regalsales.co.uk" && /^\d+$/.test(code)) {
+      const url = `https://regalsales.co.uk/product/image/mediumsmall/${code}_0.jpeg`;
+      if (await imageLoads(url)) { show(url, searchLink(REGAL_SEARCH, code)); return "found"; }
+    }
+    const tries = [realEan(r.ean), cleanSupplierText(r.title || "")].filter(Boolean);
     try {
-      const j = await fetch(`/api/supplier-photo?site=${encodeURIComponent(site)}${tries.map((q) => `&q=${encodeURIComponent(q)}`).join("")}`,
+      const j = await fetch(`/api/supplier-photo?site=${encodeURIComponent(site)}${code ? `&code=${encodeURIComponent(code)}` : ""}${tries.map((q) => `&q=${encodeURIComponent(q)}`).join("")}`,
         { signal: AbortSignal.timeout(90_000) }).then((x) => x.json());
       if (j?.login) { photoCount.current.login = host; return "login"; }
       if (j?.ok && j.image) {
-        setResults((cur) => cur.map((row) => (row.key === r.key ? { ...row, regalImageUrl: j.image, supplierImageFrom: `supplier website (${host})` } : row)));
+        show(j.image, String(j.page || ""));
         return "found";
       }
       return "missing";
@@ -3262,8 +3298,8 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
   }
   // "Get photo now" on a card (owner, 17 Dec 2026): that product first, whatever the background is doing
   async function photoNow(r: AmazonMatchRow): Promise<string> {
-    if (!supplierSite.trim()) return "Type the supplier's website in the panel first.";
-    photoTried.current.add(`${siteHost(supplierSite.trim())}|${r.key}`);
+    if (!supplierSite.trim()) return "Paste the supplier's product search link in the panel first.";
+    photoTried.current.add(`${supplierSite.trim()}|${r.key}`);
     const got = await lookupPhoto(r);
     return got === "found" ? "" : got === "login" ? "The supplier's website needs a login to show products." : got === "missing" ? "Not found on the supplier's website." : "The supplier's website did not answer: try again.";
   }
@@ -3273,15 +3309,15 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
   useEffect(() => {
     const site = supplierSite.trim();
     if (!offers || !site || photoBusy.current || !source || !mapping || !results.length || bgLoading) return;
-    let host = "";
-    try { host = new URL(/^https?:\/\//i.test(site) ? site : `https://${site}`).hostname.replace(/^www\./, ""); } catch { return; }
+    const host = siteHost(site);
+    if (!host) return;
     if (photoCount.current.login === host) return;
     const need = (r: AmazonMatchRow) => !r.regalImageUrl || /^internet/i.test(r.supplierImageFrom || "");
-    const todo = results.filter((r) => need(r) && (r.ean || r.title) && !photoTried.current.has(`${host}|${r.key}`)).slice(0, 40);
+    const todo = results.filter((r) => need(r) && (r.ean || r.title) && !photoTried.current.has(`${site}|${r.key}`)).slice(0, 40);
     if (!todo.length) return;
     photoBusy.current = true;
     const one = async (r: AmazonMatchRow) => {
-      photoTried.current.add(`${host}|${r.key}`);
+      photoTried.current.add(`${site}|${r.key}`);
       const got = await lookupPhoto(r);
       if (got === "found") photoCount.current.found++;
       else if (got === "missing" || got === "error") photoCount.current.missing++;
@@ -3293,7 +3329,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
       await Promise.all([worker(), worker(), worker(), worker()]);
     })().finally(() => {
       photoBusy.current = false;
-      const c = photoCount.current, left = results.filter((r) => need(r) && !photoTried.current.has(`${host}|${r.key}`)).length;
+      const c = photoCount.current, left = results.filter((r) => need(r) && !photoTried.current.has(`${site}|${r.key}`)).length;
       setPhotoNote(c.login === host ? `No photos from ${host}: the website needs a login to show products. The search carries on without them.`
         : `Photos from ${host}: ${c.found} found${c.missing ? `, ${c.missing} not on the site (skipped)` : ""}${left > todo.length ? `, ${left - todo.length} to go` : ""}.`);
       if (c.login !== host) setPhotoTick((t) => t + 1);
@@ -3341,12 +3377,12 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
     if (!mapping || !source) return;
     const map = { ...mapping, info };
     setMapping(map);
-    if (!offers || !toChoose(map).length) saveChoice(offers ? "offers" : "amazon", source, map); // else kept with the choice once it is complete
+    if (!offers || !toChoose(map).length) saveChoice(offers ? "offers" : "amazon", source, map, offers ? supplierSite.trim() : undefined); // else kept with the choice once it is complete
   }
   function applyMapping(src: ParsedSource, map: ColumnMapping) {
     setSource(src); setMapping(map);
     const ready = !offers || !toChoose(map).length;
-    if (ready) saveChoice(offers ? "offers" : "amazon", src, map); // remembered for the next file with these column names
+    if (ready) saveChoice(offers ? "offers" : "amazon", src, map, offers ? supplierSite.trim() : undefined); // remembered for the next file with these column names
     setColumnsFrom("");
     setResumeAt(null);
     setResults([]);
@@ -3637,7 +3673,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
       setProgress({ completed: 0, total, activeProducts: [] });
       for (const [i, p] of queue.entries()) {
         if (gateStop.current) { stopHere(); return; }
-        if (!supplierGate || offers || p.regalImageUrl || !p.ean) { // offers: the products need not be on Regal's site
+        if (!supplierGate || offers || p.regalImageUrl || !realEan(p.ean)) { // offers: the products need not be on Regal's site
           batch.push(p);
           if (batch.length >= EXTENSION_BATCH && !(await flush())) return;
           continue;
@@ -3654,7 +3690,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
         const message = site.status === "missing" ? "REGALSALES.CO.UK has no data for this EAN: not searched on Amazon."
           : site.status === "failed" ? `Could not check regalsales.co.uk for this EAN (${site.note}): not searched on Amazon.` : "";
         setResults((cur) => cur.map((row) => row.key !== p.key ? row : site.status === "found"
-          ? { ...row, regalImageUrl: p.regalImageUrl, supplierImageFrom: site.imageUrl ? "supplier website (regalsales.co.uk)" : undefined, supplierSite: { status: "found", url, note: site.note } }
+          ? { ...row, regalImageUrl: p.regalImageUrl, supplierImageFrom: site.imageUrl ? "supplier website (regalsales.co.uk)" : undefined, supplierPage: site.imageUrl ? url : undefined, supplierSite: { status: "found", url, note: site.note } }
           : { ...row, status: "not-found", message, supplierSite: { status: site.status, url, note: site.note } }));
       }
       if (!(await flush())) return;
@@ -3903,7 +3939,8 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
         const hit = hits.find((f) => f[0] === row.ean && f[1] === row.regalImageUrl);
         if (!hit || !hit[2]) return row;
         imageTried.current.add(`${row.ean}|${hit[2].url}`);
-        return { ...row, regalImageUrl: hit[2].url, supplierImageFrom: hit[2].from };
+        imageTried.current.delete(`${hit[0]}|${hit[1]}`); // loaded again: found again
+        return { ...row, regalImageUrl: hit[2].url, supplierImageFrom: hit[2].from, supplierPage: hit[2].page };
       }));
     });
     return () => { live = false; };
@@ -4414,10 +4451,17 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
               )}
             {offers ? (
               <label className="side-sub offer-site">
-                <span>Supplier website <small>(for rows with no photo)</small></span>
-                <input type="url" placeholder="https://www.supplier.co.uk" value={supplierSite} disabled={isRunning}
-                  onChange={(e) => { setSupplierSite(e.target.value); try { localStorage.setItem("finder.supplierSite", e.target.value); } catch { /* ignore */ } }} />
-                <small>While the Amazon search runs, products without a photo are looked up there (EAN, product code, then title), 4 at a time. The search never waits for them; photos found are kept for next time. Sites that need a login are skipped.</small>
+                <span title="Products without a photo are looked up there (supplier code, EAN, then title), 4 at a time, while you work. Photos found are kept. Sites that need a login are skipped.">Supplier&apos;s product search link</span>
+                <input type="url" key={supplierSite} placeholder="https://www.supplier.co.uk/search?q=soap" defaultValue={supplierSite} disabled={isRunning}
+                  onBlur={(e) => keepSupplierSite(e.currentTarget.value)} onKeyDown={(e) => { if (e.key === "Enter") keepSupplierSite(e.currentTarget.value); }}
+                  onPaste={(e) => { const box = e.currentTarget; window.setTimeout(() => keepSupplierSite(box.value), 0); }} />
+                {supplierSearch ? (
+                  <small className="ok-text">✔ Product links and missing photos use {siteHost(supplierSite)}. Remembered for this supplier&apos;s files.</small>
+                ) : supplierSite.trim() ? (
+                  <small className="warn-text">{siteHost(supplierSite) ? "This is not a search address, so products get no link to this website. " : "This is not a web address. "}Search any product on the supplier&apos;s website, then copy the address from the top of the browser and paste it here.</small>
+                ) : (
+                  <small>Search any product on the supplier&apos;s website, then paste that page&apos;s address here: every product gets a link to the website, and missing photos are taken from it.</small>
+                )}
                 {photoNote ? <small className={/^No photos/.test(photoNote) ? "warn-text" : ""} role="status">{photoNote}</small> : null}
               </label>
             ) : null}
@@ -4652,6 +4696,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
                   globals={cardGlobals}
                   result={result}
                   info={infoByRow.get(row)}
+                  supplierSearch={offers ? supplierSearch : ""} supplierCode={supplierCodeOf(row)}
                   profit={profitSettings}
                   sup={supplierCostFor(result, regalCosts, profitSettings)}
                   defaultFilter={listingFilter}
@@ -4677,7 +4722,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
                   onPriceOk={(asin, ok) => live.current.markPrice(result, asin, ok)}
                   onReadPages={(a) => live.current.readOtherPages(a)} onCheckPack={(a) => live.current.checkPacks(a)}
                   onPhotoNow={offers && supplierSite.trim() ? () => live.current.photoNow(result) : undefined}
-                  onSetImage={(url) => live.current.setResults((cur) => cur.map((r) => (r.ean === result.ean && !r.regalImageUrl ? { ...r, regalImageUrl: url, supplierImageFrom: "link you pasted" } : r)))}
+                  onSetImage={(url) => live.current.setResults((cur) => cur.map((r) => ((realEan(result.ean) ? r.ean === result.ean : r.key === result.key) && !r.regalImageUrl ? { ...r, regalImageUrl: url, supplierImageFrom: "link you pasted" } : r)))}
                 />
                 );
               })}

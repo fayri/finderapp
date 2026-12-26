@@ -14,7 +14,8 @@ export interface InfoColumn { col: number; name: string }
 export const MAX_INFO = 6;
 
 type Mapping = { [K in (typeof FIELDS)[number]]?: number | null } & { costIs?: "unit" | "pack"; info?: InfoColumn[] };
-export type Choice = { fields: Record<string, { h: string; n: number } | "none" | null>; costIs?: "unit" | "pack"; info?: Array<{ h: string; n: number; name: string }> };
+export type Choice = { fields: Record<string, { h: string; n: number } | "none" | null>; costIs?: "unit" | "pack"; info?: Array<{ h: string; n: number; name: string }>;
+  site?: string }; // the supplier's website / product search address of files with these column names
 const nth = (src: ParsedSource, i: number) => ({ h: src.headers[i], n: src.headers.slice(0, i).filter((h) => h === src.headers[i]).length });
 function find(src: ParsedSource, v: { h: string; n: number }): number | null {
   const at = src.headers.flatMap((h, i) => (h === v.h ? [i] : []));
@@ -29,7 +30,7 @@ export function layoutOf(src: ParsedSource): string {
   return JSON.stringify([blank * 2 > own.length ? src.fileName.trim().toLowerCase() : "", ...own.map((h) => h.toLowerCase())]);
 }
 
-export function toChoice(src: ParsedSource, map: Mapping): Choice {
+export function toChoice(src: ParsedSource, map: Mapping, site?: string): Choice {
   const fields: Choice["fields"] = {};
   for (const f of FIELDS) {
     const i = map[f];
@@ -37,7 +38,7 @@ export function toChoice(src: ParsedSource, map: Mapping): Choice {
     else if (i === NOT_IN_FILE) fields[f] = "none";
     else fields[f] = nth(src, i);
   }
-  return { fields, costIs: map.costIs, info: map.info?.length ? map.info.map((x) => ({ ...nth(src, x.col), name: x.name })) : undefined };
+  return { fields, costIs: map.costIs, info: map.info?.length ? map.info.map((x) => ({ ...nth(src, x.col), name: x.name })) : undefined, site };
 }
 
 /** Column numbers for this file from a remembered choice; a column that is not there comes back as null. */
@@ -74,6 +75,6 @@ export async function loadChoice(page: string, src: ParsedSource): Promise<Choic
     return j?.ok && j.choice?.fields ? (j.choice as Choice) : null;
   } catch { return null; }
 }
-export function saveChoice(page: string, src: ParsedSource, map: Mapping): void {
-  void fetch("/api/files", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "columns-set", page, layout: layoutOf(src), choice: toChoice(src, map) }) }).catch(() => {});
+export function saveChoice(page: string, src: ParsedSource, map: Mapping, site?: string): void {
+  void fetch("/api/files", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "columns-set", page, layout: layoutOf(src), choice: toChoice(src, map, site) }) }).catch(() => {});
 }
