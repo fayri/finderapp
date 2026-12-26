@@ -104,6 +104,7 @@ Last updated 25 Dec 2026 (supplier's product search link, products without a rea
    - Trade and material words (professional, metal, liquid, glass, …) are never model names either (25 Dec 2026, Brasso).
    - Variants go to **Other variants**.
    - **A listing already on the Google Sheet is never moved out of the matches by a rule**; only the owner's "Move to…" moves it.
+   - **Brand check in Other sizes and Other variants (26 Dec 2026):** "Check brand" on each listing and "Check brands (N)" for up to 20 at once, before "Add as a match". It reads the Amazon page (or the saved check). A private label leaves the tab and goes to **Private label**, with "Keep" as usual; the others show the brand. A line says how many were fine, private label or not read.
 4. **Owner overrides win:** the "Move to…" dropdown on each listing (Other sizes / Other variants / Not this product) is saved per EAN+ASIN with an undo, and "Add as a match" brings any listing back.
 5. A close Other size (title ≥ 66%) whose title shows no size has its product page read; if the page shows your size, it becomes a match.
 
