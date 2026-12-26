@@ -183,6 +183,7 @@ Last updated 25 Dec 2026 (AI reads only the page being viewed). This is the sing
   - Sheet web app (25 Dec script): `https://script.google.com/macros/s/AKfycbx2JNvN5J13jVlMxDg2YaG_zNXaII9XgI4243hvqJqM-kBMgtRKGHKBSLtRo8bwUE-KPw/exec`, the default in `src/app/api/sheet/route.ts`. Render env `SHEET_URL` overrides it.
   - `/api/sheet` relays the actions check / append / update / remove / keys to the Apps Script (`sheets/finder-sheet-writer.gs`, 25 Dec version); the server adds the PIN.
   - "Saved" marks come from the sheet itself (action `keys`); an old script keeps the browser's own marks.
+  - **Clear ticks (26 Dec 2026):** next to the ticked count; unticks every listing of the file, on all pages, with Undo. The sheet is not changed. Listings added as a match on an earlier day come back unticked when the file is loaded; only adding one ticks it.
   - A listing can be ticked only once its brand is confirmed. "Download ticked" makes a CSV.
 - **Neon tables:**
 

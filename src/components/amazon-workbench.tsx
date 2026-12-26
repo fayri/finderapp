@@ -320,8 +320,11 @@ function withAdded(result: AmazonMatchRow, o: OtherSizeListing, units: number, p
 }
 // A listing added with 1 unit when its title says more ("3 x Zipper Bags", before 14 Dec 2026 the guess was 1): the
 // title's count is used
-const applyAdded = (result: AmazonMatchRow, added: AddedMatch[] | undefined) =>
-  (added ?? []).reduce((r, m) => withAdded(r, m.listing, m.units === 1 ? Math.max(1, guessUnits(m.listing.title, result.size || "")) : m.units, m.price), result);
+// Brought back from an earlier day: not ticked (owner, 26 Dec 2026: "I don't know which were selected before"); only the
+// moment you add it ticks it.
+const applyAdded = (result: AmazonMatchRow, added: AddedMatch[] | undefined): AmazonMatchRow => (added?.length
+  ? { ...added.reduce((r, m) => withAdded(r, m.listing, m.units === 1 ? Math.max(1, guessUnits(m.listing.title, result.size || "")) : m.units, m.price), result),
+    selectedCandidateKeys: result.selectedCandidateKeys } : result);
 
 // A product with a search result (found or not); "Not searched…" rows are waiting for a search
 const wasSearched = (r: AmazonMatchRow) => !!r.savedLoading || (r.status !== "pending" && !/^not searched/i.test(r.message || ""));
@@ -919,12 +922,13 @@ const sheetReady = (cfg: SheetCfg) => Boolean(cfg.pinOnServer) || cfg.pin.trim()
 // Google Sheet (owner, 25 Dec 2026): one button each for Add, Update and Remove, working on the ticked listings, so one
 // click does only that. Add = ticked ones not on the sheet yet; Update and Remove = ticked ones already on it (Remove is
 // confirmed first). "Saved" comes from the sheet itself when its script is the 25 Dec one (action "keys").
-function SheetSaver({ rows, savedKeys, onSaved, onRemoved, cfg, onOpenSettings, scriptOld, updateReady }: {
+function SheetSaver({ rows, savedKeys, onSaved, onRemoved, cfg, onOpenSettings, scriptOld, updateReady, anyTicked, onClearTicks }: {
+  anyTicked: boolean; onClearTicks: () => () => void; // unticks everything; gives back the undo
   rows: () => SheetRow[]; savedKeys: Set<string>; onSaved: (keys: string[]) => void; onRemoved: (keys: string[]) => void; cfg: SheetCfg; onOpenSettings: () => void;
   scriptOld: boolean;
   updateReady: boolean; // the sheet's script has the safe Update (version 2, 25 Dec 2026): the first one overwrote notes and formulas
 }) {
-  const [state, setState] = useState<{ step: "idle" | "checking" | "confirm" | "confirmRemove" | "saving" | "done" | "error"; text: string; rows?: SheetRow[]; dups?: number[][] }>({ step: "idle", text: "" });
+  const [state, setState] = useState<{ step: "idle" | "checking" | "confirm" | "confirmRemove" | "saving" | "done" | "error"; text: string; rows?: SheetRow[]; dups?: number[][]; undo?: () => void }>({ step: "idle", text: "" });
   const ready = sheetReady(cfg);
   const all = rows();
   const pending = all.filter((r) => !savedKeys.has(sheetKey(r)));
@@ -974,9 +978,11 @@ function SheetSaver({ rows, savedKeys, onSaved, onRemoved, cfg, onOpenSettings, 
   const busy = state.step === "checking" || state.step === "saving";
   return (
     <div className="side-sheet" aria-label="Google Sheet">
-      <span style={{ fontSize: "12px", color: "#475569" }}>
-        Ticked: {pending.length} not on the sheet · {onSheet.length} on the sheet
-      </span>
+      <div className="sheet-ticked">
+        <span>Ticked: {pending.length} not on the sheet · {onSheet.length} on the sheet</span>
+        <button type="button" className="pc-small-btn" disabled={busy || !anyTicked} title="Unticks every listing of this file, on all pages. Nothing on the Google Sheet changes."
+          onClick={() => { const n = all.length, undo = onClearTicks(); setState({ step: "done", text: `${n ? `${n} listing${n === 1 ? "" : "s"} unticked` : "All ticks cleared"}. The Google Sheet was not changed.`, undo }); }}>Clear ticks</button>
+      </div>
       {pending.some((r) => !String(r["EAN"] ?? "").trim()) ? (
         <span className="warn-text" style={{ fontSize: "12px" }}>{pending.filter((r) => !String(r["EAN"] ?? "").trim()).length} row(s) without an EAN: the sheet can&apos;t check them for duplicates</span>
       ) : null}
@@ -1004,7 +1010,7 @@ function SheetSaver({ rows, savedKeys, onSaved, onRemoved, cfg, onOpenSettings, 
           <button type="button" className="primary-button sheet-remove-go" onClick={remove}>Delete {onSheet.length} from sheet</button>{" "}
           <button type="button" className="text-button" onClick={() => setState({ step: "idle", text: "" })}>Cancel</button>
         </div>
-      ) : state.text ? <p role="status" style={{ margin: 0, fontSize: "12px", color: state.step === "error" ? "#b42318" : state.step === "done" ? "#0f7a3d" : "#475569" }}>{state.text}</p> : null}
+      ) : state.text ? <p role="status" style={{ margin: 0, fontSize: "12px", color: state.step === "error" ? "#b42318" : state.step === "done" ? "#0f7a3d" : "#475569" }}>{state.text}{state.undo ? <> <button type="button" className="pc-link sheet-undo" onClick={() => { state.undo?.(); setState({ step: "idle", text: "" }); }}>Undo</button></> : null}</p> : null}
       {(scriptOld || !updateReady) && ready && onSheet.length ? <p className="side-muted warn-text" style={{ margin: 0, fontSize: "12px" }}>{scriptOld ? "Update and Remove need" : "Update is off until the sheet has"} the new sheet script. In the sheet: Extensions → Apps Script, paste it (keep your PIN line), then Deploy → Manage deployments → Edit → New version.</p> : null}
       {!ready ? <button type="button" className="text-button side-linkbtn" onClick={onOpenSettings}>Type the sheet PIN in Settings</button> : null}
     </div>
@@ -4170,6 +4176,14 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
     );
   }
 
+  // "Clear ticks" (owner, 26 Dec 2026): every tick of the file, also on pages not shown; the undo brings them back
+  function clearTicks(): () => void {
+    const before = new Map(results.filter((r) => r.selectedCandidateKeys?.length).map((r) => [r.rowNumber, r.selectedCandidateKeys!]));
+    const token = loadToken.current;
+    setResults((cur) => cur.map((r) => (r.selectedCandidateKeys?.length ? { ...r, selectedCandidateKeys: [] } : r)));
+    return () => { if (token === loadToken.current) setResults((cur) => cur.map((r) => (before.has(r.rowNumber) ? { ...r, selectedCandidateKeys: [...new Set([...before.get(r.rowNumber)!, ...(r.selectedCandidateKeys ?? [])])] } : r))); };
+  }
+
   function setSelected(rowNumber: number, keys: string[], select: boolean) {
     setResults((current) =>
       current.map((result) => {
@@ -4512,6 +4526,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
               <span className="side-muted">{results.filter((r, i) => r.status !== "pending" && profitableFlags[i]).length} of {results.length} products have a profitable match ({gbp(minProfitOf(profitSettings))}+ per unit)</span>
               <strong className="side-label">Google Sheet</strong>
               <SheetSaver rows={() => sheetRowsFor(results, source, profitSettings, regalCosts, regalSheet, offers ? (uploadedFile?.name || source?.fileName || "offer file") : "")} savedKeys={savedKeys} onSaved={(keys) => { markSaved(keys); noteReviewed(keys); }}
+                anyTicked={results.some((r) => !!r.selectedCandidateKeys?.length)} onClearTicks={clearTicks}
                 onRemoved={unmarkSaved} scriptOld={sheetScriptOld} updateReady={sheetUpdateReady}
                 cfg={sheetCfg} onOpenSettings={() => setSettingsOpen(true)} />
               <button type="button" className="secondary-button export-button side-wide" onClick={() => downloadSelected(results, uploadedFile?.name ?? source?.fileName ?? "amazon-matches", profitSettings, regalCosts)} disabled={!selectedTotal}>

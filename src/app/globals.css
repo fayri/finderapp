@@ -2853,6 +2853,9 @@ a.row-note { display: inline-flex; align-items: center; gap: 2px; font-size: 11p
 /* Sheet buttons (owner, 25 Dec 2026) */
 .sheet-btns { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
 .sheet-btns .secondary-button { justify-content: center; width: 100%; }
+.sheet-ticked { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; color: #475569; }
+.sheet-ticked button { flex: none; }
+.sheet-undo { display: inline; border: 0; background: none; padding: 0; font-size: 12px; text-decoration: underline; cursor: pointer; }
 .sheet-remove:not(:disabled) { color: #b42318; border-color: #fca5a5; }
 .sheet-confirm { padding: 8px; background: #fffbeb; border: 1px solid #f59e0b; border-radius: 8px; font-size: 12px; }
 .sheet-confirm p { margin: 0 0 4px; color: #b45309; font-weight: 600; }
