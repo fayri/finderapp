@@ -755,7 +755,7 @@ type ProfitCalc = ReturnType<typeof calculateProfit>;
 interface ListingProfit {
   ok: boolean; calc: ProfitCalc | null; amazonPack: number; mode: "same" | "unit"; modeText: string;
   preset: FeePreset; presetFrom: string; listingPrice: number; weight: ParcelWeight;
-  tooGood?: boolean; // £3+ profit not marked OK: counted as Not profitable
+  tooGood?: boolean; // £3+ profit not marked OK: under Profitable, "to check"
 }
 
 // Profit of £3 or more (owner, 11 Dec 2026): often one seller's inflated price, so Not profitable until the owner marks
@@ -1424,9 +1424,13 @@ const isProfitable = (k: ListingProfit, min: number) => !!(k.ok && k.calc && k.c
 const isLowProfit = (k: ListingProfit, min: number) => !!(k.ok && k.calc && k.calc.net > 0 && k.calc.net < min - 1e-9 && !k.tooGood);
 // A listing without a £ price yet shows only under All (owner, 3 Dec 2026 15:14), with its Get price button.
 const needsPrice = (k: ListingProfit) => !Number.isFinite(k.listingPrice);
-const isLoss = (k: ListingProfit) => !!(k.ok && k.calc && (k.calc.net <= 0 || k.tooGood));
+// £3+ profit whose price you have not marked OK (owner, 26 Dec 2026): listed under Profitable with its "Check the price"
+// label and colours, because nobody looks for it under Not profitable. Counted apart ("4 + 5 to check") and never as
+// profitable until you press "Price is OK".
+const isPriceToCheck = (k: ListingProfit) => !!(k.ok && k.calc && k.tooGood);
+const isLoss = (k: ListingProfit) => !!(k.ok && k.calc && k.calc.net <= 0 && !k.tooGood);
 const showUnder = (f: ListingFilter, k: ListingProfit, min: number) =>
-  f === "all" ? true : f === "other" || f === "variant" || f === "private" ? false : f === "profitable" ? isProfitable(k, min) : f === "low" ? isLowProfit(k, min) : isLoss(k);
+  f === "all" ? true : f === "other" || f === "variant" || f === "private" ? false : f === "profitable" ? isProfitable(k, min) || isPriceToCheck(k) : f === "low" ? isLowProfit(k, min) : isLoss(k);
 
 export function productHasProfit(result: AmazonMatchRow, sup: SupplierCost, s: ProfitSettings): boolean {
   return brandAndSizeMatches(result).some((c) => brandConfirmed(c) && isProfitable(listingProfit(result, c, sup, s), minProfitOf(s)));
@@ -1854,7 +1858,7 @@ function ProductCardView({
           <div className="pc-head-tools">
             {!pending ? (
               <div className="pc-seg" role="group" aria-label="Matches shown for this product" title="This product only">
-                <button type="button" aria-pressed={filter === "profitable"} onClick={() => setFilter("profitable")} title={toCheckCount ? `${toCheckCount} more would be profitable once the brand on its Amazon page is checked` : undefined}>Profitable ({profitableCount}{toCheckCount ? ` + ${toCheckCount} to check` : ""})</button>
+                <button type="button" aria-pressed={filter === "profitable"} onClick={() => setFilter("profitable")} title={toCheckCount ? `${toCheckCount} more to check: the price (£3 or more profit) or the brand on the Amazon page` : undefined}>Profitable ({profitableCount}{toCheckCount ? ` + ${toCheckCount} to check` : ""})</button>
                 <button type="button" aria-pressed={filter === "low"} onClick={() => setFilter("low")} title={`Profit above £0 but under ${gbp(minProfit)} per unit: kept to watch (a shortage can let the price rise)`}>Low profit ({lowCount})</button>
                 <button type="button" aria-pressed={filter === "loss"} onClick={() => setFilter("loss")}>Not profitable ({lossCount})</button>
                 <button type="button" aria-pressed={filter === "all"} onClick={() => setFilter("all")}>All ({matches.length}{priceless ? `, ${priceless} no price` : ""})</button>

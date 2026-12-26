@@ -162,7 +162,7 @@ Last updated 25 Dec 2026 (supplier's product search link, products without a rea
   - **Low profit:** £0 to £0.50, yellow.
   - **Not profitable:** red.
   - **All**, **Private label**, **Other variants**, **Other sizes**.
-  - Profit of £3 or more counts as Not profitable until the owner marks the price OK (`price_checks`).
+  - **Profit of £3 or more, price not marked OK (`price_checks`):** listed in the Profitable tab (26 Dec 2026; before, under Not profitable) with the same amber amount, red stripe, "CHECK THE PRICE" label and "Price is OK" button. Counted in "+ N to check", never as profitable until the price is marked OK.
 - **Colours:** stripe on the left of each listing plus a label (PROFIT green, LOW PROFIT yellow, NOT PROFITABLE red).
 
 ## 8. Supplier cost and photos
