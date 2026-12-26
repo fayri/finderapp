@@ -121,6 +121,8 @@ export function readOfferFile(parsed: ParsedSource, photoUrls: Record<number, st
   if (cost !== null) rows = rows.map((r) => r.map((c, j) => (j === cost && /^\d+\.\d{5,}$/.test(c.trim()) ? String(Math.round(Number(c) * 10000) / 10000) : c)));
   const photos = kept.some((k) => k.photo) || h.includes("Photo (from file)") ? add("Photo (from file)", (k) => k.photo) : find(/image\s*url|photo\s*url|^image$|picture/i);
   if (kept.some((k) => k.section)) add("Section", (k) => k.section);
-  const mapping: OfferMapping = { ean: eanCol, title, brand, variant: null, size, pack, image: photos, cost, weight: null, costIs: packCost !== null ? "pack" : "unit" };
+  // the supplier pack's weight (owner, 26 Dec 2026: shipping needs it; it was never read from the file)
+  const weight = find(/^(gross\s*|case\s*|carton\s*|pack\s*)?weight\b/i, /weight.*\(?\s*k?g/i);
+  const mapping: OfferMapping = { ean: eanCol, title, brand, variant: null, size, pack, image: photos, cost, weight, costIs: packCost !== null ? "pack" : "unit" };
   return [{ ...parsed, headers, rows, images: undefined }, mapping]; // the app's guess: used by itself for the Regal layout only
 }

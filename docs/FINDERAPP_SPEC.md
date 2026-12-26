@@ -107,6 +107,7 @@ Last updated 25 Dec 2026 (supplier's product search link, products without a rea
      - Checked on 23,774 saved listings of the Regal list: about 50 flagged.
    - Variants go to **Other variants**.
    - **A listing already on the Google Sheet is never moved out of the matches by a rule**; only the owner's "Move to…" moves it.
+   - **Saved brand checks** (`seller_checks`, 30 days) are put on ALL listings of a file as soon as it is loaded, Other sizes and Other variants too, 1,000 listings a request, before anything is read from Amazon (26 Dec 2026; before, only the first 1,000 were asked for).
    - **Brand check in Other sizes and Other variants (26 Dec 2026):** "Check brand" on each listing and "Check brands (N)" for up to 20 at once, before "Add as a match". It reads the Amazon page (or the saved check). A private label leaves the tab and goes to **Private label**, with "Keep" as usual; the others show the brand. A line says how many were fine, private label or not read.
 4. **Owner overrides win:** the "Move to…" dropdown on each listing (Other sizes / Other variants / Not this product) is saved per EAN+ASIN with an undo, and "Add as a match" brings any listing back.
 5. A close Other size (title ≥ 66%) whose title shows no size has its product page read; if the page shows your size, it becomes a match.
@@ -144,8 +145,13 @@ Last updated 25 Dec 2026 (supplier's product search link, products without a rea
 ## 7. Profit (sellerassistant.app method, FBM, Pro seller)
 
 - **Selling price:** lowest new offer (Buy Box shown small); the owner can type a price.
-- **Same pack** (Amazon pack = supplier pack): listing price against the supplier pack price. Shipping and packaging slab for the weight of all pieces in the listing.
-- **Per unit** (packs differ): Amazon price / Amazon pack against the supplier unit cost. Shipping and packaging at the FULL slab rate for ONE unit's weight, never divided.
+- **The SMALLER pack is costed (26 Dec 2026):** pack used = min(Amazon pack, supplier pack). The owner looks for a product to sell in his own packing, not to copy Amazon's pack.
+  - Selling price = Amazon price ÷ Amazon pack × pack used. Product cost = supplier unit cost × pack used.
+  - Referral fee and VAT on that selling price. Shipping and packaging once, by the weight of that pack.
+  - Example: Amazon 3 at £7.99, supplier 12 at £8.15, 0.47 kg each: pack of 3, cost £2.04, referral £0.64, VAT £1.33, shipping £2.07, packaging £0.12, gross profit £1.79.
+  - Example: Amazon 12 at £24.00, supplier 6 at £4.08: pack of 6, selling price £12.00.
+  - This replaced "per unit" costing, which charged full shipping on one single unit.
+- **Labels:** every line of the working says Amazon, Supplier or Settings. The result is called **Gross profit** (the Google Sheet column stays "Net Profit", the script looks for that name).
 - **Referral:** round2(price × rate), minimum £0.25. Fee category per listing comes from the Amazon category, else the default.
   - Most 15%
   - Beauty/Health 8% to £10, then 15%
@@ -160,10 +166,10 @@ Last updated 25 Dec 2026 (supplier's product search link, products without a rea
   - Jewellery 20% to £225, then 5%
 - **VAT:** price/6, unrounded. The digital services fee (2% of referral) is off by default.
 - **Shipping / packaging slabs:** under 2 kg £2.07 + £0.12; 2–15 kg £2.70 + £0.35; over 15 kg £4.59 + £0.35.
-  - Weight: the file's weight per piece, else the Regal list, else estimated from the size.
-- **Net, margin, ROI and break-even** = (cost + packaging + shipping) / (1 − rate − 1/6). Only the shown figures are rounded.
+  - Weight: the file's Weight column (the whole supplier pack, ÷ pack = one piece; /offers reads it since 26 Dec 2026, chosen under "Match your columns"), else the Regal list, else estimated from the size.
+- **Gross profit, margin, ROI and break-even** = (cost + packaging + shipping) / (1 − rate − 1/6). Only the shown figures are rounded.
 - **Tabs per product:**
-  - **Profitable:** net ≥ "Profitable from" (default £0.50) AND the brand confirmed on the product page or added by the owner. Profitable listings whose brand is still unchecked are shown in this tab with an amber "PROFIT · CHECK BRAND" label and an orange stripe, and counted apart: "Profitable (1 + 1 to check)".
+  - **Profitable:** gross profit ≥ "Profitable from" (default £0.50) AND the brand confirmed on the product page or added by the owner. Profitable listings whose brand is still unchecked are shown in this tab with an amber "PROFIT · CHECK BRAND" label and an orange stripe, and counted apart: "Profitable (1 + 1 to check)".
   - **Rule for every tab:** its number is counted with the same test that fills the list.
   - **Low profit:** £0 to £0.50, yellow.
   - **Not profitable:** red.
