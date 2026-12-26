@@ -48,7 +48,7 @@ export interface ProfitSettings {
   targetRoi: number;
   preset: FeePreset;
   costIs?: "pack" | "unit";
-  minProfit?: number; // a listing is "Profitable" from this net profit per unit (owner, 7 Dec 2026: £0.50); below it and above £0 is "Low profit"
+  minProfit?: number; // a listing is "Profitable" from this gross profit (owner, 7 Dec 2026: £0.50); below it and above £0 is "Low profit"
   dsfOn?: boolean; // digital services fee charged (default true; sellerassistant.app leaves it out) // what the file's cost column holds (default: the supplier pack / sterling price)
 }
 
@@ -147,13 +147,14 @@ function sizeKg(t: string): { kg: number; count: number; text: string } | null {
   return m ? { kg: +m[1] * SIZE_KG[m[2]], count: 1, text: m[1] + m[2] } : null;
 }
 export interface ParcelWeight { kg: number | null; slot: "small" | "medium" | "heavy"; why: string }
-export function parcelWeight(listingTitle: string, supplierTitle: string, units: number, supUnitKg?: number): ParcelWeight {
+// listingUnits: how many units the listing itself holds, when fewer than that are costed (Amazon 12, supplier 6 -> 6)
+export function parcelWeight(listingTitle: string, supplierTitle: string, units: number, supUnitKg?: number, listingUnits = units): ParcelWeight {
   const u = Math.max(1, units || 1), k3 = (n: number) => Math.round(n * 1000) / 1000;
   let kg: number | null = null, why = "no weight or size found: lightest slot assumed";
   const a = sizeKg(supplierTitle), b = sizeKg(listingTitle);
   if (supUnitKg && supUnitKg > 0) { kg = supUnitKg * u; why = `${k3(supUnitKg)} kg a piece (supplier list)${u > 1 ? ` x ${u}` : ""}`; }
   else if (a && a.kg > 0) { kg = (a.kg * 1.1 + 0.03 * a.count) * u; why = `estimated from the supplier title (${a.text})${u > 1 ? ` x ${u}` : ""}`; }
-  else if (b && b.kg > 0) { kg = b.count > 1 ? b.kg * 1.1 + 0.03 * b.count : (b.kg * 1.1 + 0.03) * u; why = `estimated from the listing title (${b.text})${b.count === 1 && u > 1 ? ` x ${u}` : ""}`; }
+  else if (b && b.kg > 0) { kg = b.count > 1 ? (b.kg * 1.1 + 0.03 * b.count) * (u / Math.max(u, listingUnits || 1)) : (b.kg * 1.1 + 0.03) * u; why = `estimated from the listing title (${b.text})${b.count === 1 && u > 1 ? ` x ${u}` : ""}`; }
   const slot = kg == null || kg < 2 ? "small" : kg <= 15 ? "medium" : "heavy";
   return { kg: kg == null ? null : k3(kg), slot, why };
 }

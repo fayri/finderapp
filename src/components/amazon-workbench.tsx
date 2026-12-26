@@ -49,7 +49,8 @@ import { brandInTitle, buildVariantIndex, dictionaryReady, highlightParts, impor
 import { dimensionCheck, measures, sizeInText, sizeUnderstood, supplierUnit, titleHasSize, unitCheck, unitsFromSize, wholeUnits } from "@/lib/unit-size";
 import { REGAL_SEARCH, codeColumn, realEan, searchLink, searchTemplate, siteHost } from "@/lib/supplier-site";
 import { readTitles, aiEnabled, type AiRead, type AiStatus } from "@/lib/ai-read";
-import { readTitle } from "@/lib/title-reader";
+import { multipackOf, readTitle } from "@/lib/title-reader";
+import { expectedKinds } from "@/lib/specs";
 import { OFFER_FIELDS, TYPED, costBasis, isRegalLayout, offerMissing, prepareOffer, readOfferFile, storeOfferPhotos, typeColumn, type OfferField } from "@/lib/offer-file";
 import { MAX_INFO, NOT_CHOSEN, NOT_IN_FILE, fromChoice, infoName, infoValues, loadChoice, saveChoice, type InfoColumn } from "@/lib/column-choice";
 import { lengthCount, lengthPair, missedByOldReader, nTimesWord, packCountOf, packsOfSupplierCount, timesToX } from "@/lib/pack-count";
@@ -183,6 +184,13 @@ function cleanSupplierText(value: string): string {
   return value.replace(/\^+/g, "").replace(/\s+/g, " ").trim();
 }
 
+// The file's weight of the whole supplier pack, in kg ("Weight (g)" or "850 g" is turned into kg)
+function kgOf(value: string, header = ""): string {
+  const n = parseFloat(value.replace(/,/g, ""));
+  if (!(n > 0)) return "";
+  return String(/\d\s*g\b|gram/i.test(value) || (/\(\s*g\s*\)|\bgrams?\b/i.test(header) && !/kg/i.test(value)) ? n / 1000 : n).slice(0, 20);
+}
+
 function mappedProducts(source: ParsedSource, mapping: ColumnMapping): MappedProduct[] {
   return source.rows.map((row, index) => {
     const rawEan = cell(row, mapping.ean);
@@ -195,7 +203,7 @@ function mappedProducts(source: ParsedSource, mapping: ColumnMapping): MappedPro
       pack: cleanSupplierText(cell(row, mapping.pack)).slice(0, 40),
       regalImageUrl: cell(row, mapping.image).slice(0, 2048),
       cost: cell(row, mapping.cost ?? null).slice(0, 20),
-      weightKg: cell(row, mapping.weight ?? null).slice(0, 20),
+      weightKg: kgOf(cell(row, mapping.weight ?? null), source.headers[mapping.weight ?? -1]),
       costIsUnit: mapping.cost !== null && (mapping.costIs ? mapping.costIs === "unit" : /unit|piece/i.test(source.headers[mapping.cost] ?? "")),
     };
     const key = JSON.stringify([
@@ -541,11 +549,19 @@ function importantOfUncached(result: AmazonMatchRow): string[] {
   if (!w) { w = dictionaryReady() ? importantWords(result.title, result.brand || "", titles) : []; importantCache.set(key, w); }
   return w;
 }
+// The kinds (refill, sachet, roll ...) this product comes in: from its title, else from the results with your size in words
+const kindsByRow = new WeakMap<AmazonMatchRow, string[]>();
+function kindsFor(result: AmazonMatchRow): string[] {
+  let k = kindsByRow.get(result);
+  if (!k) { k = expectedKinds(result.title, result.size || "", result.candidates.map((c) => c.amazonTitle || c.title)); kindsByRow.set(result, k); }
+  return k;
+}
 function titleMatchOf(result: AmazonMatchRow, c: AmazonSearchCandidate): TitleMatch {
+  const kinds = kindsFor(result);
   const important = importantOf(result);
-  const key = `${result.title}|${result.brand}|${c.asin}|${c.amazonTitle || c.title}|${important.join(",")}`;
+  const key = `${result.title}|${result.brand}|${c.asin}|${c.amazonTitle || c.title}|${important.join(",")}|${kinds.join(",")}`;
   let m = titleCache.get(key);
-  if (!m) { m = matchTitle(result.title, result.brand || "", c.amazonTitle || c.title, variantIndex, important); titleCache.set(key, m); }
+  if (!m) { m = matchTitle(result.title, result.brand || "", c.amazonTitle || c.title, variantIndex, important, kinds); titleCache.set(key, m); }
   return m;
 }
 const brandOf = (result: AmazonMatchRow) => result.brand || brandFromTitle(result.title);
@@ -753,7 +769,7 @@ function supplierCostFor(result: AmazonMatchRow, regal: RegalCosts, s: ProfitSet
 
 type ProfitCalc = ReturnType<typeof calculateProfit>;
 interface ListingProfit {
-  ok: boolean; calc: ProfitCalc | null; amazonPack: number; mode: "same" | "unit"; modeText: string;
+  ok: boolean; calc: ProfitCalc | null; amazonPack: number; mode: "same" | "unit"; modeText: string; noteText: string; packUsed: number;
   preset: FeePreset; presetFrom: string; listingPrice: number; weight: ParcelWeight;
   tooGood?: boolean; // £3+ profit not marked OK: under Profitable, "to check"
 }
@@ -784,19 +800,24 @@ function listingProfit(result: AmazonMatchRow, candidate: AmazonSearchCandidate,
   const preset = (o.preset as FeePreset | undefined) ?? (candidate.category ? presetFor(candidate.category) : s.preset);
   const presetFrom = o.preset ? "chosen by you" : candidate.category ? `Amazon category: ${candidate.category}` : "default (no category read yet)";
   const listingPrice = o.price && o.price > 0 ? o.price : parsePounds(candidate.price);
+  // The SMALLER pack is costed (owner, 26 Dec 2026: "supplier will give me the packing they have and I'll sell what I want to
+  // sell; the calculation goes with the smaller one using unit cost"). Amazon 3, supplier 12: a pack of 3 at the full Amazon
+  // price. Amazon 12, supplier 6: a pack of 6 at half the Amazon price. It is one sale and one parcel: fees and VAT on
+  // that price, shipping and packaging once, by the weight of that pack. (Before: one single unit with full shipping.)
   const same = amazonPack === sup.pack;
   const mode = same ? "same" : "unit";
-  const modeText = same ? `Same pack (${amazonPack}): supplier pack price` : `Per unit: Amazon pack ${amazonPack}, supplier pack ${sup.pack}`;
-  // Shipping and packaging at the FULL slab rate for the parcel's weight (owner, 3 Dec 2026 09:46): same pack = weight
-  // of the pieces in the listing (0.1 kg x 6 = 0.6 kg); per unit = everything for ONE unit, so one unit's weight and
-  // the slab rate for it (e.g. £2.07 + £0.12), never a parcel cost divided by the pack.
-  const weight = parcelWeight(candidate.amazonTitle || candidate.title, result.title + " " + (result.size || ""), same ? amazonPack : 1, sup.unitKg);
+  const packUsed = Math.min(amazonPack, sup.pack);
+  const modeText = same ? `Pack of ${packUsed}: Amazon and supplier the same` : `Pack of ${packUsed}: the smaller of Amazon ${amazonPack} and supplier ${sup.pack}`;
+  // the wording the sheet script looks for when it updates the Finder's own note: do not change without a new script version
+  const noteText = same ? `Same pack (${amazonPack}): supplier pack price` : `Per unit: Amazon pack ${amazonPack}, supplier pack ${sup.pack}`;
+  // Shipping and packaging at the full slab rate for the weight of the pack that is costed (0.47 kg x 3 = 1.41 kg)
+  const weight = parcelWeight(candidate.amazonTitle || candidate.title, result.title + " " + (result.size || ""), packUsed, sup.unitKg, amazonPack);
   const st: ProfitSettings = { ...s, ...parcelCosts(weight.slot, s) };
-  const base = { amazonPack, mode, modeText, preset, presetFrom, listingPrice, weight } as const;
+  const base = { amazonPack, packUsed, mode, modeText, noteText, preset, presetFrom, listingPrice, weight } as const;
   if (!Number.isFinite(listingPrice) || !Number.isFinite(sup.packPrice)) return { ok: false, calc: null, ...base };
   const calc = same
     ? calculateProfit(listingPrice, sup.packPrice, st, preset)
-    : calculateProfit(listingPrice / amazonPack, sup.unit, st, preset);
+    : calculateProfit(listingPrice * (packUsed / amazonPack), sup.unit * packUsed, st, preset);
   const tooGood = !!calc && calc.net >= HIGH_PROFIT - 1e-9 && !candidate.addedByYou && !isPriceOk(result, candidate);
   return { ok: true, calc, tooGood, ...base };
 }
@@ -811,7 +832,7 @@ function downloadSelected(results: AmazonMatchRow[], fileName: string, s: Profit
   const headers = [
     "Row", "EAN", "Brand", "Supplier title", "Size", "Supplier pack", "Supplier pack price", "Supplier unit cost", "Cost source", "Supplier image", "Supplier image from",
     "Amazon ASIN", "Amazon URL", "Amazon title", "Amazon price", "Amazon pack", "Costed as", "Selling price used", "Product cost used",
-    "Fee category", "Category from", "Referral %", "Amazon fee", "VAT", "Shipping", "Packaging", "Parcel weight", "Net profit", "Margin %", "ROI %", "Break-even",
+    "Fee category", "Category from", "Referral %", "Amazon fee", "VAT", "Shipping", "Packaging", "Parcel weight", "Gross profit", "Margin %", "ROI %", "Break-even",
     "Amazon image", "Found by", "From more results",
   ];
   const rows = results.flatMap((result) => {
@@ -909,7 +930,7 @@ function sheetRowsFor(results: AmazonMatchRow[], source: ParsedSource | null, s:
       const k = listingProfit(result, candidate, sup, s);
       const c = k.calc;
       const notes = [
-        `Finder ${today}`, offerName ? `Offer: ${offerName}` : "", k.modeText, `fee ${PRESETS[k.preset].name}${candidate.category ? ` (${candidate.category})` : ""}`,
+        `Finder ${today}`, offerName ? `Offer: ${offerName}` : "", k.noteText, `fee ${PRESETS[k.preset].name}${candidate.category ? ` (${candidate.category})` : ""}, sold as a pack of ${k.packUsed}`,
         c ? `margin ${c.margin.toFixed(1)}%, ROI ${c.roi.toFixed(1)}%` : "no £ price",
         usedBuiltIn ? `supplier columns from the Regal sheet of ${regalSheet?.date}` : "",
       ].filter(Boolean).join("; ");
@@ -1115,7 +1136,7 @@ function ProfitSettingsBar({ s, onChange, open }: { s: ProfitSettings; onChange:
             style={{ width: "110px", padding: "5px 7px", border: "1px solid #cbd5e1", borderRadius: "6px", fontSize: "14px" }} />
         </label>
         {field("targetRoi", "Target ROI % (max buy)", "1")}
-        {field("minProfit", "Profitable from £ net per unit", "0.05")}
+        {field("minProfit", "Profitable from £ gross profit", "0.05")}
         <label style={{ display: "grid", gap: "3px", fontSize: "12px", color: "#64748b" }}>
           Fee category when Amazon shows none
           <select value={s.preset} onChange={(e) => onChange({ preset: e.target.value as FeePreset })} style={{ padding: "5px 7px", fontSize: "14px" }}>
@@ -1131,7 +1152,7 @@ function ProfitSettingsBar({ s, onChange, open }: { s: ProfitSettings; onChange:
         </label>
       </div>
       <p style={{ margin: "8px 0 0", fontSize: "12px", color: "#64748b" }}>
-        Shipping and packaging are per parcel, by the weight of the whole Amazon pack. Same pack on Amazon and supplier: listing price against the supplier pack price. Different pack: Amazon price ÷ Amazon pack against supplier pack price ÷ supplier pack, with one unit&apos;s full slab shipping and packaging.
+        The smaller pack is costed (Amazon 3, supplier 12: a pack of 3; Amazon 12, supplier 6: a pack of 6). Selling price = the Amazon price for that many; product cost = supplier unit cost × that many; referral fee and VAT on that selling price; shipping and packaging once, by the weight of that pack.
         Fee category comes from the Amazon product page. Same formula as sellerassistant.app (FBM): selling price = lowest new offer. Saved in this browser.
       </p>
     </details>
@@ -1178,6 +1199,11 @@ const aiUnitsOf = (c: AmazonSearchCandidate) => (c.ai && c.ai.confidence !== "lo
 const titleReadOf = (result: AmazonMatchRow, c: AmazonSearchCandidate) => readTitle(c.amazonTitle || c.title, result.size || "");
 function unitsOf(result: AmazonMatchRow, c: AmazonSearchCandidate): number {
   const ext = c.packCount && c.packCount > 0 ? c.packCount : 1;
+  // Your size is a multipack (2x45g): the title first, then the AI; the page's "Number of items" may count pieces or packs
+  if (multipackOf(result.size || "") && !c.addedByYou) {
+    const t = titleReadOf(result, c), items = +(c.countFrom?.match(/product page: (\d+) item/)?.[1] ?? 0);
+    return t.sure ? t.units : aiUnitsOf(c) || (items ? unitsForItems(items, result.size || "") : t.units);
+  }
   if (c.countFrom || c.addedByYou) return ext;
   const ai = aiUnitsOf(c);
   if (ai) return ai;
@@ -1192,11 +1218,11 @@ function needsAi(result: AmazonMatchRow, c: AmazonSearchCandidate): boolean {
   if (c.ai || c.addedByYou || savedOverrideOf(result, c)?.units) return false; // a pack count you typed needs no AI
   if (c.sizeMatch === false || unitStatus(result, c) === "other") return false;
   if ((c.titleHit ?? c.titleScore ?? 0) < 0.5) return false;
-  if (!c.countFrom && !titleReadOf(result, c).sure) return true;
+  if ((!c.countFrom || multipackOf(result.size || "")) && !titleReadOf(result, c).sure) return true;
   if (!dictionaryReady()) return false;
   const m = titleMatchOf(result, c);
   // Another model (TWISTER vs ZigZag) is clear from the title alone: no AI credit (owner, 21 Dec 2026)
-  if (m.otherModel) return false;
+  if (m.otherModel || m.kind) return false;
   return m.label === "variant" || m.label === "mixed" || m.giftSet;
 }
 // Apply AI reads to one product: matches get their units; an Other sizes listing the AI is sure is the supplier's size
@@ -1217,7 +1243,7 @@ function withAiReads(result: AmazonMatchRow, reads: Record<string, AiRead>): Ama
 }
 // Items on a product page in the supplier's units: 30 items for "30's" = 1; 45 for "15's" = 3
 const unitsForItems = (items: number, size: string) => {
-  const n = supplierCount(size);
+  const n = supplierCount(size) || multipackOf(size)?.k || 0; // 2 items for "2x45g" = 1
   if (!n) return items;
   if (items === n) return 1;
   return items > n && items % n === 0 ? items / n : items;
@@ -1287,6 +1313,7 @@ function TitleChips({ m }: { m: TitleMatch }) {
       {m.missing.length ? <span className="pc-chip bad" title="Words of your title not in this listing"><b>Missing</b> {m.missing.join(", ")}</span> : null}
       {m.important.length && !m.missingImportant.length ? <span className="pc-chip ok" title={`Has the words that only some results have: ${m.important.join(", ")}`}>Close match</span> : null}
       {m.giftSet ? <span className="pc-chip warn" title="Gift set / box / hamper while your product is not">Gift set</span> : null}
+      {m.kind ? <span className="pc-chip bad" title="Another kind of product or packing than yours">{m.kind}</span> : null}
       {m.specs.map((x) => <span key={x} className="pc-chip bad" title="Another spec of the product (ply, in-1, SPF, size, bio / non-bio, soft / medium ...)">{x}</span>)}
       {m.otherVariant.length ? <span className="pc-chip bad" title="Words of another product of this brand in your supplier list"><b>Other variant</b> {m.otherVariant.join(", ")}</span> : null}
       {m.otherModel ? <span className="pc-chip bad" title="Your product's name is not in this listing and the listing names its own after the brand: another product (moved to Other variants)"><b>Other model</b> {m.otherModel.theirs.join(" ")} · yours {m.otherModel.yours.join(" ")}</span> : null}
@@ -1386,7 +1413,7 @@ function OtherSizeRow({ o, result, sup, profit, onAdd, match, packCount, onZoom,
               <input type="number" min="0" step="0.01" value={Number.isFinite(price) && price > 0 ? price : ""} onChange={(e) => setPrice(parseFloat(e.target.value) || NaN)} />
             </label>
             <span className={c ? (c.net >= min - 1e-9 ? "pc-good" : c.net > 0 ? "pc-low" : "pc-bad") : "pc-muted"}>
-              {c ? <>{gbp(c.net)} {c.net >= min - 1e-9 ? "profit" : c.net > 0 ? "low profit" : "loss"}{k.mode === "unit" ? " per unit" : ""} · ROI {pc(c.roi)}</> : "Enter the units and a price"}
+              {c ? <>{gbp(c.net)} {c.net >= min - 1e-9 ? "profit" : c.net > 0 ? "low profit" : "loss"}{` for a pack of ${k.packUsed}`} · ROI {pc(c.roi)}</> : "Enter the units and a price"}
             </span>
             <button type="button" className="pc-small-btn" disabled={!c || units < 1}
               title="Move this listing into the matches (selected), with these units and price, so it can go to the sheet"
@@ -1417,7 +1444,7 @@ function otherSizeText(title: string): string {
   return parts.join(" × ");
 }
 
-// Owner, 7 Dec 2026: Profitable = net profit per unit of at least the "Profitable from" setting (default £0.50). A smaller
+// Owner, 7 Dec 2026: Profitable = gross profit (of the pack costed) of at least the "Profitable from" setting (default £0.50). A smaller
 // profit is kept as "Low profit" (worth watching: a shortage can let the price rise), a loss is "Not profitable".
 const minProfitOf = (s: ProfitSettings) => (Number.isFinite(s.minProfit) ? (s.minProfit as number) : 0.5);
 const isProfitable = (k: ListingProfit, min: number) => !!(k.ok && k.calc && k.calc.net >= min - 1e-9 && !k.tooGood);
@@ -1599,26 +1626,29 @@ function ComparisonDetail({ result, candidate, k, sup, profit, onOverride, onFet
     ["Title", result.title, title],
     ["Brand", brandLabel(result), (title.match(new RegExp((result.brand || brandFromTitle(result.title)).replace(/[^A-Za-z0-9]/g, "").split("").join("[^A-Za-z0-9]?"), "i")) || [""])[0] || "—"],
     ["Size", result.size || "—", amazonSizeText(title)],
-    ["Pack", `${sup.pack}`, `${k.amazonPack} (${k.mode === "same" ? "same pack" : "different: costed per unit"})`],
+    ["Pack", `${sup.pack}`, `${k.amazonPack} (${k.mode === "same" ? "same pack" : `a pack of ${k.packUsed} is costed`})`],
     ["Price", `${gbp(sup.packPrice)} pack · ${gbp(sup.unit)} unit`, `${Number.isFinite(k.listingPrice) ? gbp(k.listingPrice) : "no £ price"}${candidate.buyBox && candidate.buyBox !== candidate.price ? ` (Buy Box ${candidate.buyBox})` : ""}`],
     ["Code", `EAN ${result.ean || "—"}`, <AsinChip key="asin" asin={candidate.asin} url={url} />],
     ["Weight", sup.unitKg ? `${sup.unitKg} kg each` : "—", `${k.weight.kg != null ? `about ${k.weight.kg} kg parcel` : "assumed under 2 kg"} (${k.weight.why})`],
     ["Category", "—", candidate.category || "not read yet"],
   ];
-  const breakdown: [string, string][] = c ? [
-    ["Costed as", k.modeText],
-    [k.mode === "same" ? "Selling price (inc VAT)" : `Unit price ${gbp(k.listingPrice)} ÷ ${k.amazonPack}`, gbp(c.price)],
-    [`Referral fee ${c.refPct}%${c.referralMin ? " (minimum)" : ""} · ${feeShort(k.preset)}`, gbp(c.referral)],
-    [profit.dsfOn === false ? "Digital services fee (off)" : `Digital services fee ${profit.dsfPct}%`, gbp(c.dsf)],
-    ["VAT on the sale", gbp(c.vat)],
-    [k.mode === "same" ? `Product cost (supplier pack of ${sup.pack})` : `Unit cost ${gbp(sup.packPrice)} ÷ ${sup.pack}`, gbp(c.cog)],
-    [`Shipping (${k.weight.slot === "small" ? "under 2 kg" : k.weight.slot === "medium" ? "2–15 kg" : "over 15 kg"} slab)`, gbp(c.ship)],
-    [`Packaging (${k.weight.slot === "small" ? "under 2 kg" : "2 kg and over"} slab)`, gbp(c.misc)],
-    ["Total cost", gbp(c.totalCost)],
-    ["Net profit", gbp(c.net)],
-    ["Margin / ROI", `${pc(c.margin)} / ${pc(c.roi)}`],
-    ["Break-even price", gbp(c.breakEven)],
-    [`Max buy for ${profit.targetRoi}% ROI`, gbp(c.maxBuy)],
+  // Where each figure comes from (owner, 26 Dec 2026: "label things what is from Amazon and what is from the supplier")
+  const slab = k.weight.slot === "small" ? "under 2 kg" : k.weight.slot === "medium" ? "2–15 kg" : "over 15 kg";
+  const kg = k.weight.kg != null ? `${k.weight.kg} kg${sup.unitKg ? "" : " estimated"}, ` : "weight unknown, taken as ";
+  const breakdown: Array<["Amazon" | "Supplier" | "Settings" | "", string, string]> = c ? [
+    ["", k.modeText, `${k.packUsed}`],
+    ["Amazon", k.packUsed === k.amazonPack ? `Selling price for ${k.packUsed}` : `Selling price for ${k.packUsed} (${gbp(k.listingPrice)} ÷ ${k.amazonPack} × ${k.packUsed})`, gbp(c.price)],
+    ["Supplier", k.mode === "same" ? `Product cost (pack of ${sup.pack})` : `Product cost ${gbp(sup.unit)} × ${k.packUsed} (${gbp(sup.packPrice)} ÷ ${sup.pack} each)`, gbp(c.cog)],
+    ["Amazon", `Referral fee ${c.refPct}% of the selling price${c.referralMin ? " (minimum)" : ""} · ${feeShort(k.preset)}`, gbp(c.referral)],
+    ...(profit.dsfOn === false ? [] : [["Amazon", `Digital services fee ${profit.dsfPct}% of the referral fee`, gbp(c.dsf)] as ["Amazon", string, string]]),
+    ["Amazon", "VAT on the selling price", gbp(c.vat)],
+    ["Settings", `Shipping (${kg}${slab})`, gbp(c.ship)],
+    ["Settings", `Packaging (${kg}${k.weight.slot === "small" ? "under 2 kg" : "2 kg and over"})`, gbp(c.misc)],
+    ["", "Total cost", gbp(c.totalCost)],
+    ["", "Gross profit", gbp(c.net)],
+    ["", "Margin / ROI", `${pc(c.margin)} / ${pc(c.roi)}`],
+    ["Amazon", `Break-even selling price for ${k.packUsed}`, gbp(c.breakEven)],
+    ["Supplier", `Most to pay for ${k.packUsed} at ${profit.targetRoi}% ROI`, gbp(c.maxBuy)],
   ] : [];
   return (
     <div className="pc-detail" onClick={(e) => e.stopPropagation()}>
@@ -1652,7 +1682,7 @@ function ComparisonDetail({ result, candidate, k, sup, profit, onOverride, onFet
         </div>
         {c ? (
           <table className="pc-breakdown"><tbody>
-            {breakdown.map(([label, value]) => <tr key={label} className={label === "Net profit" ? "pc-total" : ""}><td>{label}</td><td>{value}</td></tr>)}
+            {breakdown.map(([from, label, value]) => <tr key={label} className={label === "Gross profit" ? "pc-total" : ""}><td>{from ? <span className={`pc-from ${from.toLowerCase()}`}>{from}</span> : null}{label}</td><td>{value}</td></tr>)}
           </tbody></table>
         ) : <p className="pc-muted">Needs a £ price (type it or use Get price) and a supplier cost.</p>}
       </div>
@@ -1724,11 +1754,11 @@ function SizeEdit({ typed, supplierSize, onSave, children }: { typed?: string; s
 // 1). Enter or leaving the box saves it (kept per EAN + ASIN for next time); an empty box goes back to the app's count.
 function PackEdit({ k, supPack, byYou, from, onSave }: { k: ListingProfit; supPack: number; byYou: boolean; from?: string; onSave: (units: number | undefined) => void }) {
   const [editing, setEditing] = useState(false);
-  const label = <><b>Pack</b> {k.amazonPack}{k.mode === "same" ? " · same" : ` · supplier ${supPack}`}{byYou ? " · set by you" : from ? " · from product page" : ""}</>;
+  const label = <><b>Amazon pack</b> {k.amazonPack}{k.mode === "same" ? " · same" : ` · supplier ${supPack}`}{byYou ? " · set by you" : from ? " · from product page" : ""}</>;
   if (!editing) {
     return (
       <button type="button" className={`pc-chip pc-chip-btn ${k.mode === "same" ? "ok" : "warn"}${byYou ? " pc-byyou" : ""}`} onClick={(e) => { e.stopPropagation(); setEditing(true); }}
-        title={`${from ? `Number of items read on the Amazon product page (${from}). ` : ""}Wrong? Click and type how many pieces this Amazon listing has: the profit is worked out per piece and the number is kept for next time.`}>
+        title={`${from ? `Number of items read on the Amazon product page (${from}). ` : ""}Wrong? Click and type how many pieces this Amazon listing has: the profit follows and the number is kept for next time.`}>
         {label} <span aria-hidden="true">✎</span>
       </button>
     );
@@ -1859,7 +1889,7 @@ function ProductCardView({
             {!pending ? (
               <div className="pc-seg" role="group" aria-label="Matches shown for this product" title="This product only">
                 <button type="button" aria-pressed={filter === "profitable"} onClick={() => setFilter("profitable")} title={toCheckCount ? `${toCheckCount} more to check: the price (£3 or more profit) or the brand on the Amazon page` : undefined}>Profitable ({profitableCount}{toCheckCount ? ` + ${toCheckCount} to check` : ""})</button>
-                <button type="button" aria-pressed={filter === "low"} onClick={() => setFilter("low")} title={`Profit above £0 but under ${gbp(minProfit)} per unit: kept to watch (a shortage can let the price rise)`}>Low profit ({lowCount})</button>
+                <button type="button" aria-pressed={filter === "low"} onClick={() => setFilter("low")} title={`Profit above £0 but under ${gbp(minProfit)} gross profit: kept to watch (a shortage can let the price rise)`}>Low profit ({lowCount})</button>
                 <button type="button" aria-pressed={filter === "loss"} onClick={() => setFilter("loss")}>Not profitable ({lossCount})</button>
                 <button type="button" aria-pressed={filter === "all"} onClick={() => setFilter("all")}>All ({matches.length}{priceless ? `, ${priceless} no price` : ""})</button>
                 <button type="button" aria-pressed={filter === "private"} onClick={() => setFilter("private")} title="Left out by the brand check (another brand on the Amazon page, Generic, Amazon's own brand, only the brand owner sells). Check and keep the ones that are fine.">Private label ({privates.length})</button>
@@ -1937,7 +1967,7 @@ function ProductCardView({
                       <div className="pc-chips">
                         <span className="pc-chip bad">{reason}</span>
                         <span className="pc-chip"><b>Price</b> {Number.isFinite(k.listingPrice) ? gbp(k.listingPrice) : "—"}</span>
-                        {otherSize ? <span className="pc-chip"><b>Size</b> another size or count</span> : k.calc ? <span className={`pc-chip ${k.calc.net > 0 ? "ok" : ""}`}><b>Net</b> {gbp(k.calc.net)}{k.mode === "unit" ? " per unit" : ""}</span> : null}
+                        {otherSize ? <span className="pc-chip"><b>Size</b> another size or count</span> : k.calc ? <span className={`pc-chip ${k.calc.net > 0 ? "ok" : ""}`}><b>Gross profit</b> {gbp(k.calc.net)}</span> : null}
                       </div>
                       <div className="pc-asin-line">
                         <AsinChip asin={c.asin} url={`https://www.amazon.co.uk/dp/${c.asin}`} />
@@ -1998,6 +2028,10 @@ function ProductCardView({
                             return <span className={`pc-chip${same ? " ok" : " warn"}`}><b>Size</b> {dimText}{same ? " · same as yours" : ` · yours is ${lengthText(result.title) || result.size}`}</span>;
                           }
                           if (isSingleSize(result.size) && !/\d\s*(?:ml|cl|l|ltr|litres?|g|kg|oz|cm|mm)\b/i.test(title)) return <span className="pc-chip ok" title="Your size is one item: the number of items is shown as the Pack"><b>Size</b> single item · same as your {result.size}</span>;
+                          if (multipackOf(result.size || "")) {
+                            const u = k.amazonPack, known = !!o.units || titleReadOf(result, candidate).sure || !!candidate.ai;
+                            return <span className={`pc-chip${known ? " ok" : ""}`}><b>Size</b> {!known ? `${amazonSizeText(title)} · yours is ${result.size}` : u === 1 ? `same as your ${result.size}` : `${u} × your ${result.size}`}</span>;
+                          }
                           const n = supplierCount(result.size || ""), p = n ? amazonPieces(title) : 0, per = p && k.amazonPack > 1 && p % k.amazonPack === 0 ? p / k.amazonPack : p;
                           // say what the size is in your units (owner, 24 Dec 2026: "12 Rolls · same as your 4pk" read as if 12 = 4)
                           const note = !n ? "" : p === n ? ` · same as your ${result.size}` : per === n && k.amazonPack > 1 ? ` = ${k.amazonPack} × your ${result.size}`
@@ -2060,9 +2094,9 @@ function ProductCardView({
                           title={c.net >= minProfit - 1e-9 && !k.tooGood && !brandConfirmed(candidate) ? "Not counted as profitable until the brand on its Amazon page is checked (check now)" : undefined}>
                           {k.tooGood ? "check the price" : c.net >= minProfit - 1e-9 ? (brandConfirmed(candidate) ? "profit" : "profit · check brand") : c.net > 0 ? "low profit" : "not profitable"}</span>
                         </div>
-                        <span>{k.mode === "unit" ? "per unit" : "per pack"} · margin {pc(c.margin)} · ROI {pc(c.roi)}</span>
+                        <span title={k.modeText}>pack of {k.packUsed} · margin {pc(c.margin)} · ROI {pc(c.roi)}</span>
                         {k.tooGood ? (
-                          <span className="pc-toogood" onClick={(e) => e.stopPropagation()} title={`A profit of ${gbp(HIGH_PROFIT)} or more is often one seller's inflated price. Counted as Not profitable until you check the price on Amazon and mark it OK.`}>
+                          <span className="pc-toogood" onClick={(e) => e.stopPropagation()} title={`A profit of ${gbp(HIGH_PROFIT)} or more is often one seller's inflated price. Not counted as profitable until you check the price on Amazon and mark it OK.`}>
                             Too good? Check the price{onPriceOk ? <> · <button type="button" className="pc-linkbtn" onClick={() => onPriceOk(candidate.asin, true)}>Price is OK</button></> : null}
                           </span>
                         ) : c.net >= HIGH_PROFIT - 1e-9 && isPriceOk(result, candidate) ? (
@@ -3165,6 +3199,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
     if (known) {
       let s = src, m: ColumnMapping = { ...guess, ...fromChoice(src, known) } as ColumnMapping;
       m.ean ??= NOT_CHOSEN;
+      m.weight ??= guess.weight; // choices saved before the weight was read from the file (26 Dec 2026)
       for (const [f] of OFFER_FIELDS) { // "typed" columns are the app's own: added again when this copy of the file has none
         const was = known.fields[f];
         if (m[f] === null && was && was !== "none" && was.h.endsWith(TYPED)) [s, m] = typeColumn(s, m, f);
@@ -3187,7 +3222,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
   function fillAllButPrice() {
     if (!source || !mapping) return;
     const [src, g] = readOfferFile(source);
-    applyMapping(src, { ...mapping, title: mapping.title ?? g.title, size: mapping.size ?? g.size, pack: mapping.pack ?? g.pack, brand: mapping.brand ?? g.brand,
+    applyMapping(src, { ...mapping, title: mapping.title ?? g.title, size: mapping.size ?? g.size, pack: mapping.pack ?? g.pack, brand: mapping.brand ?? g.brand, weight: mapping.weight ?? g.weight,
       ean: mapping.ean === NOT_CHOSEN ? g.ean ?? NOT_CHOSEN : mapping.ean });
   }
 
@@ -3238,6 +3273,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
     if (!fileAll.length) return;
     photoFound.current.forEach((k) => photoTried.current.delete(k)); // the cards start again without them
     photoFound.current.clear();
+    brandsAsked.current.clear(); // the listings come without their brands
     // Fast Load file (owner, 24 Dec 2026: "faster file loading that never slows down the PC"): first only WHICH products
     // were searched and when (tiny), so the page shows at once; then the saved results themselves, the page you land on
     // first, the rest in the background 100 at a time. Only one page of cards is ever drawn.
@@ -3435,7 +3471,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
     if (field === "ean" && value === null) return;
     // "Not in my file" on a required column: a typed column (one box per row). The price type follows the column's name
     // only when the name says it; else you choose it.
-    if (offers && value === NOT_IN_FILE && field !== "ean") { applyMapping(...typeColumn(source, mapping, field as OfferField)); return; }
+    if (offers && value === NOT_IN_FILE && field !== "ean" && field !== "weight") { applyMapping(...typeColumn(source, mapping, field as OfferField)); return; }
     applyMapping(source, { ...mapping, [field]: value, ...(offers && field === "cost" ? { costIs: costBasis(source.headers[value ?? -1]) } : {}) });
   }
   // Extra columns in product info: only what the cards show changes, so results are neither reloaded nor searched again
@@ -4072,11 +4108,47 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
     fetch("/api/seller-checks", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "put", items }) }).catch(() => {});
   }
 
+  // Saved brand checks, up to 1,000 listings a request (the server's limit). Before 26 Dec 2026 only the first 1,000 of a
+  // file were asked for: the rest were read from Amazon again or showed "Brand not checked yet".
+  async function savedSellerInfo(asins: string[]): Promise<Record<string, SellerInfo>> {
+    const parts: string[][] = [], out: Record<string, SellerInfo> = {};
+    for (let i = 0; i < asins.length; i += 1000) parts.push(asins.slice(i, i + 1000));
+    for (let i = 0; i < parts.length; i += 4) {
+      await Promise.all(parts.slice(i, i + 4).map(async (part) => {
+        try {
+          const j = await fetch("/api/seller-checks", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "get", asins: part }) }).then((r) => r.json());
+          if (j && j.ok) Object.assign(out, j.checks || {});
+        } catch { /* no database: the pages are read */ }
+      }));
+    }
+    return out;
+  }
+  // As soon as a file is loaded, the brands checked before are put on ALL its listings, Other sizes and Other variants too,
+  // with or without the extension (owner, 26 Dec 2026: "reloaded and again asking for a brand check"). Nothing is read
+  // from Amazon until this is done.
+  const brandsAsked = useRef<Set<string>>(new Set());
+  const brandsLoading = useRef(false);
+  const [brandsTick, setBrandsTick] = useState(0);
+  useEffect(() => {
+    if (bgLoading || brandsLoading.current) return;
+    const ask = new Set<string>();
+    for (const r of results) {
+      if (r.status === "pending" || r.savedLoading) continue;
+      for (const x of [...r.candidates, ...(r.otherSizes ?? [])]) if (x.asin && !x.sellerChecked && !brandsAsked.current.has(x.asin)) ask.add(x.asin);
+    }
+    if (!ask.size) return;
+    brandsLoading.current = true;
+    ask.forEach((a) => brandsAsked.current.add(a));
+    const token = loadToken.current;
+    void savedSellerInfo([...ask]).then((info) => { if (token === loadToken.current) applySellerInfo(info); else ask.forEach((a) => brandsAsked.current.delete(a)); })
+      .finally(() => { brandsLoading.current = false; setBrandsTick((t) => t + 1); });
+  }, [results, bgLoading, brandsTick]);
+
   // Private label (owner, 8 Dec 2026): after a search, the product page of every listing that makes money (profitable
   // or low profit) is read once for its brand and sellers; private-label listings are then left out. Saved in Neon.
   useEffect(() => { runningRef.current = isRunning; }, [isRunning]);
   useEffect(() => {
-    if (isRunning || !extVersion || sellerBusy.current || !dictionaryReady() || bgLoading) return;
+    if (isRunning || !extVersion || sellerBusy.current || !dictionaryReady() || bgLoading || brandsLoading.current) return;
     // Brand / seller reading needs extension 1.6.8 or newer (owner, 9 Dec 2026)
     if (!versionAtLeast(extVersion, "1.6.8")) return; // too old to read brands: see oldExtension below
     const todo: string[] = [], laterOthers: string[] = [], matchAsins = new Set<string>();
@@ -4111,11 +4183,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
     void (async () => {
       let stopped = "";
       try {
-        let saved: Record<string, SellerInfo> = {};
-        try {
-          const j = await fetch("/api/seller-checks", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "get", asins }) }).then((r) => r.json());
-          if (j && j.ok) saved = j.checks || {};
-        } catch { /* no database: read the pages */ }
+        const saved = await savedSellerInfo(asins);
         applySellerInfo(saved);
         const bulletsToo = versionAtLeast(extVersion, "1.8.8");
         const rest = asins.filter((a) => !saved[a] || (needSize.current.has(a) && (!saved[a].hasSize || (bulletsToo && saved[a].bullets === undefined))));
@@ -4147,7 +4215,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
       }
     })();
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [results, isRunning, extVersion, regalCosts, profitSettings, titleTick, bgLoading]);
+  }, [results, isRunning, extVersion, regalCosts, profitSettings, titleTick, bgLoading, brandsTick]);
 
   // "Read product pages" on Other sizes (owner, 11 Dec 2026): size, number of items and price from each product page,
   // 5 at a time; saved in Neon so each listing is read once
@@ -4167,11 +4235,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
   async function checkBrands(asins: string[]): Promise<Record<string, string>> {
     const all = (why: string) => Object.fromEntries(asins.map((a) => [a, why]));
     if (!versionAtLeast(extVersion, "1.6.8")) return all("install the latest Chrome extension");
-    let saved: Record<string, SellerInfo> = {};
-    try {
-      const j = await fetch("/api/seller-checks", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "get", asins }) }).then((r) => r.json());
-      if (j && j.ok) saved = j.checks || {};
-    } catch { /* read the pages */ }
+    const saved = await savedSellerInfo(asins);
     applySellerInfo(saved);
     const rest = asins.filter((a) => !saved[a]), errors: Record<string, string> = {};
     for (let i = 0; i < rest.length; i += 5) {
@@ -4191,11 +4255,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
 
   async function readOtherPages(asins: string[]) {
     if (!versionAtLeast(extVersion, "1.8.0")) { setErrorMessage("Reading sizes from product pages needs the Chrome extension 1.8.0: install it, reload it in chrome://extensions, then reload this page."); return; }
-    let saved: Record<string, SellerInfo> = {};
-    try {
-      const j = await fetch("/api/seller-checks", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "get", asins }) }).then((r) => r.json());
-      if (j && j.ok) saved = j.checks || {};
-    } catch { /* read the pages */ }
+    const saved = await savedSellerInfo(asins);
     applySellerInfo(saved);
     const rest = asins.filter((a) => !saved[a]?.hasSize);
     for (let i = 0; i < rest.length; i += 5) {
@@ -4667,7 +4727,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
                 <button type="button" aria-pressed={listingFilter === "profitable"} onClick={() => setListingFilter("profitable")}>Profitable</button>
                 <button type="button" aria-pressed={listingFilter === "all"} onClick={() => setListingFilter("all")}>All</button>
               </div>
-              <span className="side-muted">{results.filter((r, i) => r.status !== "pending" && profitableFlags[i]).length} of {results.length} products have a profitable match ({gbp(minProfitOf(profitSettings))}+ per unit)</span>
+              <span className="side-muted">{results.filter((r, i) => r.status !== "pending" && profitableFlags[i]).length} of {results.length} products have a profitable match ({gbp(minProfitOf(profitSettings))}+ gross profit)</span>
               <strong className="side-label">Google Sheet</strong>
               <SheetSaver rows={() => sheetRowsFor(results, source, profitSettings, regalCosts, regalSheet, offers ? (uploadedFile?.name || source?.fileName || "offer file") : "")} savedKeys={savedKeys} onSaved={(keys) => { markSaved(keys); noteReviewed(keys); }}
                 anyTicked={results.some((r) => !!r.selectedCandidateKeys?.length)} onClearTicks={clearTicks} onDone={untick}
@@ -4760,6 +4820,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
                 <ColumnSelect ask field="ean" label="EAN / barcode" required source={source} value={mapping.ean} onChange={updateMapping} />
                 <ColumnSelect field="brand" label="Brand (else read from the title)" source={source} value={mapping.brand} onChange={updateMapping} />
                 <ColumnSelect field="image" label="Photo" source={source} value={mapping.image} onChange={updateMapping} />
+                <ColumnSelect field="weight" label="Weight of the whole pack (kg)" source={source} value={mapping.weight === NOT_IN_FILE ? null : mapping.weight ?? null} onChange={(f, v) => updateMapping(f, v ?? NOT_IN_FILE)} />
               </div>
               <InfoColumns source={source} info={mapping.info ?? []} onChange={setInfoColumns} />
             </section>

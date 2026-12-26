@@ -92,3 +92,40 @@ export function specConflicts(supplierTitle: string, amazonTitle: string): strin
   }
   return out;
 }
+
+// Kind of product or packing (owner, 26 Dec 2026: "if the title mentions its packing type like rolls, sachet, bag it should
+// be compared with similar ones; don't make it too strict"). Only a clear disagreement counts: both sides name a kind and
+// they have none in common. Boxes, bottles, tubs and packs say nothing about the product and are left out.
+const KINDS: Array<[string, RegExp]> = [
+  ["sachet / bag / liner", /\b(?:sachets?|satchets?|pouch(?:es)?|bags?|sacks?|sacs?|liners?)\b/i],
+  ["roll", /\brolls?\b(?!\s*-?\s*on\b)/i],
+  ["refill / plug-in", /\b(?:refills?|plug\s*-?\s*ins?)\b/i],
+  ["candle", /\bcandles?\b/i],
+  ["diffuser", /\bdiffusers?\b/i],
+  ["block", /\bblocks?\b/i],
+  ["beads", /\bbeads?\b/i],
+  ["soap bar", /\b(?:soap\s+bars?|bars?\s+(?:of\s+)?soap|bar\s+soap)\b/i],
+  ["wipes / cloths", /\b(?:wipes?|cloths?)\b/i],
+  ["sponge / scourer / pad", /\b(?:sponges?|scourers?|scouring|pads?)\b/i],
+];
+export const kindsOf = (text: string) => KINDS.filter(([, re]) => re.test(text || "")).map(([k]) => k);
+/** The kinds this product comes in when its own title names none ("PERFECT SCENTS 3 SCENTS COTTON FRESH", size "3 SCENTS"):
+ *  read from the Amazon results that show your size in words ("3 Scents Air Freshener Refill"), when at least two do and
+ *  most of them name a kind. */
+export function expectedKinds(supplierTitle: string, supplierSize: string, amazonTitles: string[]): string[] {
+  const own = kindsOf(`${supplierTitle} ${supplierSize}`);
+  if (own.length) return own;
+  const s = (supplierSize || "").trim().toLowerCase().match(/^(\d+)\s*([a-z]{4,}?)s?$/);
+  if (!s || /^(?:pack|piece|count|each)$/.test(s[2])) return [];
+  const re = new RegExp(`\\b${s[1]}\\s*-?\\s*${s[2]}s?\\b`, "i");
+  const like = [...new Set(amazonTitles.filter((t) => re.test(t)))].map(kindsOf);
+  return like.length >= 2 && like.filter((k) => k.length).length * 2 > like.length ? [...new Set(like.flat())] : [];
+}
+// Not a disagreement: a Dishmatic refill IS a sponge (seen in the real results, 26 Dec 2026)
+const SAME_KIND: Array<[string, string]> = [["refill / plug-in", "sponge / scourer / pad"]];
+const sameKind = (a: string, b: string) => a === b || SAME_KIND.some(([x, y]) => (a === x && b === y) || (a === y && b === x));
+/** "sachet / bag · yours is refill / plug-in", or "" */
+export function kindConflict(expected: string[], amazonTitle: string): string {
+  const theirs = kindsOf(amazonTitle);
+  return expected.length && theirs.length && !theirs.some((k) => expected.some((e) => sameKind(e, k))) ? `${theirs.join(" + ")} · yours is ${expected.join(" / ")}` : "";
+}

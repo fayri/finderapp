@@ -102,8 +102,12 @@ Last updated 25 Dec 2026 (supplier's product search link, products without a rea
    - Spec conflicts (ply, 2in1, SPF, bio/non-bio, soft/medium/hard) make a variant.
    - **Other model:** a naming word of yours is missing (TWISTER) and the listing names its own model right after the brand (ZigZag, Max White). Descriptive words (colours, original, new, flushable, …) are never model names.
    - Trade and material words (professional, metal, liquid, glass, …) are never model names either (25 Dec 2026, Brasso).
+   - **Kind of product or packing (26 Dec 2026, `src/lib/specs.ts`):** sachet / bag / liner, roll, refill / plug-in, candle, diffuser, block, beads, soap bar, wipes / cloths, sponge / scourer / pad. A listing is a variant only when both sides name a kind and share none (sachets for a plug-in refill). Not strict: a listing naming no kind stays; boxes, bottles, tubs and packs are ignored; a refill may be a sponge (Dishmatic).
+     - When the supplier title names no kind ("PERFECT SCENTS 3 SCENTS"), it is read from the results that show the size in words ("3 Scents ... Refill"), when at least two do.
+     - Checked on 23,774 saved listings of the Regal list: about 50 flagged.
    - Variants go to **Other variants**.
    - **A listing already on the Google Sheet is never moved out of the matches by a rule**; only the owner's "Move to…" moves it.
+   - **Saved brand checks** (`seller_checks`, 30 days) are put on ALL listings of a file as soon as it is loaded, Other sizes and Other variants too, 1,000 listings a request, before anything is read from Amazon (26 Dec 2026; before, only the first 1,000 were asked for).
    - **Brand check in Other sizes and Other variants (26 Dec 2026):** "Check brand" on each listing and "Check brands (N)" for up to 20 at once, before "Add as a match". It reads the Amazon page (or the saved check). A private label leaves the tab and goes to **Private label**, with "Keep" as usual; the others show the brand. A line says how many were fine, private label or not read.
 4. **Owner overrides win:** the "Move to…" dropdown on each listing (Other sizes / Other variants / Not this product) is saved per EAN+ASIN with an undo, and "Add as a match" brings any listing back.
 5. A close Other size (title ≥ 66%) whose title shows no size has its product page read; if the page shows your size, it becomes a match.
@@ -123,6 +127,9 @@ Last updated 25 Dec 2026 (supplier's product search link, products without a rea
   - twin/triple, word numbers
   - It says whether it is **sure**; two different counts = not sure.
   - Supplier size SINGLE / 1 / each = one item.
+- **Multipack sizes (26 Dec 2026; "2x45g", "2x100g", "4x90g": about 40 Regal products):** one unit is the WHOLE multipack. "2 x 100g" or "Twin Pack" = 1, "24 x 45g" = 12, "3 Twin Pack, 6 x 100g" = 3, "Pack 3 x 4 Stickers" for 4x12g = 3.
+  - Order: typed by the owner, the title when sure, the AI, the product page's items (2 items = 1 unit). The page is last because it may count pieces or packs.
+  - "Pack of 6 ... 45g" can be 6 pieces or 6 twin packs: not sure, so the AI or the owner decides.
 - **AI title reader (`/api/ai-read`):** tries Gemini → OpenAI → Claude (`AI_ORDER`), with cooldowns per provider; usage is logged in `ai_usage` and shown as "AI today".
   - It is used **only** when size/pack match 100% and title words ≥ 50%, the title reader is unsure (after the product page is read) or the title words say variant/mixed/gift set.
   - **Only the page being viewed (25 Dec 2026):** the AI reads the 50 products of the page shown, never the rest of the file. It waits 2 seconds on a page first (paging through costs nothing) and stops when the page is left or another file is loaded. Answers are kept, so a listing is paid for once.
@@ -138,8 +145,13 @@ Last updated 25 Dec 2026 (supplier's product search link, products without a rea
 ## 7. Profit (sellerassistant.app method, FBM, Pro seller)
 
 - **Selling price:** lowest new offer (Buy Box shown small); the owner can type a price.
-- **Same pack** (Amazon pack = supplier pack): listing price against the supplier pack price. Shipping and packaging slab for the weight of all pieces in the listing.
-- **Per unit** (packs differ): Amazon price / Amazon pack against the supplier unit cost. Shipping and packaging at the FULL slab rate for ONE unit's weight, never divided.
+- **The SMALLER pack is costed (26 Dec 2026):** pack used = min(Amazon pack, supplier pack). The owner looks for a product to sell in his own packing, not to copy Amazon's pack.
+  - Selling price = Amazon price ÷ Amazon pack × pack used. Product cost = supplier unit cost × pack used.
+  - Referral fee and VAT on that selling price. Shipping and packaging once, by the weight of that pack.
+  - Example: Amazon 3 at £7.99, supplier 12 at £8.15, 0.47 kg each: pack of 3, cost £2.04, referral £0.64, VAT £1.33, shipping £2.07, packaging £0.12, gross profit £1.79.
+  - Example: Amazon 12 at £24.00, supplier 6 at £4.08: pack of 6, selling price £12.00.
+  - This replaced "per unit" costing, which charged full shipping on one single unit.
+- **Labels:** every line of the working says Amazon, Supplier or Settings. The result is called **Gross profit** (the Google Sheet column stays "Net Profit", the script looks for that name).
 - **Referral:** round2(price × rate), minimum £0.25. Fee category per listing comes from the Amazon category, else the default.
   - Most 15%
   - Beauty/Health 8% to £10, then 15%
@@ -154,10 +166,10 @@ Last updated 25 Dec 2026 (supplier's product search link, products without a rea
   - Jewellery 20% to £225, then 5%
 - **VAT:** price/6, unrounded. The digital services fee (2% of referral) is off by default.
 - **Shipping / packaging slabs:** under 2 kg £2.07 + £0.12; 2–15 kg £2.70 + £0.35; over 15 kg £4.59 + £0.35.
-  - Weight: the file's weight per piece, else the Regal list, else estimated from the size.
-- **Net, margin, ROI and break-even** = (cost + packaging + shipping) / (1 − rate − 1/6). Only the shown figures are rounded.
+  - Weight: the file's Weight column (the whole supplier pack, ÷ pack = one piece; /offers reads it since 26 Dec 2026, chosen under "Match your columns"), else the Regal list, else estimated from the size.
+- **Gross profit, margin, ROI and break-even** = (cost + packaging + shipping) / (1 − rate − 1/6). Only the shown figures are rounded.
 - **Tabs per product:**
-  - **Profitable:** net ≥ "Profitable from" (default £0.50) AND the brand confirmed on the product page or added by the owner. Profitable listings whose brand is still unchecked are shown in this tab with an amber "PROFIT · CHECK BRAND" label and an orange stripe, and counted apart: "Profitable (1 + 1 to check)".
+  - **Profitable:** gross profit ≥ "Profitable from" (default £0.50) AND the brand confirmed on the product page or added by the owner. Profitable listings whose brand is still unchecked are shown in this tab with an amber "PROFIT · CHECK BRAND" label and an orange stripe, and counted apart: "Profitable (1 + 1 to check)".
   - **Rule for every tab:** its number is counted with the same test that fills the list.
   - **Low profit:** £0 to £0.50, yellow.
   - **Not profitable:** red.

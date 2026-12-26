@@ -4,6 +4,7 @@
 // "12 packs of 100 sheets", "12 x 10 rolls", "6 x 3 Vac Sacs", "(Pack of 3 Satchets)", "24 rolls (6 x 4)", "Twin pack".
 // Every number found is turned into the supplier's units; one answer = sure, two different answers = not sure (AI).
 import { lengthCount, timesToX } from "./pack-count";
+import { measures, type Measure } from "./unit-size";
 
 // counted: the text names a count (false = "one item" only because nothing was counted)
 export type TitleRead = { units: number; sure: boolean; why: string; counted: boolean };
@@ -26,7 +27,74 @@ export function supplierSizeOf(size: string): Size {
 
 type Signal = { units: number; why: string; weak?: boolean };
 
+/** A supplier size that is a multipack itself: "2x45g", "4 x 90g", "2X250ML" -> 2 / 4 pieces of that size in ONE unit. */
+export function multipackOf(size: string): { k: number; each: Measure } | null {
+  const m = timesToX(size || "").toLowerCase().trim().match(/^(\d+)\s*x\s*(\d.*)$/);
+  const each = m && +m[1] > 1 ? measures(m[2])[0] : undefined;
+  return m && each ? { k: +m[1], each } : null;
+}
+
+// Multipack sizes (owner, 26 Dec 2026: "fix the pack mismatch, it is very irritating"): Dettol 2x100g, Imperial Leather
+// 4x90g. "2 x 100g" on Amazon is ONE of yours, "24 x 45g" is 12 of your 2x45g, "6 x Twin Pack" is 6. What can mean
+// single pieces or whole multipacks ("Pack of 6 ... 45g") is not sure: the AI or your own eye decides.
+function readMultipack(title: string, { k, each }: { k: number; each: Measure }): TitleRead {
+  let t = ` ${timesToX(title).toLowerCase().replace(/[–—]/g, "-").replace(/\b\d+\s*-?\s*in\s*-?\s*\d+\b/g, " ").replace(/\b\d+(?:\.\d+)?\s*%/g, " ").replace(/\s+/g, " ")} `;
+  const yours = `${k} x your piece`;
+  const is = (text: string, value: number) => measures(text).some((m) => m.kind === each.kind && Math.abs(m.value - value) <= value * 0.05);
+  const take = (re: RegExp, use: (m: RegExpMatchArray) => boolean) => { t = t.replace(re, (...a) => (use(a as unknown as RegExpMatchArray) ? " ; " : a[0])); };
+  const M = `\\d+(?:[.,]\\d+)?\\s*(?:${MEASURE}|sheets?|shts?)\\b`;
+  const units: Array<[number, string]> = [], pieces: Array<[number, string]> = [], packs: Array<[number, string]> = [], times: Array<[number, string]> = [];
+  let named = "", single = false;
+  const count = (n: number, text: string, size: string) => {
+    if (is(size, each.value * k)) { units.push([n, text]); named = text; return true; } // "6 x 90g" for 2x45g
+    if (!is(size, each.value)) return false;
+    if (n === k) named = text; else pieces.push([n, text]);
+    return true;
+  };
+  // "3 x 4 x 100g", "3 x (4 x 100g)", "4 x 100g x 3"
+  take(new RegExp(`(\\d+)\\s*x\\s*\\(?\\s*(\\d+)\\s*x\\s*(${M})`, "g"), (m) => { if (!is(m[3], each.value)) return false; if (+m[2] === k) units.push([+m[1], m[0].trim()]); else if (+m[1] === k) units.push([+m[2], m[0].trim()]); else pieces.push([+m[1] * +m[2], m[0].trim()]); named = m[0].trim(); return true; });
+  take(new RegExp(`(\\d+)\\s*x\\s*(${M})\\)?\\s*x\\s*(\\d+)\\b`, "g"), (m) => { if (+m[1] !== k || !is(m[2], each.value)) return false; units.push([+m[3], m[0].trim()]); named = m[0].trim(); return true; });
+  take(new RegExp(`(\\d+)\\s*x\\s*(${M})`, "g"), (m) => count(+m[1], m[0].trim(), m[2]));
+  take(new RegExp(`(${M})\\s*x\\s*(\\d+)\\b`, "g"), (m) => count(+m[2], m[0].trim(), m[1]));
+  take(new RegExp(M, "g"), (m) => { if (is(m[0], each.value * k)) { named ||= m[0].trim(); return true; } if (is(m[0], each.value)) single = true; return true; });
+  // "Pack 3 x 4 Stickers", "12 x 2 Pack", "9 x 2 bars": packs of yours, no weight named
+  take(/\b(\d+)\s*x\s*(\d+)\b(?!\s*(?:cm|mm|in|inch)\b)/g, (m) => { if (+m[2] !== k) return false; units.push([+m[1], m[0].trim()]); named = m[0].trim(); return true; });
+  // "3 packs of 4" = 3 of your 4x...; "pack of 4", "4 pack", "4pk"; "3 x Dettol"
+  take(/\b(\d+)\s*(?:packs?|boxes|cases)\s+of\s+(\d+)\b/g, (m) => { if (+m[2] === k) { units.push([+m[1], m[0].trim()]); named = m[0].trim(); } else pieces.push([+m[1] * +m[2], m[0].trim()]); return true; });
+  const word = k === 2 ? /\b(?:twin|duo|double|dual)(?:\s*-?\s*packs?)?\b/g : k === 3 ? /\b(?:triple|trio)(?:\s*-?\s*packs?)?\b/g : k === 4 ? /\bquad(?:\s*-?\s*packs?)?\b/g : null;
+  if (word) take(word, (m) => { named ||= m[0].trim(); return true; });
+  take(new RegExp(`(?:^|[^\\d.,])(\\d+)\\s*x\\s+(?=[a-z;])`, "g"), (m) => { times.push([+m[1], m[0].trim()]); return true; });
+  take(/\b(?:multi-?pack|packs?|case|box|set|bundle|lot)\s*(?:of|-|:|\()\s*(\d+)\b/g, (m) => { packs.push([+m[1], m[0].trim()]); return true; });
+  take(/\b(\d+)\s*-?\s*(?:packs?|pk|pks|multi-?packs?)\b/g, (m) => { packs.push([+m[1], m[0].trim()]); return true; });
+  take(/\b(two|three|four|six|eight|ten|twelve)\s*-?\s*packs?\b/g, (m) => { packs.push([WORDS[m[1]], m[0].trim()]); return true; });
+  take(/(?:^|[^\d.a-z])x\s*(\d+)\b/g, (m) => { times.push([+m[1], m[0].trim()]); return true; });
+  take(new RegExp(`\\b(\\d+)\\s*(?:[a-z]+\\s+)?(?:${PIECE}|blocks?|soaps?|bottles?|tubes?)\\b`, "g"), (m) => { if (+m[1] % k === 0) pieces.push([+m[1], m[0].trim()]); return true; }); // "Max Flush 5 Rim Block": a name, not 5 pieces
+  const said = [...units, ...times, ...pieces, ...packs].map(([, w]) => w);
+  const done = (u: number, sure: boolean, why: string): TitleRead => ({ units: u, sure, counted: true, why });
+  const agree = (u: number, list: Array<[number, string]>) => list.every(([n]) => n === u || n === u * k || n === k);
+  const set = [...new Set(units.map(([n]) => n))];
+  if (set.length) return done(set[0], set.length === 1 && agree(set[0], [...times, ...pieces, ...packs]), `${units.map(([, w]) => w).join("; ")} = ${set[0]} of your ${yours}`);
+  const p = [...new Set(pieces.map(([n]) => n))].filter((n) => n !== k);
+  if (p.length) {
+    const whole = p[0] % k === 0, u = whole ? p[0] / k : Math.max(1, Math.round(p[0] / k));
+    return done(u, whole && p.length === 1 && agree(u, [...times, ...packs]), whole ? `${pieces.map(([, w]) => w).join("; ")} = ${u} x your ${k}` : `${p[0]} pieces are not whole packs of your ${k}`);
+  }
+  if (pieces.length) named ||= pieces[0][1]; // "4 bars" for 4x90g
+  const all = [...new Set([...times, ...packs].map(([n]) => n))];
+  if (named) {
+    if (times.length === 1 && agree(times[0][0], packs)) return done(times[0][0], true, `${times[0][1]} of ${named}`); // "2 x Dettol ... Twin Pack"
+    const more = all.filter((n) => n !== k);
+    if (!more.length) return done(1, !(packs.length && word && /twin|duo|triple|trio|quad/.test(named) && /\bof\b/.test(packs[0][1])), `${named}: one of your units`);
+    return done(more[0], more.length === 1, `${more[0]} packs of ${named}`);
+  }
+  if (all.length === 1 && all[0] === k) return done(1, true, `${said[0]}: one of your units`);
+  if (all.length) return done(all[0], false, `${said.join("; ")}: single pieces or packs of ${k}?`);
+  return { units: 1, sure: false, counted: false, why: single ? `one piece, or one of your ${k}-packs?` : `no count in the title (your unit is a pack of ${k})` };
+}
+
 export function readTitle(title: string, supplierSize: string): TitleRead {
+  const multi = multipackOf(supplierSize);
+  if (multi) return readMultipack(title, multi);
   const sup = supplierSizeOf(supplierSize);
   const n = sup.kind === "count" ? sup.n : 0;
   let t = " " + timesToX(title).toLowerCase().replace(/[–—]/g, "-").replace(/\s+/g, " ") + " ";

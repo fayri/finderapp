@@ -64,6 +64,7 @@ for each Amazon listing, how many of the SUPPLIER'S UNITS one Amazon listing (on
 
 The supplier's size says what ONE supplier unit is:
 - a volume or weight ("185ml", "500g", "1L"): one unit = one item of that size;
+- a multipack ("2x45g", "4 x 90g"): one unit = the WHOLE multipack. "2 x 45g" or "Twin Pack" = 1 unit, "24 x 45g" = 12;
 - a count ("3pk", "15's", "10 pack"): one unit = one pack holding that many pieces (sachets, bags, sponges, rolls...).
 The supplier's "pack" (case size) does NOT matter here: ignore it.
 

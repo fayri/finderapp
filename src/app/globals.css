@@ -2886,3 +2886,8 @@ a.row-note { display: inline-flex; align-items: center; gap: 2px; font-size: 11p
 .pc-find { margin: 6px 0 0; font-size: 13px; color: #475569; }
 .pc-find a, .pc-note a { color: #2563eb; }
 .finder-side .offer-site small.ok-text { color: #15803d; }
+/* Where a figure comes from (owner, 26 Dec 2026) */
+.pc-from { display: inline-block; min-width: 62px; margin-right: 8px; padding: 1px 6px; border-radius: 5px; font-size: 11px; font-weight: 700; text-align: center; background: #e2e8f0; color: #475569; }
+.pc-from.amazon { background: #ffedd5; color: #9a3412; }
+.pc-from.supplier { background: #dbeafe; color: #1e40af; }
+.pc-breakdown td:last-child { white-space: nowrap; padding-left: 10px; }

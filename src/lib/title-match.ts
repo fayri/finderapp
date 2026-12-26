@@ -1,4 +1,4 @@
-import { specConflicts } from "@/lib/specs";
+import { kindConflict, specConflicts } from "@/lib/specs";
 // Supplier title words vs an Amazon title (owner, 8 Dec 2026): every real word of the supplier's title should be in the
 // Amazon listing, and a listing that names ANOTHER variant of the same brand (Foxy "Pure Soft" for the supplier's
 // "Love the Bee", Zoflora "Country Garden" for "Lemon Zing") is a different product.
@@ -18,6 +18,7 @@ export interface TitleMatch {
   important: string[]; // the words that decide a close match for this product (see importantWords)
   missingImportant: string[];
   giftSet: boolean; // a gift set / box / hamper while the supplier's product is not
+  kind: string; // another kind of product or packing: "sachet / bag · yours is refill / plug-in" (lib/specs)
   specs: string[]; // specs that disagree: "3-ply · yours is 2-ply", "bio · yours is non-bio" (lib/specs)
   found: string[]; // supplier words seen in the Amazon title (lower case, as in the supplier title)
   hits: string[]; // the Amazon title words they matched (for highlighting)
@@ -178,7 +179,7 @@ export function plyOf(text: string): number | null {
 
 const GIFT = /\bgift\s*(?:set|box|pack|hamper)s?\b|\bhampers?\b/i;
 
-export function matchTitle(supplierTitle: string, brand: string, amazonTitle: string, variants?: VariantIndex, important: string[] = []): TitleMatch {
+export function matchTitle(supplierTitle: string, brand: string, amazonTitle: string, variants?: VariantIndex, important: string[] = [], kinds: string[] = []): TitleMatch {
   const brandWords = new Set(words(brand || (supplierTitle || "").split(/\s+/)[0] || ""));
   const supplierWords = [...new Set(words(supplierTitle))];
   const amazonWords = words(amazonTitle);
@@ -234,7 +235,9 @@ export function matchTitle(supplierTitle: string, brand: string, amazonTitle: st
   const specs = specConflicts(supplierTitle, amazonTitle);
   if (specs.length) label = "variant";
   if (otherModel) label = "variant";
-  return { label, found, hits, missing, otherVariant, important, missingImportant, giftSet, specs, otherModel };
+  const kind = kindConflict(kinds, amazonTitle);
+  if (kind) label = "variant";
+  return { kind, label, found, hits, missing, otherVariant, important, missingImportant, giftSet, specs, otherModel };
 }
 
 /** Split an Amazon title into parts, marking the words that matched the supplier's title (for bold highlighting). */
