@@ -122,22 +122,37 @@ export function sizeUnderstood(size: string): boolean {
   return new RegExp(`^(?:${PACK_WORDS}|small|medium|large|ex large|extra large|giant|jumbo|mini|xl|xxl)$`).test(z);
 }
 
+/** Units of a typed size when it is your size or a whole number of them (within 3%: 3 oz = 85 g), else null: Size is a
+ *  filter, so "100g" for your 2x45g is another size (owner, 26 Dec 2026). */
+export function wholeUnits(units: number | null): number | null {
+  if (units == null) return null;
+  const n = Math.round(units);
+  return n >= 1 && Math.abs(units - n) <= n * 0.03 ? n : null;
+}
+
 /** How many of the supplier's units a size typed for a listing holds (owner, 24 Dec 2026: "12 rolls" for a 4pk = 3,
  *  "500ml" for 250ml = 2, "2 x 250g" for 250g = 2, "6" for SINGLE = 6). null when the size can't be read against yours. */
+const NUMBER_WORDS: Array<[RegExp, string]> = [[/\bsingle\b/g, "1"], [/\b(?:twin|double|duo|pair|two)\b/g, "2"], [/\b(?:triple|trio|three)\b/g, "3"], [/\b(?:quad|four)\b/g, "4"]];
 export function unitsFromSize(listingSize: string, supplierSize: string): number | null {
-  const t = String(listingSize || "").toLowerCase().replace(/×/g, "x").trim();
+  // "twin", "Twin pack", "triple" (owner, 26 Dec 2026: "I am trying to set 2 or TWIN, but it is not accepting")
+  const t = NUMBER_WORDS.reduce((x, [re, n]) => x.replace(re, n), String(listingSize || "").toLowerCase().replace(/×/g, "x")).trim();
   if (!t) return null;
   const round = (x: number) => (Number.isFinite(x) && x > 0 ? Math.round(x * 1000) / 1000 : null);
   const mine = measures(supplierSize)[0];
   if (mine) {
-    const nx = t.match(/(\d+)\s*x\s*(\d+(?:[.,]\d+)?\s*[a-z. ]+)/) || t.match(/(\d+(?:[.,]\d+)?\s*[a-z. ]+?)\s*x\s*(\d+)\b/);
-    let total = 0;
-    if (nx) {
-      const a = /^\d+$/.test(nx[1]) ? +nx[1] : +nx[2], m = measures(/^\d+$/.test(nx[1]) ? nx[2] : nx[1]).find((x) => x.kind === mine.kind);
-      if (m) total = a * m.value;
-    }
-    if (!total) { const m = measures(t).find((x) => x.kind === mine.kind); if (m) total = m.value; }
-    return total ? round(total / mine.value) : null;
+    // everything in it: "12 x 2 x 45g", "250g x 2"; yours too ("2x45g" = 90g, not 45g)
+    const totalOf = (text: string): number => {
+      const z = text.toLowerCase().replace(/×/g, "x");
+      const lead = z.match(/^\D*((?:\d+\s*x\s*)+)(?=\d)/), tail = z.match(/[a-z.]\s*x\s*(\d+)\s*(?:packs?|pk|pcs?|pieces?)?$/);
+      const m = measures(lead ? z.slice(lead[0].length) : tail ? z.slice(0, tail.index! + 1) : z).find((x) => x.kind === mine.kind);
+      return m ? m.value * (lead?.[1].match(/\d+/g) ?? (tail ? [tail[1]] : [])).reduce((a, n) => a * +n, 1) : 0;
+    };
+    const total = totalOf(t), own = totalOf(supplierSize) || mine.value;
+    if (total) return round(total / own);
+    // a number of pieces only, against "2x45g": 2 pieces = one of yours, 24 = 12; against "500ml": 2 = two of yours
+    const only = t.match(/^(?:(?:pack|box|set|case)\s+of\s+)?(\d+)\s*(?:x|-?\s*(?:packs?|pk|pcs?|pieces?|items?|blocks?|count|ct|units?|'?s))?$/);
+    const each = +(String(supplierSize || "").toLowerCase().replace(/×/g, "x").match(/(\d+)\s*x\s*\d/)?.[1] ?? 1) || 1;
+    return only ? round(+only[1] / each) : null;
   }
   const n = countOf(supplierSize) || (/^\s*$/.test(supplierSize || "") ? 1 : 0);
   if (!n) return null;
