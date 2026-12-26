@@ -76,7 +76,13 @@ const SOFT = new Set([
   "glass", "wood", "wooden", "leather", "liquid", "solid", "concentrate", "concentrated",
 ]);
 const lettersOnly = (s: string) => (s || "").toLowerCase().replace(/[^a-z0-9]/g, "");
-const stem = (w: string) => (w.length > 4 ? w.replace(/(ies)$/, "y").replace(/(es|s)$/, "") : w);
+const stemOf = (w: string) => (w.length > 4 ? w.replace(/(ies)$/, "y").replace(/(es|s)$/, "") : w);
+const stems = new Map<string, string>(); // the same words come back in every title: each is worked out once
+const stem = (w: string) => {
+  let s = stems.get(w);
+  if (s === undefined) { if (stems.size > 50000) stems.clear(); s = stemOf(w); stems.set(w, s); }
+  return s;
+};
 const swapZ = (w: string) => (w.includes("iz") ? w.replace("iz", "is") : w.replace("is", "iz"));
 
 function words(text: string): string[] {
@@ -195,11 +201,21 @@ export function matchTitle(supplierTitle: string, brand: string, amazonTitle: st
   // Another product of the same brand whose distinctive words (not in this title) are ALL in the listing.
   const mine = new Set(supplierWords.map(stem));
   const other = new Set<string>();
+  // Each word is looked up once: a brand can have hundreds of products that share their words.
+  const seen = new Map<string, "skip" | "in" | "out">();
+  const look = (w: string) => {
+    let v = seen.get(w);
+    if (!v) {
+      const own = w.length >= 3 && !mine.has(stem(w)) && !brandWords.has(w) && !STOP.has(w) && !CODES.has(w) && !GENERIC.has(w) && !GENERIC.has(stem(w));
+      const kind = own ? kindOf(w, brandWords) : "short";
+      v = kind === "short" ? "skip" : findWord(w, kind, amazonWords, amazonCompact) ? "in" : "out";
+      seen.set(w, v);
+    }
+    return v;
+  };
   for (const sib of variants?.get(lettersOnly((supplierTitle || "").split(/\s+/)[0] || "")) ?? []) {
-    const own = sib.filter((w) => w.length >= 3 && !mine.has(stem(w)) && !brandWords.has(w) && !STOP.has(w) && !CODES.has(w)
-      && !GENERIC.has(w) && !GENERIC.has(stem(w)) && kindOf(w, brandWords) !== "short");
-    if (!own.length) continue;
-    if (own.every((w) => findWord(w, kindOf(w, brandWords), amazonWords, amazonCompact))) own.forEach((w) => other.add(w));
+    if (sib.some((w) => look(w) === "out")) continue;
+    for (const w of sib) if (look(w) === "in") other.add(w);
   }
   const otherVariant = [...other];
   // Another model: a naming word of the supplier's title is missing, and the listing has its own naming word within

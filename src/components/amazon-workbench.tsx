@@ -1470,9 +1470,9 @@ const showUnder = (f: ListingFilter, k: ListingProfit, min: number) =>
 
 // How good a product is, for the order of the products (owner, 26 Dec 2026: "profitable products on top, then others"):
 // group 0 = profitable, 1 = to check (the price or the brand), 2 = low profit, 3 = the rest; best = its highest gross profit
-type ProductRank = { group: number; best: number };
+type ProductRank = { group: number; best: number; kg?: number }; // kg: the weight it was worked out with
 function productRank(result: AmazonMatchRow, sup: SupplierCost, s: ProfitSettings): ProductRank {
-  const min = minProfitOf(s), out: ProductRank = { group: 3, best: -Infinity };
+  const min = minProfitOf(s), out: ProductRank = { group: 3, best: -Infinity, kg: sup.unitKg };
   for (const c of brandAndSizeMatches(result)) {
     const k = listingProfit(result, c, sup, s);
     if (!k.calc) continue;
@@ -2854,6 +2854,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
     return () => window.clearTimeout(t);
   }, [fileId, results]);
   const imageTried = useRef(new Set<string>());
+  const [imageTick, setImageTick] = useState(0);
   const [regalSheet, setRegalSheet] = useState<RegalSheet | null>(null);
   // Default: only products (and listings) that make a profit (owner, 3 Dec 2026); "All" shows everything.
   const [listingFilter, setListingFilter] = useState<ListingFilter>("profitable");
@@ -2895,6 +2896,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
   const [productOrder, setProductOrder] = useState<ProductOrder>(() => { try { const v = window.localStorage.getItem("finder.productOrder"); return v === "profitable" || v === "highest" ? v : "file"; } catch { return "file"; } });
   const [orderRank, setOrderRank] = useState<Map<number, number> | null>(null);
   const orderWanted = useRef(true);
+  const orderPicked = useRef<ProductOrder | null>(null); // the order you picked last
   const [orderAsk, setOrderAsk] = useState(0);
   const ordered = React.useMemo(() => (orderRank ? results.map((r, i) => [r, orderRank.get(r.rowNumber) ?? 1e6 + i] as const).sort((a, b) => a[1] - b[1]).map(([r]) => r) : results), [results, orderRank]);
   const [savedKeys, setSavedKeys] = useState<Set<string>>(() => {
@@ -4193,7 +4195,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
     Promise.all(todo.map(async (r) => [r.ean, r.regalImageUrl, await findSupplierImage(r, regalCosts)] as const)).then((found) => {
       if (!live) return;
       const hits = found.filter((f) => f[2]);
-      if (!hits.length) { setResults((cur) => [...cur]); return; } // re-run for the next batch
+      if (!hits.length) { setImageTick((n) => n + 1); return; } // the next batch, without redrawing the list
       setResults((cur) => cur.map((row) => {
         const hit = hits.find((f) => f[0] === row.ean && f[1] === row.regalImageUrl);
         if (!hit || !hit[2]) return row;
@@ -4203,7 +4205,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
       }));
     });
     return () => { live = false; };
-  }, [results, regalCosts, bgLoading]);
+  }, [results, regalCosts, bgLoading, imageTick]);
 
   // Product page for a few ASINs, read by the extension in the Amazon tab: £ price, category (fee) and large photo.
   function requestDetails(asins: string[]): Promise<Record<string, ListingDetails>> {
@@ -4595,7 +4597,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
   const unknownSizes = React.useMemo(() => [...new Set(products.map((p) => p.size.trim()).filter((z) => z && !sizeUnderstood(z)))], [products]);
   // Shared lookups the cards read: a new object when any of them changes, so the cards draw again (see ProductCard)
   const cardGlobals = React.useMemo(() => ({}), // eslint-disable-next-line react-hooks/exhaustive-deps
-    [vIndex, priceMarks, packMarks, brandReviews, brandsKey, titleTick, savedKeys, weights]);
+    [vIndex, priceMarks, packMarks, brandReviews, brandsKey, titleTick, savedKeys]);
   matchGlobals = cardGlobals;
   onSheet = savedKeys;
   const selectedTotal = results.reduce((sum, result) => sum + selectedListings(result).length, 0);
@@ -4604,34 +4606,59 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
     [regalCosts, profitSettings, cardGlobals]);
   // filled in the browser's idle time, a few products at a time, so a big file never blocks the page (24 Dec 2026)
   const [profitTick, setProfitTick] = useState(0);
+  // A new weight changes only its own product (26 Dec 2026: every weight found started all 1,663 products again, so the
+  // order never came). While an order is waiting, bigger steps are taken instead of the browser's idle moments.
+  const [sorting, setSorting] = useState(false);
+  // One worker that goes on with the newest list: a photo, a price or a weight coming in never starts it again
+  const rankNow = { results, regalCosts, profitSettings, profitCache, sorting };
+  const rankLive = useRef(rankNow);
+  useLayoutEffect(() => { rankLive.current = rankNow; });
+  const rankRunning = useRef(false);
   useEffect(() => {
-    const todo = results.filter((r) => r.status !== "pending" && profitCache.get(r) === undefined);
-    if (!todo.length) return;
-    let cancelled = false, i = 0;
-    const idle = (cb: () => void) => (typeof window.requestIdleCallback === "function" ? window.requestIdleCallback(cb, { timeout: 500 }) : setTimeout(cb, 16));
-    const step = () => {
-      if (cancelled) return;
-      const until = performance.now() + 12;
-      while (i < todo.length && performance.now() < until) {
-        const r = todo[i++];
-        profitCache.set(r, productRank(r, supplierCostFor(r, regalCosts, profitSettings), profitSettings));
+    if (rankRunning.current) return;
+    const nextStale = (from: number) => {
+      const L = rankLive.current;
+      for (let i = from; i < L.results.length; i++) {
+        const r = L.results[i];
+        if (r.status === "pending") continue;
+        const sup = supplierCostFor(r, L.regalCosts, L.profitSettings), k = L.profitCache.get(r);
+        if (!k || k.kg !== sup.unitKg) return { i, r, sup };
       }
-      if (i < todo.length) idle(step); else setProfitTick((t) => t + 1);
+      return null;
     };
-    idle(step);
-    return () => { cancelled = true; };
-  }, [results, regalCosts, profitSettings, profitCache]);
+    if (!nextStale(0)) return;
+    rankRunning.current = true;
+    let at = 0;
+    const later = (cb: () => void) => (!rankLive.current.sorting && typeof window.requestIdleCallback === "function" ? window.requestIdleCallback(cb, { timeout: 500 }) : window.setTimeout(cb, rankLive.current.sorting ? 0 : 16));
+    const step = () => {
+      const until = performance.now() + (rankLive.current.sorting ? 45 : 12);
+      do {
+        const n = nextStale(at) ?? nextStale(0); // to the end, then once more from the top for what changed meanwhile
+        if (!n) { rankRunning.current = false; setProfitTick((t) => t + 1); return; }
+        const L = rankLive.current;
+        L.profitCache.set(n.r, productRank(n.r, n.sup, L.profitSettings));
+        at = n.i + 1;
+      } while (performance.now() < until);
+      later(step);
+    };
+    later(step);
+  }, [results, regalCosts, profitSettings, profitCache, weights]);
   useEffect(() => {
+    if (orderPicked.current && orderPicked.current !== productOrder) return; // you just picked another order: this run is of the old one
     if (productOrder === "file" || !orderWanted.current || !results.length || bgLoading || brandsLoading.current) return;
-    if (results.some((r) => r.status !== "pending" && !profitCache.has(r))) return; // still being worked out
+    // still being worked out: go on faster; a few that changed meanwhile (a photo, a weight) are done here
+    const open = results.filter((r) => r.status !== "pending" && !profitCache.has(r));
+    if (open.length > 60) { if (!sorting) window.setTimeout(() => setSorting(true), 0); return; }
+    open.forEach((r) => profitCache.set(r, productRank(r, supplierCostFor(r, regalCosts, profitSettings), profitSettings)));
     const rank = (r: AmazonMatchRow) => profitCache.get(r) ?? { group: 4, best: -Infinity }; // not searched yet: last
     const list = results.map((r, i) => ({ r, i, k: wasSearched(r) ? rank(r) : { group: 4, best: -Infinity } }))
       .sort((a, b) => a.k.group - b.k.group || (productOrder === "highest" && a.k.best !== b.k.best ? b.k.best - a.k.best : 0) || a.i - b.i);
     orderWanted.current = false;
     const next = new Map(list.map(({ r }, n) => [r.rowNumber, n]));
-    window.setTimeout(() => { setOrderRank(next); setPage(0); }, 0);
+    window.setTimeout(() => { if (orderPicked.current && orderPicked.current !== productOrder) return; setOrderRank(next); setPage(0); setSorting(false); }, 0);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [productOrder, orderAsk, results, profitTick, profitCache, bgLoading, brandsTick]);
-  const changeOrder = (v: ProductOrder) => { orderWanted.current = true; setProductOrder(v); setOrderAsk((n) => n + 1); if (v === "file") { setOrderRank(null); setPage(0); } try { localStorage.setItem("finder.productOrder", v); } catch { /* ignore */ } };
+  const changeOrder = (v: ProductOrder) => { orderPicked.current = v; orderWanted.current = true; setProductOrder(v); setOrderAsk((n) => n + 1); if (v === "file") { setOrderRank(null); setPage(0); setSorting(false); } try { localStorage.setItem("finder.productOrder", v); } catch { /* ignore */ } };
   const profitableFlags = React.useMemo(() => results.map((r) => r.status === "pending" || profitCache.get(r)?.group === 0),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [results, profitCache, profitTick]);
@@ -5058,7 +5085,8 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
                     <option value="profitable">Profitable first, then the others</option>
                     <option value="highest">Highest profit first</option>
                   </select>
-                  {productOrder !== "file" && orderRank ? <button type="button" className="pc-small-btn" title="Order the products again with the prices, brands and packs as they are now" onClick={() => changeOrder(productOrder)}>Sort again</button> : null}
+                  {sorting ? <small role="status">Sorting…</small> : null}
+                  {productOrder !== "file" && orderRank && !sorting ? <button type="button" className="pc-small-btn" title="Order the products again with the prices, brands and packs as they are now" onClick={() => changeOrder(productOrder)}>Sort again</button> : null}
                 </label>
               </div>
               {pager}
