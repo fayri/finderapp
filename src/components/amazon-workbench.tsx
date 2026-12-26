@@ -49,7 +49,8 @@ import { brandInTitle, buildVariantIndex, dictionaryReady, highlightParts, impor
 import { dimensionCheck, measures, sizeInText, sizeUnderstood, supplierUnit, titleHasSize, unitCheck, unitsFromSize, wholeUnits } from "@/lib/unit-size";
 import { REGAL_SEARCH, codeColumn, realEan, searchLink, searchTemplate, siteHost } from "@/lib/supplier-site";
 import { readTitles, aiEnabled, type AiRead, type AiStatus } from "@/lib/ai-read";
-import { readTitle } from "@/lib/title-reader";
+import { multipackOf, readTitle } from "@/lib/title-reader";
+import { expectedKinds } from "@/lib/specs";
 import { OFFER_FIELDS, TYPED, costBasis, isRegalLayout, offerMissing, prepareOffer, readOfferFile, storeOfferPhotos, typeColumn, type OfferField } from "@/lib/offer-file";
 import { MAX_INFO, NOT_CHOSEN, NOT_IN_FILE, fromChoice, infoName, infoValues, loadChoice, saveChoice, type InfoColumn } from "@/lib/column-choice";
 import { lengthCount, lengthPair, missedByOldReader, nTimesWord, packCountOf, packsOfSupplierCount, timesToX } from "@/lib/pack-count";
@@ -541,11 +542,19 @@ function importantOfUncached(result: AmazonMatchRow): string[] {
   if (!w) { w = dictionaryReady() ? importantWords(result.title, result.brand || "", titles) : []; importantCache.set(key, w); }
   return w;
 }
+// The kinds (refill, sachet, roll ...) this product comes in: from its title, else from the results with your size in words
+const kindsByRow = new WeakMap<AmazonMatchRow, string[]>();
+function kindsFor(result: AmazonMatchRow): string[] {
+  let k = kindsByRow.get(result);
+  if (!k) { k = expectedKinds(result.title, result.size || "", result.candidates.map((c) => c.amazonTitle || c.title)); kindsByRow.set(result, k); }
+  return k;
+}
 function titleMatchOf(result: AmazonMatchRow, c: AmazonSearchCandidate): TitleMatch {
+  const kinds = kindsFor(result);
   const important = importantOf(result);
-  const key = `${result.title}|${result.brand}|${c.asin}|${c.amazonTitle || c.title}|${important.join(",")}`;
+  const key = `${result.title}|${result.brand}|${c.asin}|${c.amazonTitle || c.title}|${important.join(",")}|${kinds.join(",")}`;
   let m = titleCache.get(key);
-  if (!m) { m = matchTitle(result.title, result.brand || "", c.amazonTitle || c.title, variantIndex, important); titleCache.set(key, m); }
+  if (!m) { m = matchTitle(result.title, result.brand || "", c.amazonTitle || c.title, variantIndex, important, kinds); titleCache.set(key, m); }
   return m;
 }
 const brandOf = (result: AmazonMatchRow) => result.brand || brandFromTitle(result.title);
@@ -1178,6 +1187,11 @@ const aiUnitsOf = (c: AmazonSearchCandidate) => (c.ai && c.ai.confidence !== "lo
 const titleReadOf = (result: AmazonMatchRow, c: AmazonSearchCandidate) => readTitle(c.amazonTitle || c.title, result.size || "");
 function unitsOf(result: AmazonMatchRow, c: AmazonSearchCandidate): number {
   const ext = c.packCount && c.packCount > 0 ? c.packCount : 1;
+  // Your size is a multipack (2x45g): the title first, then the AI; the page's "Number of items" may count pieces or packs
+  if (multipackOf(result.size || "") && !c.addedByYou) {
+    const t = titleReadOf(result, c), items = +(c.countFrom?.match(/product page: (\d+) item/)?.[1] ?? 0);
+    return t.sure ? t.units : aiUnitsOf(c) || (items ? unitsForItems(items, result.size || "") : t.units);
+  }
   if (c.countFrom || c.addedByYou) return ext;
   const ai = aiUnitsOf(c);
   if (ai) return ai;
@@ -1192,11 +1206,11 @@ function needsAi(result: AmazonMatchRow, c: AmazonSearchCandidate): boolean {
   if (c.ai || c.addedByYou || savedOverrideOf(result, c)?.units) return false; // a pack count you typed needs no AI
   if (c.sizeMatch === false || unitStatus(result, c) === "other") return false;
   if ((c.titleHit ?? c.titleScore ?? 0) < 0.5) return false;
-  if (!c.countFrom && !titleReadOf(result, c).sure) return true;
+  if ((!c.countFrom || multipackOf(result.size || "")) && !titleReadOf(result, c).sure) return true;
   if (!dictionaryReady()) return false;
   const m = titleMatchOf(result, c);
   // Another model (TWISTER vs ZigZag) is clear from the title alone: no AI credit (owner, 21 Dec 2026)
-  if (m.otherModel) return false;
+  if (m.otherModel || m.kind) return false;
   return m.label === "variant" || m.label === "mixed" || m.giftSet;
 }
 // Apply AI reads to one product: matches get their units; an Other sizes listing the AI is sure is the supplier's size
@@ -1217,7 +1231,7 @@ function withAiReads(result: AmazonMatchRow, reads: Record<string, AiRead>): Ama
 }
 // Items on a product page in the supplier's units: 30 items for "30's" = 1; 45 for "15's" = 3
 const unitsForItems = (items: number, size: string) => {
-  const n = supplierCount(size);
+  const n = supplierCount(size) || multipackOf(size)?.k || 0; // 2 items for "2x45g" = 1
   if (!n) return items;
   if (items === n) return 1;
   return items > n && items % n === 0 ? items / n : items;
@@ -1287,6 +1301,7 @@ function TitleChips({ m }: { m: TitleMatch }) {
       {m.missing.length ? <span className="pc-chip bad" title="Words of your title not in this listing"><b>Missing</b> {m.missing.join(", ")}</span> : null}
       {m.important.length && !m.missingImportant.length ? <span className="pc-chip ok" title={`Has the words that only some results have: ${m.important.join(", ")}`}>Close match</span> : null}
       {m.giftSet ? <span className="pc-chip warn" title="Gift set / box / hamper while your product is not">Gift set</span> : null}
+      {m.kind ? <span className="pc-chip bad" title="Another kind of product or packing than yours">{m.kind}</span> : null}
       {m.specs.map((x) => <span key={x} className="pc-chip bad" title="Another spec of the product (ply, in-1, SPF, size, bio / non-bio, soft / medium ...)">{x}</span>)}
       {m.otherVariant.length ? <span className="pc-chip bad" title="Words of another product of this brand in your supplier list"><b>Other variant</b> {m.otherVariant.join(", ")}</span> : null}
       {m.otherModel ? <span className="pc-chip bad" title="Your product's name is not in this listing and the listing names its own after the brand: another product (moved to Other variants)"><b>Other model</b> {m.otherModel.theirs.join(" ")} · yours {m.otherModel.yours.join(" ")}</span> : null}
@@ -1998,6 +2013,10 @@ function ProductCardView({
                             return <span className={`pc-chip${same ? " ok" : " warn"}`}><b>Size</b> {dimText}{same ? " · same as yours" : ` · yours is ${lengthText(result.title) || result.size}`}</span>;
                           }
                           if (isSingleSize(result.size) && !/\d\s*(?:ml|cl|l|ltr|litres?|g|kg|oz|cm|mm)\b/i.test(title)) return <span className="pc-chip ok" title="Your size is one item: the number of items is shown as the Pack"><b>Size</b> single item · same as your {result.size}</span>;
+                          if (multipackOf(result.size || "")) {
+                            const u = k.amazonPack, known = !!o.units || titleReadOf(result, candidate).sure || !!candidate.ai;
+                            return <span className={`pc-chip${known ? " ok" : ""}`}><b>Size</b> {!known ? `${amazonSizeText(title)} · yours is ${result.size}` : u === 1 ? `same as your ${result.size}` : `${u} × your ${result.size}`}</span>;
+                          }
                           const n = supplierCount(result.size || ""), p = n ? amazonPieces(title) : 0, per = p && k.amazonPack > 1 && p % k.amazonPack === 0 ? p / k.amazonPack : p;
                           // say what the size is in your units (owner, 24 Dec 2026: "12 Rolls · same as your 4pk" read as if 12 = 4)
                           const note = !n ? "" : p === n ? ` · same as your ${result.size}` : per === n && k.amazonPack > 1 ? ` = ${k.amazonPack} × your ${result.size}`
