@@ -1,6 +1,6 @@
 # FinderApp: full specification (rebuild guide)
 
-Last updated 25 Dec 2026 (supplier's product search link, products without a real EAN). This is the single source for rebuilding FinderApp. It lists every rule the owner has set and how the app applies it. Where it disagrees with older sections of PROJECT_BRAIN.md, this file wins.
+Last updated 27 Dec 2026 (suspicious profit limit, special fee, Amazon unit price). This is the single source for rebuilding FinderApp. It lists every rule the owner has set and how the app applies it. Where it disagrees with older sections of PROJECT_BRAIN.md, this file wins.
 
 ## 1. What it is, where it lives
 
@@ -164,6 +164,8 @@ Last updated 25 Dec 2026 (supplier's product search link, products without a rea
   - Vitamins 5% to £10, then 15%
   - Pet 5% to £10, then 15%
   - Jewellery 20% to £225, then 5%
+  - **Special fee % (27 Dec 2026):** next to the fee category in the working: a referral fee % for this one listing. It replaces the category's fee (minimum £0.25 stays); empty = the category again. The special fee and a category chosen by hand are both kept per EAN + ASIN (`listing_overrides.fee_pct`, `fee_preset`).
+- **Amazon unit price (27 Dec 2026):** price ÷ pieces in the listing, shown next to the price, in the side-by-side table and in the working. Information only, never used in the profit.
 - **VAT:** price/6, unrounded. The digital services fee (2% of referral) is off by default.
 - **Shipping / packaging slabs:** under 2 kg £2.07 + £0.12; 2–15 kg £2.70 + £0.35; over 15 kg £4.59 + £0.35.
   - Weight of one piece, in this order: typed by the owner; the file's Weight column (the whole supplier pack ÷ pack); the Regal list; the supplier's website; else estimated from the size.
@@ -176,7 +178,7 @@ Last updated 25 Dec 2026 (supplier's product search link, products without a rea
   - **Low profit:** £0 to £0.50, yellow.
   - **Not profitable:** red.
   - **All**, **Private label**, **Other variants**, **Other sizes**.
-  - **Profit of £3 or more, price not marked OK (`price_checks`):** listed in the Profitable tab (26 Dec 2026; before, under Not profitable) with the same amber amount, red stripe, "CHECK THE PRICE" label and "Price is OK" button. Counted in "+ N to check", never as profitable until the price is marked OK.
+  - **Suspicious profit, price not marked OK (`price_checks`):** from the "Suspicious from £" amount in Settings (27 Dec 2026; default £3, 0 = never; kept in the browser like the other profit settings); listed in the Profitable tab (26 Dec 2026; before, under Not profitable) with the same amber amount, red stripe, "CHECK THE PRICE" label and "Price is OK" button. Counted in "+ N to check", never as profitable until the price is marked OK.
 - **Order of the products (26 Dec 2026):** "As in the file", "Profitable first, then the others" or "Highest profit first". Groups: profitable, to check (price or brand), low profit, the rest, not searched. Product numbers stay the file's. The order is taken when chosen, when a file has finished loading and with "Sort again", never while working, so no card moves away. Remembered per browser. On a big file every product's profit is worked out first ("Sorting…" shows meanwhile, about 10 seconds for 1,663 products with 14 listings each); photos, weights and prices that arrive never start that work again, and only the order picked last is applied.
 - **Jump to a product (26 Dec 2026):** one box for product number, supplier code, EAN (from 6 digits), title words or ASIN (from 5 characters), with a list of up to 8. An ASIN opens its tab and marks the listing. The two "Jump to last ..." buttons stay.
 - **Colours:** stripe on the left of each listing plus a label (PROFIT green, LOW PROFIT yellow, NOT PROFITABLE red).
@@ -225,7 +227,7 @@ Last updated 25 Dec 2026 (supplier's product search link, products without a rea
   | `price_checks` | £3+ prices marked OK |
   | `product_weights` | weight of one piece: typed, or from the supplier's website |
   | `brand_reviews` | page-brand verdicts |
-  | `listing_overrides` | units, price, moved, size_text per EAN+ASIN |
+  | `listing_overrides` | units, price, moved, size_text, fee_preset, fee_pct per EAN+ASIN |
   | `column_choices` | the owner's column choice per set of column names |
   | `ext_log` | extension log |
 
