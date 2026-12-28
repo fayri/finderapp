@@ -1735,11 +1735,10 @@ function ComparisonDetail({ result, candidate, k, sup, profit, onOverride, onFet
   const breakdown: Array<["Amazon" | "Supplier" | "Settings" | "", string, string]> = c ? [
     ["", k.modeText, `${pcs(k.packUsed)}`],
     ["Amazon", k.packUsed === k.amazonPack ? `Selling price for ${pcs(k.packUsed)}` : `Selling price for ${pcs(k.packUsed)} (${gbp(k.listingPrice)} ÷ ${pcs(k.amazonPack)} × ${pcs(k.packUsed)})`, gbp(c.price)],
-    ["Amazon", k.per > 1 ? `Price for ${k.per} pieces (information only)` : `Unit price ${gbp(k.listingPrice)} ÷ ${k.amazonPack} (information only)`, gbp(amazonUnit(k))],
     ["Supplier", k.mode === "same" ? `Product cost (pack of ${pcs(sup.pack)})` : k.per > 1 ? `Product cost of ${pcs(k.packUsed)} pieces = ${k.packUsed} × ${result.size.trim()} (${gbp(sup.packPrice)} ÷ ${sup.pack} = ${gbp(ceil2(sup.unit))}, × ${k.packUsed}${ceil2(sup.unit) * k.packUsed > sup.packPrice + 1e-9 ? "; not more than the pack price" : ""})` : `Product cost for ${k.packUsed} (${gbp(sup.packPrice)} ÷ ${sup.pack} = ${gbp(ceil2(sup.unit))}, × ${k.packUsed}${ceil2(sup.unit) * k.packUsed > sup.packPrice + 1e-9 ? "; not more than the pack price" : ""})`, gbp(c.cog)],
     ["Amazon", `Referral fee ${c.referralMin ? `(${gbp(c.price)} × ${c.refPct}% is under the minimum of ${gbp(c.referral)})` : `(${gbp(c.price)} × ${c.refPct}%)`} · ${k.feePct ? "your own fee" : feeShort(k.preset)}`, gbp(c.referral)],
     ...(profit.dsfOn === false ? [] : [["Amazon", `Digital services fee (${gbp(c.referral)} × ${profit.dsfPct}%)`, gbp(c.dsf)] as ["Amazon", string, string]]),
-    ["Amazon", profit.vatPct > 0 ? `VAT ${profit.vatPct}% in the price (${gbp(c.price)} ÷ ${100 + profit.vatPct} × ${profit.vatPct})` : "VAT", gbp(c.vat)],
+    ["Amazon", profit.vatPct > 0 ? `VAT ${profit.vatPct}% inside the price (${gbp(c.price)} = ${gbp(c.price - c.vat)} + ${gbp(c.vat)} VAT)` : "VAT", gbp(c.vat)],
     ["Settings", `Shipping (${kg}${slab})`, gbp(c.ship)],
     ["Settings", `Packaging (${kg}${k.weight.slot === "small" ? "under 2 kg" : "2 kg and over"})`, gbp(c.misc)],
     ["", `Total cost (${[c.cog, c.referral, ...(profit.dsfOn === false ? [] : [c.dsf]), c.vat, c.ship, c.misc].map(gbp).join(" + ")})`, gbp(c.totalCost)],

@@ -169,7 +169,7 @@ Last updated 28 Dec 2026 (login, new database, photos at once, two tabs hidden, 
   - Example: Amazon 3 at £7.99, supplier 12 at £8.15, 0.47 kg each: pack of 3, cost £2.04, referral £0.64, VAT £1.33, shipping £2.07, packaging £0.12, gross profit £1.79.
   - Example: Amazon 12 at £24.00, supplier 6 at £4.08: pack of 6, selling price £12.00.
   - This replaced "per unit" costing, which charged full shipping on one single unit.
-- **Labels:** every line of the working says Amazon, Supplier or Settings. Each figure shows how it was worked out (28 Dec 2026): "Referral fee (£18.00 × 15%)", "VAT 20% in the price (£18.00 ÷ 120 × 20)", the sum of the total cost, the gross profit, margin and ROI. The result is called **Gross profit** (the Google Sheet column stays "Net Profit", the script looks for that name).
+- **Labels:** every line of the working says Amazon, Supplier or Settings. Each figure shows how it was worked out (28 Dec 2026): "Referral fee (£18.00 × 15%)", "VAT 20% inside the price (£18.00 = £15.00 + £3.00 VAT)", the sum of the total cost, the gross profit, margin and ROI. The result is called **Gross profit** (the Google Sheet column stays "Net Profit", the script looks for that name).
 - **Rounding (28 Dec 2026, owner: "use ceil"):** every amount is rounded UP to the penny before it is added: selling price of the part sold, unit cost (£3.62 ÷ 10 = £0.37, then × 4 = £1.48, never more than the pack price), referral fee, VAT, break-even. Total and gross profit are the exact sum of the lines shown. This replaced the sellerassistant.app rounding (a penny or two apart).
 - **Referral:** price × rate, rounded up, minimum £0.25. Fee category per listing comes from the Amazon category, else the default.
   - Most 15%
@@ -184,7 +184,7 @@ Last updated 28 Dec 2026 (login, new database, photos at once, two tabs hidden, 
   - Pet 5% to £10, then 15%
   - Jewellery 20% to £225, then 5%
   - **Special fee % (27 Dec 2026):** next to the fee category in the working: a referral fee % for this one listing. It replaces the category's fee (minimum £0.25 stays); empty = the category again. The special fee and a category chosen by hand are both kept per EAN + ASIN (`listing_edits.fee_pct`, `fee_preset`).
-- **Amazon unit price (27 Dec 2026):** price ÷ pieces in the listing, shown next to the price, in the side-by-side table and in the working. Information only, never used in the profit.
+- **Amazon unit price (27 Dec 2026):** price ÷ pieces in the listing, shown next to the price and in the side-by-side table (not in the working since 28 Dec 2026: it was taken for a part of the sum). Information only, never used in the profit.
 - **VAT:** 20% is inside the Amazon price: price ÷ 120 × 20 (= price ÷ 6), rounded up. The digital services fee (2% of referral) is off by default.
 - **Shipping / packaging slabs:** under 2 kg £2.07 + £0.12; 2–15 kg £2.70 + £0.35; over 15 kg £4.59 + £0.35.
   - Weight of one piece, in this order: typed by the owner; the file's Weight column (the whole supplier pack ÷ pack); the Regal list; else estimated from the size.
