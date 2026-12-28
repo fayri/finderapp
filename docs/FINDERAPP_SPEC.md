@@ -83,7 +83,7 @@ Last updated 28 Dec 2026 (new database, photos at once, two tabs hidden, less Re
   - "From product N to M" (the end is optional).
   - "Search again products searched before".
   - "Refresh results older than N days".
-- **Never search a product twice:** every result is saved in `checked_products` under the key `EAN|TITLE|SIZE|PACK|BRAND` and shown again on any later upload, including offer files. "Search again" on a product refreshes it.
+- **Never search a product twice:** every result is saved in `products` under the key `EAN|TITLE|SIZE|PACK|BRAND` and shown again on any later upload, including offer files. "Search again" on a product refreshes it.
 
 ## 5. Matching rules (per listing)
 
@@ -107,7 +107,7 @@ Last updated 28 Dec 2026 (new database, photos at once, two tabs hidden, less Re
      - Checked on 23,774 saved listings of the Regal list: about 50 flagged.
    - Variants go to **Other variants**.
    - **A listing already on the Google Sheet is never moved out of the matches by a rule**; only the owner's "Move to…" moves it.
-   - **Saved brand checks** (`seller_checks`, 30 days) are put on ALL listings of a file as soon as it is loaded, Other sizes and Other variants too, 1,000 listings a request, before anything is read from Amazon (26 Dec 2026; before, only the first 1,000 were asked for).
+   - **Saved brand checks** (`listings`, 30 days) are put on ALL listings of a file as soon as it is loaded, Other sizes and Other variants too, 1,000 listings a request, before anything is read from Amazon (26 Dec 2026; before, only the first 1,000 were asked for).
    - **Brand check in Other sizes and Other variants (26 Dec 2026):** "Check brand" on each listing and "Check brands (N)" for up to 20 at once, before "Add as a match". It reads the Amazon page (or the saved check). A private label leaves the tab and goes to **Private label**, with "Keep" as usual; the others show the brand. A line says how many were fine, private label or not read.
 4. **Owner overrides win:** the "Move to…" dropdown on each listing (Other sizes / Other variants / Not this product) is saved per EAN+ASIN with an undo, and "Add as a match" brings any listing back.
 5. A close Other size (title ≥ 66%) whose title shows no size has its product page read; if the page shows your size, it becomes a match.
@@ -135,7 +135,7 @@ Last updated 28 Dec 2026 (new database, photos at once, two tabs hidden, less Re
   - **Only the page being viewed (25 Dec 2026):** the AI reads the 50 products of the page shown, never the rest of the file. It waits 2 seconds on a page first (paging through costs nothing) and stops when the page is left or another file is loaded. Answers are kept, so a listing is paid for once.
   - Other sizes and Other models never use AI credits.
   - When every model is out of quota: "AI is paused", tried again in 15 minutes.
-- **Typed by the owner (saved per EAN + ASIN in `listing_overrides`):**
+- **Typed by the owner (saved per EAN + ASIN in `listing_edits`):**
   - **Pack chip** ✎: pieces in the listing.
   - **Size chip** ✎: the listing's size ("12 rolls", "500ml", "2 x 250g"), turned into units against your size. **Size is a filter (26 Dec 2026):** a typed size that is not yours or a whole number of yours ("100g" for 2x45g, "6 rolls" for 4pk) moves the listing to Other sizes, with an undo.
   - **Selling price.**
