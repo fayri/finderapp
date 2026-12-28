@@ -1724,14 +1724,14 @@ function ComparisonDetail({ result, candidate, k, sup, profit, onOverride, onFet
     ["Amazon", k.packUsed === k.amazonPack ? `Selling price for ${pcs(k.packUsed)}` : `Selling price for ${pcs(k.packUsed)} (${gbp(k.listingPrice)} ÷ ${pcs(k.amazonPack)} × ${pcs(k.packUsed)})`, gbp(c.price)],
     ["Amazon", k.per > 1 ? `Price for ${k.per} pieces (information only)` : `Unit price ${gbp(k.listingPrice)} ÷ ${k.amazonPack} (information only)`, gbp(amazonUnit(k))],
     ["Supplier", k.mode === "same" ? `Product cost (pack of ${pcs(sup.pack)})` : k.per > 1 ? `Product cost of ${pcs(k.packUsed)} pieces (${gbp(sup.unit)} for one ${result.size.trim()}, ${gbp(sup.packPrice)} ÷ ${sup.pack})` : `Product cost ${gbp(sup.unit)} × ${k.packUsed} (${gbp(sup.packPrice)} ÷ ${sup.pack} each)`, gbp(c.cog)],
-    ["Amazon", `Referral fee ${c.refPct}% of the selling price${c.referralMin ? " (minimum)" : ""} · ${k.feePct ? "your own fee" : feeShort(k.preset)}`, gbp(c.referral)],
-    ...(profit.dsfOn === false ? [] : [["Amazon", `Digital services fee ${profit.dsfPct}% of the referral fee`, gbp(c.dsf)] as ["Amazon", string, string]]),
-    ["Amazon", "VAT on the selling price", gbp(c.vat)],
+    ["Amazon", `Referral fee ${c.referralMin ? `(${gbp(c.price)} × ${c.refPct}% is under the minimum of ${gbp(c.referral)})` : `(${gbp(c.price)} × ${c.refPct}%)`} · ${k.feePct ? "your own fee" : feeShort(k.preset)}`, gbp(c.referral)],
+    ...(profit.dsfOn === false ? [] : [["Amazon", `Digital services fee (${gbp(c.referral)} × ${profit.dsfPct}%)`, gbp(c.dsf)] as ["Amazon", string, string]]),
+    ["Amazon", profit.vatPct > 0 ? `VAT ${profit.vatPct}% in the price (${gbp(c.price)} ÷ ${100 + profit.vatPct} × ${profit.vatPct})` : "VAT", gbp(c.vat)],
     ["Settings", `Shipping (${kg}${slab})`, gbp(c.ship)],
     ["Settings", `Packaging (${kg}${k.weight.slot === "small" ? "under 2 kg" : "2 kg and over"})`, gbp(c.misc)],
-    ["", "Total cost", gbp(c.totalCost)],
-    ["", "Gross profit", gbp(c.net)],
-    ["", "Margin / ROI", `${pc(c.margin)} / ${pc(c.roi)}`],
+    ["", `Total cost (${[c.cog, c.referral, ...(profit.dsfOn === false ? [] : [c.dsf]), c.vat, c.ship, c.misc].map(gbp).join(" + ")})`, gbp(c.totalCost)],
+    ["", `Gross profit (${gbp(c.price)} − ${gbp(c.totalCost)})`, gbp(c.net)],
+    ["", `Margin (profit ÷ ${gbp(c.price)}) / ROI (profit ÷ ${gbp(c.cog + c.ship + c.misc)}: product, shipping, packaging)`, `${pc(c.margin)} / ${pc(c.roi)}`],
     ["Amazon", `Break-even selling price for ${pcs(k.packUsed)}`, gbp(c.breakEven)],
     ["Supplier", `Most to pay for ${pcs(k.packUsed)} at ${profit.targetRoi}% ROI`, gbp(c.maxBuy)],
   ] : [];
@@ -1772,7 +1772,7 @@ function ComparisonDetail({ result, candidate, k, sup, profit, onOverride, onFet
         </div>
         {c ? (
           <table className="pc-breakdown"><tbody>
-            {breakdown.map(([from, label, value]) => <tr key={label} className={label === "Gross profit" ? "pc-total" : ""}><td>{from ? <span className={`pc-from ${from.toLowerCase()}`}>{from}</span> : null}{label}</td><td>{value}</td></tr>)}
+            {breakdown.map(([from, label, value]) => <tr key={label} className={label.startsWith("Gross profit") ? "pc-total" : ""}><td>{from ? <span className={`pc-from ${from.toLowerCase()}`}>{from}</span> : null}{label.split(/(\([^()]*\d[^()]*\))/).map((t, i) => (i % 2 ? <span key={i} className="pc-work">{t}</span> : t))}</td><td>{value}</td></tr>)}
           </tbody></table>
         ) : <p className="pc-muted">Needs a £ price (type it or use Get price) and a supplier cost.</p>}
       </div>
