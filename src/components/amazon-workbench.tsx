@@ -24,7 +24,7 @@ import {
 } from "lucide-react";
 import Papa from "papaparse";
 import { brandFromTitle } from "@/lib/brand";
-import { calculateProfit, DEFAULT_PROFIT_SETTINGS, parcelCosts, parcelWeight, parseCost, parsePounds, presetFor, PRESETS, type FeePreset, type ParcelWeight, type ProfitSettings } from "@/lib/profit";
+import { calculateProfit, ceil2, DEFAULT_PROFIT_SETTINGS, parcelCosts, parcelWeight, parseCost, parsePounds, presetFor, PRESETS, type FeePreset, type ParcelWeight, type ProfitSettings } from "@/lib/profit";
 
 import { AmazonSingleItemTest, type SingleItem } from "@/components/amazon-single-item-test";
 import type {
@@ -851,7 +851,7 @@ function listingProfit(result: AmazonMatchRow, candidate: AmazonSearchCandidate,
   if (!Number.isFinite(listingPrice) || !Number.isFinite(sup.packPrice)) return { ok: false, calc: null, ...base };
   const calc = same
     ? calculateProfit(listingPrice, sup.packPrice, st, preset, feePct)
-    : calculateProfit(listingPrice * (packUsed / amazonPack), sup.unit * packUsed, st, preset, feePct);
+    : calculateProfit(listingPrice * (packUsed / amazonPack), partCost(sup, packUsed), st, preset, feePct);
   const tooGood = !!calc && calc.net >= checkFromOf(s) - 1e-9 && !candidate.addedByYou && !isPriceOk(result, candidate);
   return { ok: true, calc, tooGood, ...base };
 }
@@ -869,6 +869,9 @@ const piecesPerUnit = (r: AmazonMatchRow, title: string, units: number, sizeType
   return pack.test(t) ? n : 1;
 };
 const supPackText = (pack: number, size: string | undefined, per: number) => (per > 1 ? `${pack} × ${(size || "").trim()}` : String(pack));
+// Cost of some of the supplier's items: the unit cost rounded up to the penny, times how many (£3.62 ÷ 10 = £0.37, × 4 = £1.48);
+// never more than the whole pack
+const partCost = (sup: SupplierCost, n: number) => Math.min(ceil2(sup.unit) * n, n <= sup.pack ? sup.packPrice : Infinity);
 const piecesText = (units: number, per: number) => String(Math.round(units * per * 100) / 100);
 // The pack typed for a listing -> supplier units; undefined when it is not whole units of yours ("150" for your 100pk)
 const unitsOfPieces = (pieces: number, per: number) => (pieces >= 1 && pieces % per === 0 ? pieces / per : pieces >= 1 && pieces < per ? pieces : undefined); // "8" at a 100 pack: 8 of your packs
@@ -1644,7 +1647,7 @@ function SupplierPanel({ result, sup, info, onWeight, search, code, onSetImage, 
     ["Size", result.size || "—"], // as in the sheet
     ["Pack", String(sup.pack)],
     ["Pack price", gbp(sup.packPrice)],
-    ["Unit cost", gbp(sup.unit)],
+    ["Unit cost", gbp(ceil2(sup.unit))],
     ["Weight", <WeightEdit key="weight" sup={sup} kgPack={kgPack} onWeight={onWeight} />],
     ["Brand", brandLabel(result)],
     ["EAN", !result.ean ? "—" : realEan(result.ean) ? result.ean : `${result.ean} (not real)`],
@@ -1721,7 +1724,7 @@ function ComparisonDetail({ result, candidate, k, sup, profit, onOverride, onFet
     ["Brand", brandLabel(result), (title.match(new RegExp((result.brand || brandFromTitle(result.title)).replace(/[^A-Za-z0-9]/g, "").split("").join("[^A-Za-z0-9]?"), "i")) || [""])[0] || "—"],
     ["Size", result.size || "—", k.per > 1 ? measureText(title) || "single" : k.amazonPack > 1 && supplierCount(result.size || "") > 1 && packsOfSupplierCount(title, supplierCount(result.size || "")) > 0 ? result.size : amazonSizeText(title)],
     ["Pack", `${sup.pack}`, `${pcs(k.amazonPack)}${k.per > 1 ? ` = ${piecesText(k.amazonPack, 1)} × your ${result.size.trim()}` : ""} (${k.mode === "same" ? "same pack" : `a pack of ${pcs(k.packUsed)} is costed`})`],
-    ["Price", `${gbp(sup.packPrice)} pack · ${gbp(sup.unit)} unit`, `${Number.isFinite(k.listingPrice) ? `${gbp(k.listingPrice)}${k.amazonPack === 1 ? "" : " pack"} · ${gbp(amazonUnit(k))} ${one}` : "no £ price"}${candidate.buyBox && candidate.buyBox !== candidate.price ? ` (Buy Box ${candidate.buyBox})` : ""}`],
+    ["Price", `${gbp(sup.packPrice)} pack · ${gbp(ceil2(sup.unit))} unit`, `${Number.isFinite(k.listingPrice) ? `${gbp(k.listingPrice)}${k.amazonPack === 1 ? "" : " pack"} · ${gbp(amazonUnit(k))} ${one}` : "no £ price"}${candidate.buyBox && candidate.buyBox !== candidate.price ? ` (Buy Box ${candidate.buyBox})` : ""}`],
     ["Code", `EAN ${result.ean || "—"}`, <AsinChip key="asin" asin={candidate.asin} url={url} />],
     ["Weight", sup.unitKg ? `${sup.unitKg} kg each` : "—", `${k.weight.kg != null ? `about ${k.weight.kg} kg parcel` : "assumed under 2 kg"} (${k.weight.why})`],
     ["Category", "—", candidate.category || "not read yet"],
@@ -1732,11 +1735,10 @@ function ComparisonDetail({ result, candidate, k, sup, profit, onOverride, onFet
   const breakdown: Array<["Amazon" | "Supplier" | "Settings" | "", string, string]> = c ? [
     ["", k.modeText, `${pcs(k.packUsed)}`],
     ["Amazon", k.packUsed === k.amazonPack ? `Selling price for ${pcs(k.packUsed)}` : `Selling price for ${pcs(k.packUsed)} (${gbp(k.listingPrice)} ÷ ${pcs(k.amazonPack)} × ${pcs(k.packUsed)})`, gbp(c.price)],
-    ["Amazon", k.per > 1 ? `Price for ${k.per} pieces (information only)` : `Unit price ${gbp(k.listingPrice)} ÷ ${k.amazonPack} (information only)`, gbp(amazonUnit(k))],
-    ["Supplier", k.mode === "same" ? `Product cost (pack of ${pcs(sup.pack)})` : k.per > 1 ? `Product cost of ${pcs(k.packUsed)} pieces (${gbp(sup.unit)} for one ${result.size.trim()}, ${gbp(sup.packPrice)} ÷ ${sup.pack})` : `Product cost ${gbp(sup.unit)} × ${k.packUsed} (${gbp(sup.packPrice)} ÷ ${sup.pack} each)`, gbp(c.cog)],
+    ["Supplier", k.mode === "same" ? `Product cost (pack of ${pcs(sup.pack)})` : k.per > 1 ? `Product cost of ${pcs(k.packUsed)} pieces = ${k.packUsed} × ${result.size.trim()} (${gbp(sup.packPrice)} ÷ ${sup.pack} = ${gbp(ceil2(sup.unit))}, × ${k.packUsed}${ceil2(sup.unit) * k.packUsed > sup.packPrice + 1e-9 ? "; not more than the pack price" : ""})` : `Product cost for ${k.packUsed} (${gbp(sup.packPrice)} ÷ ${sup.pack} = ${gbp(ceil2(sup.unit))}, × ${k.packUsed}${ceil2(sup.unit) * k.packUsed > sup.packPrice + 1e-9 ? "; not more than the pack price" : ""})`, gbp(c.cog)],
     ["Amazon", `Referral fee ${c.referralMin ? `(${gbp(c.price)} × ${c.refPct}% is under the minimum of ${gbp(c.referral)})` : `(${gbp(c.price)} × ${c.refPct}%)`} · ${k.feePct ? "your own fee" : feeShort(k.preset)}`, gbp(c.referral)],
     ...(profit.dsfOn === false ? [] : [["Amazon", `Digital services fee (${gbp(c.referral)} × ${profit.dsfPct}%)`, gbp(c.dsf)] as ["Amazon", string, string]]),
-    ["Amazon", profit.vatPct > 0 ? `VAT ${profit.vatPct}% in the price (${gbp(c.price)} ÷ ${100 + profit.vatPct} × ${profit.vatPct})` : "VAT", gbp(c.vat)],
+    ["Amazon", profit.vatPct > 0 ? `VAT ${profit.vatPct}% inside the price (${gbp(c.price)} = ${gbp(c.price - c.vat)} + ${gbp(c.vat)} VAT)` : "VAT", gbp(c.vat)],
     ["Settings", `Shipping (${kg}${slab})`, gbp(c.ship)],
     ["Settings", `Packaging (${kg}${k.weight.slot === "small" ? "under 2 kg" : "2 kg and over"})`, gbp(c.misc)],
     ["", `Total cost (${[c.cog, c.referral, ...(profit.dsfOn === false ? [] : [c.dsf]), c.vat, c.ship, c.misc].map(gbp).join(" + ")})`, gbp(c.totalCost)],
