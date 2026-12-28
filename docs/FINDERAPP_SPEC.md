@@ -149,7 +149,7 @@ Last updated 28 Dec 2026 (login, new database, photos at once, two tabs hidden, 
   - **Selling price.**
   - A listing with a typed pack never goes to the AI.
 - **Size chip wording:** "same as your 4pk" only when equal; otherwise "12 Rolls = 3 × your 4pk".
-- **When the supplier's size is a count itself ("10pk"), say what is counted (28 Dec 2026):** SHIP MATCHES (100 boxes), size 10pk, pack 10: one unit is 10 boxes (£0.24), the case 10 units (£2.40). "Pack of 10 Boxes" on Amazon is one unit: Size "10 pieces · same as your 10pk", Pack "1 × 10pk · supplier 10 × 10pk".
+- **Size and Pack are never mixed (28 Dec 2026):** when the supplier writes a count in the Size column ("100pk", "10pk", "16's"), it is a PACK. Everywhere it is shown as Pack, counted in pieces: supplier pack = Pack × count (SHIP MATCHES: 10 × 10pk = 100), Amazon pack = pieces in the title ("Pack of 10 Boxes" = 10, "100 Pack" = 100). No Size is shown unless the title names a real one (75L, 450mm x 300m). The smaller pack is costed as before; the profit does not change by this. Typing in ✎ is in pieces too; pieces that are not whole supplier packs send the listing to Other sizes. The Google Sheet and the matching rules keep the supplier's own units.
 - **The same count twice is not sure (28 Dec 2026):** "Sponge Scourers 10pk (Pack of 10)" for a 10pk may be one pack or ten: "Pack unclear", read on the product page.
 
 ## 7. Profit (sellerassistant.app method, FBM, Pro seller)

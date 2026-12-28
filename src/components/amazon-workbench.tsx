@@ -787,6 +787,7 @@ function supplierCostFor(result: AmazonMatchRow, regal: RegalCosts, s: ProfitSet
 type ProfitCalc = ReturnType<typeof calculateProfit>;
 interface ListingProfit {
   ok: boolean; calc: ProfitCalc | null; amazonPack: number; mode: "same" | "unit"; modeText: string; noteText: string; packUsed: number;
+  per: number; // pieces in one supplier unit when the supplier's size is a count ("100pk" = 100), else 1: packs are SHOWN in pieces
   preset: FeePreset; presetFrom: string; listingPrice: number; weight: ParcelWeight;
   feePct?: number; // own referral fee % typed for this listing
   tooGood?: boolean; // suspicious profit (Settings, default £3+) not marked OK: under Profitable, "to check"
@@ -828,13 +829,16 @@ function listingProfit(result: AmazonMatchRow, candidate: AmazonSearchCandidate,
   const same = amazonPack === sup.pack;
   const mode = same ? "same" : "unit";
   const packUsed = Math.min(amazonPack, sup.pack);
-  const modeText = same ? `Pack of ${packUsed}: Amazon and supplier the same` : `Pack of ${packUsed}: the smaller of Amazon ${amazonPack} and supplier ${sup.pack}`;
+  // The supplier writes a count in the Size column ("100pk", pack 1). It is a pack, not a size (owner, 28 Dec 2026: "100 Pack in
+  // the title and the app has considered it as size"): everything shown counts pieces, Amazon 100 and supplier 1 x 100 = 100.
+  const per = piecesPerUnit(result), n = (units: number) => piecesText(units, per);
+  const modeText = same ? `Pack of ${n(packUsed)}: Amazon and supplier the same` : `Pack of ${n(packUsed)}: the smaller of Amazon ${n(amazonPack)} and supplier ${n(sup.pack)}`;
   // the wording the sheet script looks for when it updates the Finder's own note: do not change without a new script version
   const noteText = same ? `Same pack (${amazonPack}): supplier pack price` : `Per unit: Amazon pack ${amazonPack}, supplier pack ${sup.pack}`;
   // Shipping and packaging at the full slab rate for the weight of the pack that is costed (0.47 kg x 3 = 1.41 kg)
   const weight = parcelWeight(candidate.amazonTitle || candidate.title, result.title + " " + (result.size || ""), packUsed, sup.unitKg, amazonPack);
   const st: ProfitSettings = { ...s, ...parcelCosts(weight.slot, s) };
-  const base = { amazonPack, packUsed, mode, modeText, noteText, preset, presetFrom, feePct, listingPrice, weight } as const;
+  const base = { amazonPack, packUsed, per, mode, modeText, noteText, preset, presetFrom, feePct, listingPrice, weight } as const;
   if (!Number.isFinite(listingPrice) || !Number.isFinite(sup.packPrice)) return { ok: false, calc: null, ...base };
   const calc = same
     ? calculateProfit(listingPrice, sup.packPrice, st, preset, feePct)
@@ -845,6 +849,10 @@ function listingProfit(result: AmazonMatchRow, candidate: AmazonSearchCandidate,
 
 const gbp = (x: number | undefined) => (typeof x === "number" && Number.isFinite(x) ? `${x < 0 ? "-" : ""}£${Math.abs(x).toFixed(2)}` : "—");
 const pc = (x: number | undefined) => (typeof x === "number" && Number.isFinite(x) ? `${x.toFixed(1)}%` : "—");
+const piecesPerUnit = (r: AmazonMatchRow) => { const n = supplierCount(r.size || ""); return n > 1 ? n : 1; };
+const piecesText = (units: number, per: number) => String(Math.round(units * per * 100) / 100);
+// Pieces typed for a listing -> supplier units; undefined when they are not whole units of yours ("50" for your 100pk)
+const unitsOfPieces = (pieces: number, per: number) => (pieces >= 1 && pieces % per === 0 ? pieces / per : undefined);
 const feeName = (k: ListingProfit) => (k.feePct ? `Own fee ${k.feePct}%` : PRESETS[k.preset].name);
 // Amazon price of one of your units (owner, 27 Dec 2026: for information only)
 const amazonUnit = (k: ListingProfit) => (Number.isFinite(k.listingPrice) && k.amazonPack > 0 ? k.listingPrice / k.amazonPack : NaN);
@@ -869,7 +877,7 @@ function downloadSelected(results: AmazonMatchRow[], fileName: string, s: Profit
         String(result.rowNumber), result.ean, result.brand, result.title, result.size, String(sup.pack), f(sup.packPrice) || (Number.isFinite(sup.packPrice) ? sup.packPrice.toFixed(2) : ""),
         Number.isFinite(sup.unit) ? sup.unit.toFixed(2) : "", sup.source, result.regalImageUrl, result.supplierImageFrom || (result.regalImageUrl ? "your file" : ""),
         candidate.asin, candidate.asin ? `https://www.amazon.co.uk/dp/${candidate.asin}` : candidate.productUrl, candidate.amazonTitle || candidate.title,
-        Number.isFinite(k.listingPrice) ? k.listingPrice.toFixed(2) : candidate.price, String(k.amazonPack), k.modeText, f(c?.price), f(c?.cog),
+        Number.isFinite(k.listingPrice) ? k.listingPrice.toFixed(2) : candidate.price, piecesText(k.amazonPack, k.per), k.modeText, f(c?.price), f(c?.cog),
         feeName(k), k.presetFrom, c ? String(c.refPct) : "", f(c?.fees), f(c?.vat), f(c?.ship), f(c?.misc), k.weight.kg != null ? `${k.weight.kg} kg (${k.weight.slot})` : "assumed small", f(c?.net), c ? c.margin.toFixed(1) : "", c ? c.roi.toFixed(1) : "", f(c?.breakEven),
         largeAmazonImage(candidate), optionLabels[candidate.searchedBy] ?? candidate.searchedBy, candidate.fromMoreResults ? "yes" : "",
       ].map((value) => formulaSafe(String(value ?? "")));
@@ -1369,6 +1377,7 @@ function guessUnits(title: string, supplierSize: string): number {
   if (packs > 1) return packs; // "3 x 3 Vac Sacs" for 3pk = 3 units
   const m = piecesInTitle(title);
   if (n > 1 && m >= n && m % n === 0) return m / n;
+  if (n > 1 && m > n) return m / n; // "45 bags" for your 10pk: 4.5, not 45 of your packs
   if (m > 1) return m;
   // "(45 Bags)" for 15 bags a unit = 3 units
   const tot = timesToX(title).toLowerCase().match(/(\d+)\s*(?:bags?|sheets?|wipes|rolls?|tablets?|tabs|pods|capsules?|caps|pads?|cloths?|sponges?|scourers?|sachets?|liners?|towels?|pieces|pcs)\b/);
@@ -1434,17 +1443,17 @@ function OtherSizeRow({ o, result, sup, profit, onAdd, match, packCount, onZoom,
         </div>
         {onAdd ? (
           <div className="pc-other-calc" onClick={(e) => e.stopPropagation()}>
-            <label>Your units ({result.size || "supplier unit"}) in this listing
-              <input type="number" min="1" step="1" value={units || ""} onChange={(e) => setUnits(parseInt(e.target.value, 10) || 0)} />
+            <label>{k.per > 1 ? `Pieces in this listing (your pack: ${piecesText(sup.pack, k.per)})` : `Your units (${result.size || "supplier unit"}) in this listing`}
+              <input type="number" min="1" step="1" key={k.per} defaultValue={units ? piecesText(units, k.per) : ""} onChange={(e) => setUnits((parseInt(e.target.value, 10) || 0) / k.per)} />
             </label>
             <label>Selling price £
               <input type="number" min="0" step="0.01" value={Number.isFinite(price) && price > 0 ? price : ""} onChange={(e) => setPrice(parseFloat(e.target.value) || NaN)} />
             </label>
             <span className={c ? (c.net >= min - 1e-9 ? "pc-good" : c.net > 0 ? "pc-low" : "pc-bad") : "pc-muted"}>
-              {c ? <>{gbp(c.net)} {c.net >= min - 1e-9 ? "profit" : c.net > 0 ? "low profit" : "loss"}{` for a pack of ${k.packUsed}`} · ROI {pc(c.roi)}</> : "Enter the units and a price"}
+              {c ? <>{gbp(c.net)} {c.net >= min - 1e-9 ? "profit" : c.net > 0 ? "low profit" : "loss"}{` for a pack of ${piecesText(k.packUsed, k.per)}`} · ROI {pc(c.roi)}</> : "Enter the units and a price"}
             </span>
-            <button type="button" className="pc-small-btn" disabled={!c || units < 1}
-              title="Move this listing into the matches (selected), with these units and price, so it can go to the sheet"
+            <button type="button" className="pc-small-btn" disabled={!c || units < 1 || units % 1 !== 0}
+              title={units % 1 !== 0 ? `Not whole packs of your ${k.per}` : "Move this listing into the matches (selected), with these units and price, so it can go to the sheet"}
               onClick={() => onAdd(o, units, price, { preset, feePct })}>Add as a match</button>
           </div>
         ) : null}
@@ -1531,19 +1540,12 @@ function amazonSizeText(title: string): string {
   // one item's size (owner, 15 Dec 2026: "6 x 200 ML" -> 200 ML; the 6 is shown as the pack)
   return m ? m[0].replace(/\s+/g, " ").replace(/^\d+\s*[x×]\s*(?=\d+(?:[.,]\d+)?\s*(?:ml|cl|l|ltr|g|kg|oz)\b)/i, "") : "—";
 }
+// A real size in a title: "75L", "450mm x 300m", "500g" ("" when there is none)
+const measureText = (t: string) => lengthText(t) || (t || "").match(/\b\d+(?:[.,]\d+)?\s*(?:ml|cl|ltr|litres?|l|g|kg|oz|cm|mm)\b/i)?.[0].replace(/\s+/g, " ") || "";
 // "Refills (3)", "Sponges (10)": pieces in one item, written as a number in brackets after the piece word
 function itemCount(t: string): [string] | null {
   const m = t.match(new RegExp(`\\b(${PIECE_WORDS})\\s*\\((\\d+)\\)`, "i"));
   return m && !/^packs?$/i.test(m[1]) ? [`${m[2]} ${m[1].toLowerCase()}`] : null;
-}
-// Pieces named in an Amazon title for a count size: "Pack of 3 Satchets" = 3, "15 Bags" = 15 (0 when none)
-function amazonPieces(title: string): number {
-  const t = title || "";
-  const ic = itemCount(t);
-  if (ic) return parseInt(ic[0], 10);
-  const m = t.match(new RegExp(`\\bpack of (\\d+)(?:\\s+(?:${PIECE_WORDS}))?\\b`, "i")) || t.match(new RegExp(`\\b(\\d+)\\s+(?:[a-z-]+\\s+)?(?:${PIECE_WORDS})\\b`, "i"))
-    || t.match(/\b(\d+)\s*(?:'s|pk|pcs|count|ct)\b/i);
-  return m ? +m[1] : 0;
 }
 
 function PhotoBox({ src, alt, size, onClick, onState }: { src: string; alt: string; size: number; onClick?: () => void; onState?: (ok: boolean) => void }) {
@@ -1617,12 +1619,12 @@ function SupplierPanel({ result, sup, info, onWeight, search, code, onSetImage, 
   const [brokenPhoto, setBrokenPhoto] = useState("");
   const hasPhoto = !!photo && brokenPhoto !== photo;
   const [pasted, setPasted] = useState("");
-  const kgPack = sup.unitKg ? sup.unitKg * sup.pack : NaN;
+  const kgPack = sup.unitKg ? sup.unitKg * sup.pack : NaN, per = piecesPerUnit(result);
   const facts: [string, React.ReactNode][] = [
-    ["Size", result.size || "—"],
-    ["Pack", supplierCount(result.size || "") > 1 ? `${sup.pack} × ${result.size.trim()}` : String(sup.pack)],
+    ["Size", per > 1 ? measureText(result.title || "") || "—" : result.size || "—"], // "100pk" is a count: shown at Pack
+    ["Pack", per > 1 ? `${piecesText(sup.pack, per)} pieces (${sup.pack} × ${result.size.trim()})` : String(sup.pack)],
     ["Pack price", gbp(sup.packPrice)],
-    ["Unit cost", gbp(sup.unit)],
+    [per > 1 ? `Cost of ${per}` : "Unit cost", gbp(sup.unit)],
     ["Weight", <WeightEdit key="weight" sup={sup} kgPack={kgPack} onWeight={onWeight} />],
     ["Brand", brandLabel(result)],
     ["EAN", !result.ean ? "—" : realEan(result.ean) ? result.ean : `${result.ean} (not real)`],
@@ -1699,12 +1701,13 @@ function ComparisonDetail({ result, candidate, k, sup, profit, onOverride, onFet
   const o = overrideOf(result, candidate);
   const title = candidate.amazonTitle || candidate.title;
   const url = candidate.asin ? `https://www.amazon.co.uk/dp/${candidate.asin}` : candidate.productUrl;
+  const pcs = (units: number) => piecesText(units, k.per), one = k.per > 1 ? `for ${k.per}` : "unit"; // "£0.24 for 10"
   const rows: [string, React.ReactNode, React.ReactNode][] = [
     ["Title", result.title, title],
     ["Brand", brandLabel(result), (title.match(new RegExp((result.brand || brandFromTitle(result.title)).replace(/[^A-Za-z0-9]/g, "").split("").join("[^A-Za-z0-9]?"), "i")) || [""])[0] || "—"],
-    ["Size", result.size || "—", amazonSizeText(title)],
-    ["Pack", `${sup.pack}`, `${k.amazonPack} (${k.mode === "same" ? "same pack" : `a pack of ${k.packUsed} is costed`})`],
-    ["Price", `${gbp(sup.packPrice)} pack · ${gbp(sup.unit)} unit`, `${Number.isFinite(k.listingPrice) ? `${gbp(k.listingPrice)}${k.amazonPack === 1 ? "" : " pack"} · ${gbp(amazonUnit(k))} unit` : "no £ price"}${candidate.buyBox && candidate.buyBox !== candidate.price ? ` (Buy Box ${candidate.buyBox})` : ""}`],
+    ["Size", k.per > 1 ? measureText(result.title || "") || "—" : result.size || "—", k.per > 1 ? measureText(title) || "—" : amazonSizeText(title)],
+    ["Pack", `${pcs(sup.pack)}${k.per > 1 ? " pieces" : ""}`, `${pcs(k.amazonPack)}${k.per > 1 ? " pieces" : ""} (${k.mode === "same" ? "same pack" : `a pack of ${pcs(k.packUsed)} is costed`})`],
+    ["Price", `${gbp(sup.packPrice)} pack · ${gbp(sup.unit)} ${one}`, `${Number.isFinite(k.listingPrice) ? `${gbp(k.listingPrice)}${k.amazonPack === 1 ? "" : " pack"} · ${gbp(amazonUnit(k))} ${one}` : "no £ price"}${candidate.buyBox && candidate.buyBox !== candidate.price ? ` (Buy Box ${candidate.buyBox})` : ""}`],
     ["Code", `EAN ${result.ean || "—"}`, <AsinChip key="asin" asin={candidate.asin} url={url} />],
     ["Weight", sup.unitKg ? `${sup.unitKg} kg each` : "—", `${k.weight.kg != null ? `about ${k.weight.kg} kg parcel` : "assumed under 2 kg"} (${k.weight.why})`],
     ["Category", "—", candidate.category || "not read yet"],
@@ -1713,10 +1716,10 @@ function ComparisonDetail({ result, candidate, k, sup, profit, onOverride, onFet
   const slab = k.weight.slot === "small" ? "under 2 kg" : k.weight.slot === "medium" ? "2–15 kg" : "over 15 kg";
   const kg = k.weight.kg != null ? `${k.weight.kg} kg${sup.unitKg ? "" : " estimated"}, ` : "weight unknown, taken as ";
   const breakdown: Array<["Amazon" | "Supplier" | "Settings" | "", string, string]> = c ? [
-    ["", k.modeText, `${k.packUsed}`],
-    ["Amazon", k.packUsed === k.amazonPack ? `Selling price for ${k.packUsed}` : `Selling price for ${k.packUsed} (${gbp(k.listingPrice)} ÷ ${k.amazonPack} × ${k.packUsed})`, gbp(c.price)],
-    ["Amazon", `Unit price ${gbp(k.listingPrice)} ÷ ${k.amazonPack} (information only)`, gbp(amazonUnit(k))],
-    ["Supplier", k.mode === "same" ? `Product cost (pack of ${sup.pack})` : `Product cost ${gbp(sup.unit)} × ${k.packUsed} (${gbp(sup.packPrice)} ÷ ${sup.pack} each)`, gbp(c.cog)],
+    ["", k.modeText, `${pcs(k.packUsed)}`],
+    ["Amazon", k.packUsed === k.amazonPack ? `Selling price for ${pcs(k.packUsed)}` : `Selling price for ${pcs(k.packUsed)} (${gbp(k.listingPrice)} ÷ ${pcs(k.amazonPack)} × ${pcs(k.packUsed)})`, gbp(c.price)],
+    ["Amazon", k.per > 1 ? `Price for ${k.per} pieces (information only)` : `Unit price ${gbp(k.listingPrice)} ÷ ${k.amazonPack} (information only)`, gbp(amazonUnit(k))],
+    ["Supplier", k.mode === "same" ? `Product cost (pack of ${pcs(sup.pack)})` : k.per > 1 ? `Product cost of ${pcs(k.packUsed)} pieces (${gbp(sup.packPrice)} for ${pcs(sup.pack)})` : `Product cost ${gbp(sup.unit)} × ${k.packUsed} (${gbp(sup.packPrice)} ÷ ${sup.pack} each)`, gbp(c.cog)],
     ["Amazon", `Referral fee ${c.refPct}% of the selling price${c.referralMin ? " (minimum)" : ""} · ${k.feePct ? "your own fee" : feeShort(k.preset)}`, gbp(c.referral)],
     ...(profit.dsfOn === false ? [] : [["Amazon", `Digital services fee ${profit.dsfPct}% of the referral fee`, gbp(c.dsf)] as ["Amazon", string, string]]),
     ["Amazon", "VAT on the selling price", gbp(c.vat)],
@@ -1725,8 +1728,8 @@ function ComparisonDetail({ result, candidate, k, sup, profit, onOverride, onFet
     ["", "Total cost", gbp(c.totalCost)],
     ["", "Gross profit", gbp(c.net)],
     ["", "Margin / ROI", `${pc(c.margin)} / ${pc(c.roi)}`],
-    ["Amazon", `Break-even selling price for ${k.packUsed}`, gbp(c.breakEven)],
-    ["Supplier", `Most to pay for ${k.packUsed} at ${profit.targetRoi}% ROI`, gbp(c.maxBuy)],
+    ["Amazon", `Break-even selling price for ${pcs(k.packUsed)}`, gbp(c.breakEven)],
+    ["Supplier", `Most to pay for ${pcs(k.packUsed)} at ${profit.targetRoi}% ROI`, gbp(c.maxBuy)],
   ] : [];
   return (
     <div className="pc-detail" onClick={(e) => e.stopPropagation()}>
@@ -1746,7 +1749,7 @@ function ComparisonDetail({ result, candidate, k, sup, profit, onOverride, onFet
               onChange={(e) => onOverride({ price: parseFloat(e.target.value) || undefined })} />
           </label>
           <label>Pieces in the Amazon listing
-            <input type="number" step="1" min="1" defaultValue={k.amazonPack} onChange={(e) => onOverride({ units: parseInt(e.target.value, 10) || undefined })} />
+            <input type="number" step="1" min="1" defaultValue={pcs(k.amazonPack)} title={k.per > 1 ? `Whole packs of ${k.per}, as your supplier sells them` : undefined} onChange={(e) => onOverride({ units: unitsOfPieces(parseInt(e.target.value, 10) || 0, k.per) })} />
           </label>
           <label>Fee category
             <select value={k.preset} disabled={!!k.feePct} title={k.feePct ? "Your own fee % is used: empty it to use the category again" : undefined} onChange={(e) => onOverride({ preset: (e.target.value || undefined) as FeePreset | undefined })}>
@@ -1835,28 +1838,31 @@ function SizeEdit({ typed, supplierSize, onSave, children }: { typed?: string; s
 
 // Pack chip you can click to type the number of pieces in the listing (owner, 23 Dec 2026: "Pack (2, ...)" was costed as
 // 1). Enter or leaving the box saves it (kept per EAN + ASIN for next time); an empty box goes back to the app's count.
-function PackEdit({ k, supPack, unit, byYou, from, onSave }: { k: ListingProfit; supPack: number; unit?: string; byYou: boolean; from?: string; onSave: (units: number | undefined) => void }) {
+function PackEdit({ k, supPack, byYou, from, onSave, onOtherSize }: { k: ListingProfit; supPack: number; byYou: boolean; from?: string; onSave: (units: number | undefined) => void; onOtherSize?: (pieces: number) => void }) {
   const [editing, setEditing] = useState(false);
-  // A supplier size that is a count itself ("10pk"): say what is counted, "1 × 10pk · supplier 10 × 10pk" (owner, 28 Dec 2026:
-  // "Pack of 10 ... Amazon pack 1" read as size and pack mixed up)
-  const of = unit ? ` × ${unit}` : "";
-  const label = <><b>Amazon pack</b> {k.amazonPack}{of}{k.mode === "same" ? " · same" : ` · supplier ${supPack}${of}`}{byYou ? " · set by you" : from ? " · from product page" : ""}</>;
+  const label = <><b>Amazon pack</b> {piecesText(k.amazonPack, k.per)}{k.mode === "same" ? " · same as supplier" : ` · supplier ${piecesText(supPack, k.per)}`}{byYou ? " · set by you" : from ? " · from product page" : ""}</>;
   if (!editing) {
     return (
       <button type="button" className={`pc-chip pc-chip-btn ${k.mode === "same" ? "ok" : "warn"}${byYou ? " pc-byyou" : ""}`} onClick={(e) => { e.stopPropagation(); setEditing(true); }}
-        title={`${from ? `Number of items read on the Amazon product page (${from}). ` : ""}Wrong? Click and type how many pieces this Amazon listing has: the profit follows and the number is kept for next time.`}>
+        title={`${k.per > 1 ? `Counted in pieces: your supplier sells ${supPack > 1 ? `${supPack} packs of ${k.per}` : `a pack of ${k.per}`}. ` : ""}${from ? `Number of items read on the Amazon product page (${from}). ` : ""}Wrong? Click and type how many pieces this Amazon listing has: the profit follows and the number is kept for next time.`}>
         {label} <span aria-hidden="true">✎</span>
       </button>
     );
   }
-  const done = (v: string) => { setEditing(false); const n = parseInt(v, 10); onSave(n >= 1 ? n : undefined); };
+  const done = (v: string) => {
+    setEditing(false);
+    const n = parseInt(v, 10);
+    if (!(n >= 1)) { onSave(undefined); return; }
+    const units = unitsOfPieces(n, k.per);
+    if (units !== undefined) onSave(units); else onOtherSize?.(n); // 50 pieces for your 100: another size
+  };
   return (
     <span className="pc-chip pc-pack-edit" onClick={(e) => e.stopPropagation()}>
       <b>Pieces in this listing</b>
-      <input type="number" min={1} step={1} autoFocus defaultValue={k.amazonPack} aria-label="Pieces in this Amazon listing"
+      <input type="number" min={1} step={1} autoFocus defaultValue={piecesText(k.amazonPack, k.per)} aria-label="Pieces in this Amazon listing"
         onKeyDown={(e) => { e.stopPropagation(); if (e.key === "Enter") done(e.currentTarget.value); if (e.key === "Escape") setEditing(false); }}
         onBlur={(e) => done(e.currentTarget.value)} />
-      <small>Enter to save · empty = app&apos;s count</small>
+      <small>Enter to save · empty = app&apos;s count{k.per > 1 ? ` · not whole packs of ${k.per}: goes to Other sizes` : ""}</small>
     </span>
   );
 }
@@ -2118,6 +2124,8 @@ function ProductCardView({
                   <div className="pc-info">
                     <div className="pc-row-title">{dictionaryReady() ? <HighlightedTitle title={title} m={titleMatchOf(result, candidate)} /> : title}</div>
                     <div className="pc-chips">
+                      {/* Your size is a count ("100pk"): that is the Pack, so no Size is shown unless the title names a real one (75L) */}
+                      {k.per > 1 && !o.sizeText && !candidate.sizeFrom && !measureText(title) ? null : (
                       <SizeEdit typed={o.sizeText} supplierSize={result.size || ""} onSave={(sizeText, units) => units === "other" ? onMove?.(candidate.asin, "size", sizeText) : onOverride(key, units === "keep" ? { sizeText } : { sizeText, units })}>
                       {candidate.sizeFrom ? <span className="pc-chip ok" title="The title gives no size: read on the Amazon product page"><b>Size</b> {candidate.sizeFrom}</span>
                         : (() => {
@@ -2134,32 +2142,28 @@ function ProductCardView({
                             const u = k.amazonPack, known = !!o.units || titleReadOf(result, candidate).sure || !!candidate.ai;
                             return <span className={`pc-chip${known ? " ok" : ""}`}><b>Size</b> {!known ? `${amazonSizeText(title)} · yours is ${result.size}` : u === 1 ? `same as your ${result.size}` : `${u} × your ${result.size}`}</span>;
                           }
-                          const n = supplierCount(result.size || ""), p = n ? amazonPieces(title) : 0, per = p && k.amazonPack > 1 && p % k.amazonPack === 0 ? p / k.amazonPack : p;
-                          // say what the size is in your units (owner, 24 Dec 2026: "12 Rolls · same as your 4pk" read as if 12 = 4)
-                          const note = !n ? "" : p === n ? ` · same as your ${result.size}` : per === n && k.amazonPack > 1 ? ` = ${k.amazonPack} × your ${result.size}`
-                            : packsOfSupplierCount(title, n) > 0 ? ` = ${packsOfSupplierCount(title, n)} × your ${result.size}` : p && p % n === 0 ? ` = ${p / n} × your ${result.size}` : p ? ` · yours is ${result.size}` : "";
-                          const ok = !!note && !note.startsWith(" · yours");
-                          const text = amazonSizeText(title), packOf = n ? text.match(/^pack of (\d+)(?:\s+(.+))?$/i) : null; // your unit is a count: "Pack of 10" are the pieces in it
-                          return <span className={`pc-chip${ok ? " ok" : ""}`} title={ok ? `One of your units is ${result.size}. In your units: ${note.replace(/^ [·=] /, "")}` : undefined}><b>Size</b> {packOf ? `${packOf[1]} ${packOf[2] || "pieces"}` : text}{note}</span>;
+                          return <span className="pc-chip"><b>Size</b> {k.per > 1 ? measureText(title) : amazonSizeText(title)}</span>;
                         })()}
                       </SizeEdit>
-                      <PackEdit k={k} supPack={sup.pack} unit={supplierCount(result.size || "") > 1 ? result.size.trim() : undefined} byYou={!!o.units} from={candidate.countFrom} onSave={(units) => onOverride(key, { units })} />
+                      )}
+                      <PackEdit k={k} supPack={sup.pack} byYou={!!o.units} from={candidate.countFrom} onSave={(units) => onOverride(key, { units })}
+                        onOtherSize={onMove ? (n) => onMove(candidate.asin, "size", `${n} pieces`) : undefined} />
                       {!candidate.ai && !candidate.countFrom && !candidate.addedByYou && !o.units && !titleReadOf(result, candidate).sure
                         ? (onCheckPack && extensionReady ? (
                           <button type="button" className="pc-chip warn pc-chip-btn" disabled={checkingPack.has(candidate.asin)}
                             title={`The title doesn't make the pack count clear (${titleReadOf(result, candidate).why}). One click: reads this listing's Amazon product page (Number of items, About this item); if that doesn't settle it either, the AI reads it.`}
                             onClick={(e) => { e.stopPropagation(); const a = candidate.asin; setCheckingPack((s) => new Set(s).add(a));
                               void onCheckPack([a]).finally(() => setCheckingPack((s) => { const n = new Set(s); n.delete(a); return n; })); }}>
-                            {checkingPack.has(candidate.asin) ? "Reading the product page…" : `Pack unclear (${titleReadOf(result, candidate).units}?) · Check now`}
+                            {checkingPack.has(candidate.asin) ? "Reading the product page…" : `Pack unclear (${piecesText(titleReadOf(result, candidate).units, k.per)}?) · Check now`}
                           </button>
-                        ) : <span className="pc-chip warn" title={`The title doesn't make the pack count clear: ${titleReadOf(result, candidate).why}. The AI reads it when a model is free; until then check the pack by eye.`}>Pack unclear ({titleReadOf(result, candidate).units}?) · check by eye</span>) : null}
+                        ) : <span className="pc-chip warn" title={`The title doesn't make the pack count clear: ${titleReadOf(result, candidate).why}. The AI reads it when a model is free; until then check the pack by eye.`}>Pack unclear ({piecesText(titleReadOf(result, candidate).units, k.per)}?) · check by eye</span>) : null}
                       {candidate.ai ? (
                         <span className={`pc-chip ${candidate.ai.sameSize ? (aiUnitsOf(candidate) ? "ok" : "") : "warn"}`}
                           title={`AI title reader${candidate.ai.by ? ` · ${candidate.ai.by}` : ""} (${candidate.ai.confidence} confidence): ${candidate.ai.reason}${candidate.ai.confidence === "low" ? " · low confidence, not used" : ""}`}>
                           <b>AI</b> {candidate.ai.units} of your units{candidate.ai.perItem ? ` · ${candidate.ai.perItem} each` : ""}{candidate.ai.sameSize ? "" : " · other size?"}{aiSameProduct(candidate) === true && dictionaryReady() && titleMatchOf(result, candidate).label === "variant" ? " · same product (title words say otherwise)" : ""}
                         </span>
                       ) : null}
-                      <span className="pc-chip"><b>Price</b> {Number.isFinite(k.listingPrice) ? gbp(k.listingPrice) : "—"}{k.amazonPack !== 1 && Number.isFinite(k.listingPrice) ? <small> {gbp(amazonUnit(k))} each</small> : null}{candidate.buyBox && candidate.buyBox !== candidate.price ? <small> Buy Box {candidate.buyBox}</small> : null}</span>
+                      <span className="pc-chip"><b>Price</b> {Number.isFinite(k.listingPrice) ? gbp(k.listingPrice) : "—"}{k.amazonPack !== 1 && Number.isFinite(k.listingPrice) ? <small> {gbp(amazonUnit(k))} {k.per > 1 ? `per ${k.per}` : "each"}</small> : null}{candidate.buyBox && candidate.buyBox !== candidate.price ? <small> Buy Box {candidate.buyBox}</small> : null}</span>
                       <span className="pc-chip"><b>Fee</b> {k.feePct ? `${k.feePct}% · set by you` : feeShort(k.preset)}</span>
                       {candidate.bought ? <span className="pc-chip ok" title="Amazon's own label on the search page"><b>Sales</b> {candidate.bought}</span> : null}
                       {candidate.addedByYou ? <span className="pc-chip warn" title="You moved this listing from Other sizes">Added by you
@@ -2197,7 +2201,7 @@ function ProductCardView({
                           title={c.net >= minProfit - 1e-9 && !k.tooGood && !brandConfirmed(candidate) ? "Not counted as profitable until the brand on its Amazon page is checked (check now)" : undefined}>
                           {k.tooGood ? "check the price" : c.net >= minProfit - 1e-9 ? (brandConfirmed(candidate) ? "profit" : "profit · check brand") : c.net > 0 ? "low profit" : "not profitable"}</span>
                         </div>
-                        <span title={k.modeText}>pack of {k.packUsed} · margin {pc(c.margin)} · ROI {pc(c.roi)}</span>
+                        <span title={k.modeText}>pack of {piecesText(k.packUsed, k.per)} · margin {pc(c.margin)} · ROI {pc(c.roi)}</span>
                         {k.tooGood ? (
                           <span className="pc-toogood" onClick={(e) => e.stopPropagation()} title={`A profit of ${gbp(checkFromOf(profit))} or more is often one seller's inflated price. Not counted as profitable until you check the price on Amazon and mark it OK.`}>
                             Too good? Check the price{onPriceOk ? <> · <button type="button" className="pc-linkbtn" onClick={() => onPriceOk(candidate.asin, true)}>Price is OK</button></> : null}
