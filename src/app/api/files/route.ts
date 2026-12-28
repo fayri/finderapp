@@ -10,28 +10,9 @@
 //   POST {action:"reviewed", id, position}         -> {ok, position}   (product of the LAST save to the Google Sheet (24 Dec 2026);
 //                                                      the page jumps there when the file is loaded, owner 10 Dec 2026)
 import { createHash, randomUUID } from "node:crypto";
-import { neon } from "@neondatabase/serverless";
+import { dbUrl, pack, sql, unpack } from "@/lib/db";
 
 export const maxDuration = 30;
-const dbUrl = () => (process.env.DATABASE_URL || "").trim();
-let ready: Promise<unknown> | null = null;
-function sql() {
-  const q = neon(dbUrl());
-  if (!ready) {
-    ready = q`create table if not exists uploaded_files (
-      id text primary key, page text not null, name text not null default '', hash text not null,
-      row_count integer not null default 0, browser_id text not null default '', uploaded_at timestamptz not null default now(),
-      scanned_at timestamptz, searched integer not null default 0, total integer not null default 0,
-      hidden boolean not null default false, source jsonb not null
-    )`.then(() => q`create index if not exists uploaded_files_page on uploaded_files (page, hidden, uploaded_at desc)`)
-      .then(() => q`alter table uploaded_files add column if not exists last_saved_pos integer not null default 0`)
-      .then(() => q`alter table uploaded_files add column if not exists last_saved_at timestamptz`)
-      .then(() => q`create table if not exists column_choices (page text not null, layout text not null, choice jsonb not null,
-        updated_at timestamptz not null default now(), primary key (page, layout))`)
-      .catch((e) => { ready = null; throw e; });
-  }
-  return { q, ready };
-}
 const page = (p: unknown) => (p === "regal" ? "regal" : p === "offers" ? "offers" : "amazon");
 const str = (v: unknown, max: number) => String(v ?? "").slice(0, max);
 
@@ -49,10 +30,10 @@ export async function GET(req: Request) {
     await init;
     const id = url.searchParams.get("id");
     if (id) {
-      const rows = (await q`select source, last_saved_pos from uploaded_files where id = ${str(id, 64)}`) as Array<{ source: unknown; last_saved_pos: number }>;
-      return rows.length ? Response.json({ ok: true, source: rows[0].source, lastSavedPos: rows[0].last_saved_pos || 0 }) : Response.json({ ok: false, error: "Not found" }, { status: 404 });
+      const rows = (await q`select encode(source, 'base64') as source, last_saved_pos from finder.uploaded_files where id = ${str(id, 64)}`) as Array<{ source: string; last_saved_pos: number }>;
+      return rows.length ? Response.json({ ok: true, source: unpack(rows[0].source), lastSavedPos: rows[0].last_saved_pos || 0 }) : Response.json({ ok: false, error: "Not found" }, { status: 404 });
     }
-    const rows = (await q`select id, name, row_count, browser_id, uploaded_at, scanned_at, searched, total, last_saved_pos, last_saved_at from uploaded_files
+    const rows = (await q`select id, name, row_count, browser_id, uploaded_at, scanned_at, searched, total, last_saved_pos, last_saved_at from finder.uploaded_files
       where page = ${page(url.searchParams.get("page"))} and hidden = false order by greatest(uploaded_at, coalesce(scanned_at, uploaded_at)) desc limit 100`) as Row[];
     return Response.json({ ok: true, files: rows.map(toFile) });
   } catch (e) {
@@ -75,42 +56,42 @@ export async function POST(req: Request) {
         rows, eanColumnIndex: Number(src.eanColumnIndex) || 0, headerRowNumber: src.headerRowNumber == null ? null : Number(src.headerRowNumber) };
       const json = JSON.stringify(source);
       const hash = createHash("sha256").update(page(b.page) + "|" + JSON.stringify([source.headers, rows])).digest("hex");
-      const found = (await q`select id, last_saved_pos from uploaded_files where page = ${page(b.page)} and hash = ${hash} limit 1`) as Array<{ id: string; last_saved_pos: number }>;
+      const found = (await q`select id, last_saved_pos from finder.uploaded_files where page = ${page(b.page)} and hash = ${hash} limit 1`) as Array<{ id: string; last_saved_pos: number }>;
       if (found.length) {
-        await q`update uploaded_files set hidden = false, name = ${source.fileName} where id = ${found[0].id}`;
+        await q`update finder.uploaded_files set hidden = false, name = ${source.fileName} where id = ${found[0].id}`;
         return Response.json({ ok: true, id: found[0].id, existing: true, lastSavedPos: found[0].last_saved_pos || 0 });
       }
       const id = randomUUID();
-      await q`insert into uploaded_files (id, page, name, hash, row_count, browser_id, total, source)
-        values (${id}, ${page(b.page)}, ${source.fileName}, ${hash}, ${rows.length}, ${str(b.browserId, 64)}, ${rows.length}, ${json}::jsonb)`;
+      await q`insert into finder.uploaded_files (id, page, name, hash, row_count, browser_id, total, source)
+        values (${id}, ${page(b.page)}, ${source.fileName}, ${hash}, ${rows.length}, ${str(b.browserId, 64)}, ${rows.length}, decode(${pack(json)}, 'base64'))`;
       return Response.json({ ok: true, id, existing: false });
     }
     // The owner's column choice per layout (its column names), see lib/column-choice.ts (owner, 25 Dec 2026)
     if (b.action === "columns-get" || b.action === "columns-set") {
       const layout = createHash("sha256").update(str(b.layout, 20000)).digest("hex");
       if (b.action === "columns-get") {
-        const rows = (await q`select choice from column_choices where page = ${page(b.page)} and layout = ${layout}`) as Array<{ choice: unknown }>;
+        const rows = (await q`select choice from finder.column_choices where page = ${page(b.page)} and layout = ${layout}`) as Array<{ choice: unknown }>;
         return Response.json({ ok: true, choice: rows[0]?.choice ?? null });
       }
       const json = JSON.stringify(b.choice ?? null);
       if (json === "null" || json.length > 5000) return Response.json({ ok: false, error: "Bad choice." }, { status: 400 });
-      await q`insert into column_choices (page, layout, choice) values (${page(b.page)}, ${layout}, ${json}::jsonb)
+      await q`insert into finder.column_choices (page, layout, choice) values (${page(b.page)}, ${layout}, ${json}::jsonb)
         on conflict (page, layout) do update set choice = excluded.choice, updated_at = now()`;
       return Response.json({ ok: true });
     }
     if (b.action === "progress") {
-      await q`update uploaded_files set scanned_at = now(), searched = ${Math.max(0, Number(b.searched) || 0)}, total = ${Math.max(0, Number(b.total) || 0)}
+      await q`update finder.uploaded_files set scanned_at = now(), searched = ${Math.max(0, Number(b.searched) || 0)}, total = ${Math.max(0, Number(b.total) || 0)}
         where id = ${str(b.id, 64)}`;
       return Response.json({ ok: true });
     }
     if (b.action === "reviewed") {
       const pos = Math.max(0, Math.floor(Number(b.position) || 0));
-      const rows = (await q`update uploaded_files set last_saved_pos = ${pos}, last_saved_at = now()
+      const rows = (await q`update finder.uploaded_files set last_saved_pos = ${pos}, last_saved_at = now()
         where id = ${str(b.id, 64)} returning last_saved_pos`) as Array<{ last_saved_pos: number }>;
       return Response.json({ ok: true, position: rows[0]?.last_saved_pos ?? 0 });
     }
     if (b.action === "hide") {
-      await q`update uploaded_files set hidden = true where id = ${str(b.id, 64)}`;
+      await q`update finder.uploaded_files set hidden = true where id = ${str(b.id, 64)}`;
       return Response.json({ ok: true });
     }
     return Response.json({ ok: false, error: "Unknown action." }, { status: 400 });

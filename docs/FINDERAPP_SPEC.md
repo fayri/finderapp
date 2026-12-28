@@ -1,6 +1,6 @@
 # FinderApp: full specification (rebuild guide)
 
-Last updated 28 Dec 2026 (less Render bandwidth, suspicious profit limit, special fee, Amazon unit price). This is the single source for rebuilding FinderApp. It lists every rule the owner has set and how the app applies it. Where it disagrees with older sections of PROJECT_BRAIN.md, this file wins.
+Last updated 28 Dec 2026 (new database, photos at once, two tabs hidden, less Render bandwidth, suspicious profit limit, special fee, Amazon unit price). This is the single source for rebuilding FinderApp. It lists every rule the owner has set and how the app applies it. Where it disagrees with older sections of PROJECT_BRAIN.md, this file wins.
 
 ## 1. What it is, where it lives
 
@@ -10,7 +10,7 @@ Last updated 28 Dec 2026 (less Render bandwidth, suspicious profit limit, specia
   - Main screen: `src/components/amazon-workbench.tsx`. It serves `/amazon` and `/offers` (`mode="offers"`).
   - Chrome extension: `extension/`.
 - **Hosting:** Render, `https://finderapp-b34e.onrender.com`. It auto-deploys from the branch, and the page header shows `BUILD <short commit>`. **Never Vercel.**
-- **Database:** Neon Postgres through `DATABASE_URL` (Render env). Every table is created on first use by its API route.
+- **Database:** Neon Postgres through `DATABASE_URL` (Render env). All tables are in one file, `src/lib/db.ts`, in the Postgres schema `finder`, and are created on first use (see section 9).
 - **Render env vars:**
   - `DATABASE_URL`, `SHEET_URL` (Apps Script web app), `SHEET_PIN`
   - `GEMINI_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` (optional)
@@ -28,8 +28,8 @@ Last updated 28 Dec 2026 (less Render bandwidth, suspicious profit limit, specia
 
 | Page | What |
 |---|---|
-| `/` | Regal image lookup by EAN: any file size, batches of 50, 10 s pace, "not found" rows left out of downloads. |
-| `/amazon` | Supplier file (CSV/XLSX), e.g. the Regal list: search Amazon, match, profit, sheet. |
+| `/regal` (hidden from the header since 28 Dec 2026; `/` opens `/offers`) | Regal image lookup by EAN: any file size, batches of 50, 10 s pace, "not found" rows left out of downloads. |
+| `/amazon` (hidden from the header since 28 Dec 2026) | Supplier file (CSV/XLSX), e.g. the Regal list: search Amazon, match, profit, sheet. |
 | `/offers` | Supplier offer sheets (XLSX). **Same rules and formulas as /amazon**; only the file reading and the column choice differ. |
 
 ## 3. Reading supplier files
@@ -164,7 +164,7 @@ Last updated 28 Dec 2026 (less Render bandwidth, suspicious profit limit, specia
   - Vitamins 5% to £10, then 15%
   - Pet 5% to £10, then 15%
   - Jewellery 20% to £225, then 5%
-  - **Special fee % (27 Dec 2026):** next to the fee category in the working: a referral fee % for this one listing. It replaces the category's fee (minimum £0.25 stays); empty = the category again. The special fee and a category chosen by hand are both kept per EAN + ASIN (`listing_overrides.fee_pct`, `fee_preset`).
+  - **Special fee % (27 Dec 2026):** next to the fee category in the working: a referral fee % for this one listing. It replaces the category's fee (minimum £0.25 stays); empty = the category again. The special fee and a category chosen by hand are both kept per EAN + ASIN (`listing_edits.fee_pct`, `fee_preset`).
 - **Amazon unit price (27 Dec 2026):** price ÷ pieces in the listing, shown next to the price, in the side-by-side table and in the working. Information only, never used in the profit.
 - **VAT:** price/6, unrounded. The digital services fee (2% of referral) is off by default.
 - **Shipping / packaging slabs:** under 2 kg £2.07 + £0.12; 2–15 kg £2.70 + £0.35; over 15 kg £4.59 + £0.35.
@@ -193,6 +193,7 @@ Last updated 28 Dec 2026 (less Render bandwidth, suspicious profit limit, specia
   - Supplier code column: the column shown as "Supplier code", else one named Code / SKU / Item code, else "No" in the Regal layout.
 - **Real EAN only (25 Dec 2026):** an EAN that is empty, all zeros, one repeated digit or has fewer than 7 digits after the zeros (`0000000062671`) is never searched. A zero EAN "fitted" every page, so other products without a barcode got the photo of C FOLD HAND TOWELS. The card says "not real" next to it. It stays in the saved-result key, so searched products are not lost.
 - **Photos:**
+  - **Shown as soon as a file is loaded (28 Dec 2026):** the photo found on an earlier day (asked once for the whole file, `POST /api/supplier-photo`), else Regal's own address for the product code. The browser loads it with the card. The background then checks every photo, the page being viewed first; a photo found is never dropped because the page changed meanwhile.
   - The file's photo column, else regalsales.co.uk by EAN (`/api/lookup`), else, on /offers, the supplier's website. The card links to the page the photo came from.
   - Regal: the photo named after the product number (`/product/image/mediumsmall/<No>_0.jpeg`), which is exact.
   - `/api/supplier-photo` searches by supplier code, EAN, then title, and takes the og:image or JSON-LD image. A code counts only when the page's address ends with it or the page gives it as its code, and a third of the title's words agree. Sites behind a login are skipped and the page says so.
@@ -213,12 +214,17 @@ Last updated 28 Dec 2026 (less Render bandwidth, suspicious profit limit, specia
   - **A tick is used once (26 Dec 2026):** after a successful Add, Update or Remove those listings are unticked, so an added listing never waits under Update or Remove. To update or remove, the owner ticks listings and presses the button. When the sheet gives an error the ticks stay.
   - **Clear ticks (26 Dec 2026):** next to the ticked count; unticks every listing of the file, on all pages, with Undo. The sheet is not changed. Listings added as a match on an earlier day come back unticked when the file is loaded; only adding one ticks it.
   - A listing can be ticked only once its brand is confirmed. "Download ticked" makes a CSV.
+- **Database for 100,000+ products (28 Dec 2026, `src/lib/db.ts`, schema `finder`):**
+  - It started empty. The tables used before are still in `public`, are not read any more, and are deleted by `db/remove-old-tables.sql` (Neon SQL Editor, after a backup). `POST /api/checked {action:"bring-old"}` copies the old searches and brand checks into the new tables; only when the owner asks.
+  - A product is found by a 16-byte fingerprint of its key; its Amazon result is stored compressed (about 2.2 KB instead of 11.5 KB). Brand and seller are stored once per ASIN.
+  - Tested with 100,000 products and 1,300,000 listings: about 444 MB; one page of results in about 10 ms.
+  - Searching takes about 32 seconds a product (median of the 1,663 Regal products).
 - **Neon tables:**
 
   | Table | Holds |
   |---|---|
-  | `checked_products` | search register and results |
-  | `seller_checks` | product-page reads, 30 days |
+  | `products` | search register and results |
+  | `listings` | product-page reads, 30 days |
   | `ai_reads` / `ai_usage` | AI reads and usage |
   | `uploaded_files` | file list with progress and the last save position |
   | `offer_images` | photos from offer sheets |
@@ -227,7 +233,7 @@ Last updated 28 Dec 2026 (less Render bandwidth, suspicious profit limit, specia
   | `price_checks` | £3+ prices marked OK |
   | `product_weights` | weight of one piece: typed, or from the supplier's website |
   | `brand_reviews` | page-brand verdicts |
-  | `listing_overrides` | units, price, moved, size_text, fee_preset, fee_pct per EAN+ASIN |
+  | `listing_edits` | units, price, moved, size_text, fee_preset, fee_pct per EAN+ASIN |
   | `column_choices` | the owner's column choice per set of column names |
   | `ext_log` | extension log |
 

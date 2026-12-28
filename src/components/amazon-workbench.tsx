@@ -42,6 +42,7 @@ import { getApiErrorMessage } from "@/lib/amazon-api-errors";
 import { verifyAmazonCandidates, updateAmazonTitleMatch } from "@/lib/amazon-visual-matching";
 import { columnLetter, normalizeEan, parseSpreadsheet } from "@/lib/spreadsheet";
 import { lookupSummary, checkedKey, lookupChecked, markChecked } from "@/lib/checked";
+import { cachedResults, dropResults, keepResults } from "@/lib/result-cache";
 import { lookupAdded, removeAdded, saveAdded, type AddedMatch } from "@/lib/added-matches";
 import { SavedFiles } from "@/components/saved-files";
 import { browserId, loadFileInfo, reportProgress, reportReviewed, saveFileInfo, type SavedFile } from "@/lib/saved-files";
@@ -670,6 +671,14 @@ const optionLabels: Record<string, string> = {
   "agent:brand+size+pack+title": "Brand + Size + Pack + Title",
 };
 
+
+// The photo to show at once, before the background has looked for it (owner, 28 Dec 2026: "the loaded page should show the
+// supplier's images"): the row's own photo, else the one found on an earlier day, else Regal's, which is named after the
+// product code. The browser loads it with the card; one that does not exist shows "No photo" and is looked for as before.
+type ReadyPhoto = { image: string; from: string; page?: string };
+let readyPhotos = new Map<string, ReadyPhoto>(); // product row key -> photo
+function setReadyPhotos(m: typeof readyPhotos) { readyPhotos = m; }
+const photoOf = (r: AmazonMatchRow) => r.regalImageUrl || readyPhotos.get(r.key)?.image || "";
 
 // Missing or broken supplier photo (owner, 2 Dec 2026 14:08-14:10): first try the supplier again (Regal photo URL built
 // from the Regal product code found by EAN), then the internet by EAN (Open Food / Beauty / Products / Pet Food Facts).
@@ -1305,7 +1314,7 @@ export type ListingFilter = "profitable" | "low" | "loss" | "all" | "other" | "v
 // "globals" changes when the shared lookups the cards read (dictionary, variants, brand and price checks) change.
 type ProductOrder = "file" | "profitable" | "highest";
 type ProductCardProps = React.ComponentProps<typeof ProductCardView> & { globals?: unknown };
-const CARD_DATA: Array<keyof ProductCardProps> = ["result", "profit", "defaultFilter", "extensionReady", "savedKeys", "busy", "position", "total", "activity", "queueAhead", "queued", "listingSort", "globals", "info", "supplierSearch", "supplierCode", "focusAt"];
+const CARD_DATA: Array<keyof ProductCardProps> = ["result", "earlyPhoto", "profit", "defaultFilter", "extensionReady", "savedKeys", "busy", "position", "total", "activity", "queueAhead", "queued", "listingSort", "globals", "info", "supplierSearch", "supplierCode", "focusAt"];
 const sameSup = (a: SupplierCost, b: SupplierCost) => a === b || (Object.keys(a) as Array<keyof SupplierCost>).every((k) => Object.is(a[k], b[k]));
 const ProductCard = React.memo(function ProductCard({ globals: _globals, ...props }: ProductCardProps) {
   void _globals;
@@ -1537,15 +1546,18 @@ function amazonPieces(title: string): number {
   return m ? +m[1] : 0;
 }
 
-function PhotoBox({ src, alt, size, onClick }: { src: string; alt: string; size: number; onClick?: () => void }) {
-  const [failed, setFailed] = useState(false);
+function PhotoBox({ src, alt, size, onClick, onState }: { src: string; alt: string; size: number; onClick?: () => void; onState?: (ok: boolean) => void }) {
+  const [failedSrc, setFailedSrc] = useState(""); // another photo gets its own chance
+  const failed = !!src && failedSrc === src;
   // Straight from the supplier's website (28 Dec 2026: no Render bandwidth); through our server only when that is refused
-  const [direct, setDirect] = useState(true);
+  const [proxied, setProxied] = useState("");
+  const direct = proxied !== src;
   return (
     <div className="pc-photo" style={{ width: size, height: size }} onClick={onClick}>
       {src && !failed ? (
         // eslint-disable-next-line @next/next/no-img-element
-        <img src={direct ? src : imageSource(src)} alt={alt} loading="lazy" onError={() => (direct && imageSource(src) !== src ? setDirect(false) : setFailed(true))} />
+        <img src={direct ? src : imageSource(src)} alt={alt} loading="lazy" onLoad={() => onState?.(true)}
+          onError={() => { if (direct && imageSource(src) !== src) setProxied(src); else { setFailedSrc(src); onState?.(false); } }} />
       ) : <span>{src ? "Photo unavailable" : "No photo"}</span>}
     </div>
   );
@@ -1601,6 +1613,9 @@ function WeightEdit({ sup, kgPack, onWeight }: { sup: SupplierCost; kgPack: numb
 function SupplierPanel({ result, sup, info, onWeight, search, code, onSetImage, onPhotoNow }: { result: AmazonMatchRow; sup: SupplierCost; info?: ProductInfo; onWeight?: (kg: number | null) => void; search?: string; code?: string; onSetImage?: (url: string) => void; onPhotoNow?: () => Promise<string> }) {
   const [photoBusy, setPhotoBusy] = useState(false);
   const [photoMsg, setPhotoMsg] = useState("");
+  const photo = photoOf(result), early = readyPhotos.get(result.key);
+  const [brokenPhoto, setBrokenPhoto] = useState("");
+  const hasPhoto = !!photo && brokenPhoto !== photo;
   const [pasted, setPasted] = useState("");
   const kgPack = sup.unitKg ? sup.unitKg * sup.pack : NaN;
   const facts: [string, React.ReactNode][] = [
@@ -1620,7 +1635,8 @@ function SupplierPanel({ result, sup, info, onWeight, search, code, onSetImage, 
   return (
     <aside className="pc-supplier" aria-label={`Supplier product ${result.title}`}>
       <p className="pc-kicker">Supplier</p>
-      <PhotoBox src={result.regalImageUrl} alt={`Supplier photo: ${result.title}`} size={200} />
+      <PhotoBox src={photo} alt={`Supplier photo: ${result.title}`} size={200} onState={(ok) => setBrokenPhoto(ok ? "" : photo)} />
+      {!result.regalImageUrl && hasPhoto && early ? <p className="pc-note warn">Photo found: {early.page ? <a href={early.page} target="_blank" rel="noreferrer" title="Open the page this photo came from">{early.from}&nbsp;↗</a> : early.from}. Check it is the same product.</p> : null}
       {result.supplierImageFrom ? <p className="pc-note warn">Photo found: {result.supplierPage ? <a href={result.supplierPage} target="_blank" rel="noreferrer" title="Open the page this photo came from">{result.supplierImageFrom}&nbsp;↗</a> : result.supplierImageFrom}. Check it is the same product.</p> : null}
       <h3 className="pc-title">{result.title || "No title"}</h3>
       <dl className="pc-facts">
@@ -1635,13 +1651,13 @@ function SupplierPanel({ result, sup, info, onWeight, search, code, onSetImage, 
           {result.supplierSite.status === "missing" ? "REGALSALES.CO.UK has no data for this EAN" : "Could not check REGALSALES.CO.UK for this EAN"}: not searched on Amazon.{" "}
           <a href={result.supplierSite.url} target="_blank" rel="noreferrer">Open Regal search <ExternalLink size={11} aria-hidden="true" /></a>
         </p>
-      ) : result.regalImageUrl && !sup.unitKg && onPhotoNow ? (
+      ) : hasPhoto && !sup.unitKg && onPhotoNow ? (
         <p className="pc-note warn">
           <button type="button" className="pc-small-btn" disabled={photoBusy} onClick={() => { setPhotoBusy(true); setPhotoMsg(""); void onPhotoNow().then((m) => setPhotoMsg(m)).finally(() => setPhotoBusy(false)); }}>
             {photoBusy ? "Getting the weight…" : "Get weight from supplier website now"}
           </button>{photoMsg ? <> {photoMsg}</> : null}
         </p>
-      ) : !result.regalImageUrl ? (
+      ) : !hasPhoto ? (
         <div className="pc-note bad">
           {onPhotoNow ? (
             <p style={{ margin: "0 0 6px" }}>
@@ -1718,7 +1734,7 @@ function ComparisonDetail({ result, candidate, k, sup, profit, onOverride, onFet
         <thead><tr><th /><th>Supplier</th><th>Amazon</th></tr></thead>
         <tbody>
           <tr><th>Photo<br /><button type="button" className="pc-small-btn" onClick={onZoom}>Compare large</button></th>
-            <td className="pc-zoomable" onClick={onZoom}><PhotoBox src={result.regalImageUrl} alt="Supplier photo" size={240} /></td>
+            <td className="pc-zoomable" onClick={onZoom}><PhotoBox src={photoOf(result)} alt="Supplier photo" size={240} /></td>
             <td className="pc-zoomable" onClick={onZoom}><PhotoBox src={largeAmazonImage(candidate)} alt={`Amazon photo ${candidate.asin}`} size={240} /></td></tr>
           {rows.map(([label, a, b]) => <tr key={label}><th>{label}</th><td>{a}</td><td>{b}</td></tr>)}
         </tbody>
@@ -1861,6 +1877,7 @@ function ProductCardView({
   position?: number; total?: number; // "57 of 848" on every product (owner, 7 Dec 2026)
   activity?: { text: string; waitUntil: number; step?: number }; // this product is being searched: what is happening now
   queued?: boolean; // "Search again" pressed while another search runs: searched as soon as it ends
+  earlyPhoto?: ReadyPhoto; // read through photoOf(); here so that the card is drawn again when it comes in
   onPriceOk?: (asin: string, ok: boolean) => void; // £3+ profit: the owner checked the price
   onCheckBrands?: (asins: string[]) => Promise<Record<string, string>>; // Other sizes / variants: brand first; gives back what could not be read
   onReadPages?: (asins: string[]) => Promise<void>; // Other sizes: read their product pages for the size
@@ -2244,7 +2261,7 @@ function PhotoCompare({ result, candidate, onClose }: { result: AmazonMatchRow; 
           <button type="button" className="pc-small-btn" onClick={onClose}>Close</button>
         </div>
         <div className="pc-lb-grid">
-          {pane("s", "Supplier", result.regalImageUrl, `${result.title} · ${result.size}`)}
+          {pane("s", "Supplier", photoOf(result), `${result.title} · ${result.size}`)}
           {pane("a", `Amazon ${candidate.asin}`, largeAmazonImage(candidate), title)}
         </div>
       </div>
@@ -3592,7 +3609,9 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
     if (!host) return;
     if (photoCount.current.login === host) return;
     const need = (r: AmazonMatchRow) => !r.regalImageUrl || /^internet/i.test(r.supplierImageFrom || "");
-    const todo = results.filter((r) => need(r) && (r.ean || r.title) && !photoTried.current.has(`${site}|${r.key}`)).slice(0, 40);
+    // the page you view first, then the file from the top
+    const first = page * PAGE_SIZE, wanted = (r: AmazonMatchRow) => need(r) && (r.ean || r.title) && !photoTried.current.has(`${site}|${r.key}`);
+    const here = ordered.slice(first, first + PAGE_SIZE).filter(wanted), todo = here.length ? here : results.filter(wanted).slice(0, 12);
     if (!todo.length) return;
     photoBusy.current = true;
     const one = async (r: AmazonMatchRow) => {
@@ -4203,26 +4222,33 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
     }
   }
 
-  // Fill missing / broken supplier photos once per product, a few at a time.
+  // Fill missing / broken supplier photos once per product, 4 at a time, the page you view first. A batch is never thrown
+  // away because something else on the page changed meanwhile (28 Dec 2026: such photos stayed "No photo").
+  const imageBusy = useRef(false);
   useEffect(() => {
-    if (bgLoading) return;
-    const todo = results.filter((r) => r.status !== "pending" && r.supplierSite?.status !== "missing" && r.supplierSite?.status !== "failed" && !imageTried.current.has(`${r.ean}|${r.regalImageUrl}`)).slice(0, 4);
+    if (bgLoading || imageBusy.current) return;
+    const first = page * PAGE_SIZE;
+    const need = (r: AmazonMatchRow) => r.status !== "pending" && r.supplierSite?.status !== "missing" && r.supplierSite?.status !== "failed" && !imageTried.current.has(`${r.ean}|${r.regalImageUrl}`);
+    const here = ordered.slice(first, first + PAGE_SIZE).filter(need).slice(0, 4);
+    const todo = here.length ? here : results.filter(need).slice(0, 4);
     if (!todo.length) return;
     todo.forEach((r) => imageTried.current.add(`${r.ean}|${r.regalImageUrl}`));
-    let live = true;
-    Promise.all(todo.map(async (r) => [r.ean, r.regalImageUrl, await findSupplierImage(r, regalCosts)] as const)).then((found) => {
-      if (!live) return;
-      const hits = found.filter((f) => f[2]);
-      if (!hits.length) { setImageTick((n) => n + 1); return; } // the next batch, without redrawing the list
-      setResults((cur) => cur.map((row) => {
+    imageBusy.current = true;
+    const token = loadToken.current;
+    void Promise.all(todo.map(async (r) => [r.ean, r.regalImageUrl, await findSupplierImage(r, regalCosts).catch(() => null)] as const)).then((found) => {
+      imageBusy.current = false;
+      const hits = token === loadToken.current ? found.filter((f) => f[2]) : [];
+      if (token !== loadToken.current) todo.forEach((r) => imageTried.current.delete(`${r.ean}|${r.regalImageUrl}`)); // another file: again when it is back
+      if (hits.length) setResults((cur) => cur.map((row) => {
         const hit = hits.find((f) => f[0] === row.ean && f[1] === row.regalImageUrl);
         if (!hit || !hit[2]) return row;
         imageTried.current.add(`${row.ean}|${hit[2].url}`);
         imageTried.current.delete(`${hit[0]}|${hit[1]}`); // loaded again: found again
         return { ...row, regalImageUrl: hit[2].url, supplierImageFrom: hit[2].from, supplierPage: hit[2].page };
       }));
+      setImageTick((n) => n + 1);
     });
-    return () => { live = false; };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [results, regalCosts, bgLoading, imageTick]);
 
   // Product page for a few ASINs, read by the extension in the Amazon tab: £ price, category (fee) and large photo.
@@ -4282,19 +4308,23 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
         ...(typeof d.bullets === "string" ? { bullets: d.bullets } : {}) }));
     if (!items.length) return;
     applySellerInfo(Object.fromEntries(items.map(({ asin, ...i }) => [asin, i])));
+    void dropResults(items.map((i) => `seller:${i.asin}`)); // asked for again next time, joined with what was known
     fetch("/api/seller-checks", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "put", items }) }).catch(() => {});
   }
 
   // Saved brand checks, up to 1,000 listings a request (the server's limit). Before 26 Dec 2026 only the first 1,000 of a
   // file were asked for: the rest were read from Amazon again or showed "Brand not checked yet".
   async function savedSellerInfo(asins: string[]): Promise<Record<string, SellerInfo>> {
-    const parts: string[][] = [], out: Record<string, SellerInfo> = {};
+    // kept in this browser for 7 days (28 Dec 2026: 1.5 MB on every load of the Regal list); only checked listings are kept
+    const parts: string[][] = [], out: Record<string, SellerInfo> = {}, since = Date.now() - 7 * 86400000;
+    for (const [k, v] of await cachedResults(asins.map((a) => `seller:${a}`))) if (v.checkedAt > since) out[k.slice(7)] = v.result as SellerInfo;
+    asins = asins.filter((a) => !out[a]);
     for (let i = 0; i < asins.length; i += 1000) parts.push(asins.slice(i, i + 1000));
     for (let i = 0; i < parts.length; i += 4) {
       await Promise.all(parts.slice(i, i + 4).map(async (part) => {
         try {
           const j = await fetch("/api/seller-checks", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "get", asins: part }) }).then((r) => r.json());
-          if (j && j.ok) Object.assign(out, j.checks || {});
+          if (j && j.ok) { Object.assign(out, j.checks || {}); void keepResults(new Map(Object.entries((j.checks || {}) as Record<string, SellerInfo>).map(([a, v]) => [`seller:${a}`, { result: v, checkedAt: Date.now() }]))); }
         } catch { /* no database: the pages are read */ }
       }));
     }
@@ -4684,6 +4714,41 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
   // The global filter never hides a product: it sets which matches every product shows (owner, 3 Dec 2026 14:00).
   // Position in the whole file (so "Start at product 400" still shows 400 of 813)
   const fileProducts = React.useMemo(() => productsOfFile(products), [products]);
+  // Photos to show as soon as the file is loaded: found on an earlier day (asked for once for the whole file), else Regal's
+  // own address for the product code. The background still checks every photo and finds the missing ones.
+  const [knownPhotos, setKnownPhotos] = useState<{ of: unknown; found: Map<string, ReadyPhoto> }>({ of: null, found: new Map() });
+  const photoHost = offers ? siteHost(supplierSite) : "";
+  useEffect(() => {
+    if (!photoHost || !fileProducts.length) return;
+    let live = true;
+    void (async () => {
+      const found = new Map<string, ReadyPhoto>();
+      for (let i = 0; i < fileProducts.length && live; i += 1000) {
+        const part = fileProducts.slice(i, i + 1000);
+        try {
+          const j = await fetch("/api/supplier-photo", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ site: supplierSite.trim(),
+            items: part.map((p) => ({ code: supplierCodeOf(p.rowNumber), q: [realEan(p.ean), cleanSupplierText(p.title || "")] })) }) }).then((r) => r.json());
+          if (!j?.ok) break;
+          (j.photos as Array<{ image: string; page: string } | null>).forEach((x, k) => { if (x && part[k]) found.set(part[k].key, { image: x.image, from: `supplier website (${photoHost})`, page: x.page || undefined }); });
+        } catch { break; } // shown when the background finds them
+      }
+      if (live && found.size) setKnownPhotos({ of: fileProducts, found });
+    })();
+    return () => { live = false; };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fileProducts, photoHost]);
+  const photosReady = React.useMemo(() => {
+    const m = new Map<string, ReadyPhoto>(), known = knownPhotos.of === fileProducts ? knownPhotos.found : null;
+    for (const p of fileProducts) {
+      const k = known?.get(p.key), ean = realEan(p.ean).replace(/^0+/, "");
+      if (k) { m.set(p.key, k); continue; }
+      const own = photoHost === "regalsales.co.uk" ? supplierCodeOf(p.rowNumber) : "", code = /^\d+$/.test(own) ? own : (ean && regalCosts[ean]?.[1]) || "";
+      if (code) m.set(p.key, { image: `https://regalsales.co.uk/product/image/mediumsmall/${code}_0.jpeg`, from: `supplier (Regal photo for code ${code})`, page: searchLink(REGAL_SEARCH, String(code)) });
+    }
+    return m;
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fileProducts, photoHost, regalCosts, knownPhotos]);
+  setReadyPhotos(photosReady);
   const infoColumns = mapping?.info;
   const infoByRow = React.useMemo(() => productInfo(source, infoColumns, products), [source, infoColumns, products]);
   const repeatedRows = React.useMemo(() => products.filter((p) => p.title || p.ean).length, [products]) - fileProducts.length;
@@ -5118,7 +5183,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
                   key={`${result.key}-${result.rowNumber}-${listingFilter}`}
                   globals={cardGlobals}
                   result={result}
-                  info={infoByRow.get(row)}
+                  info={infoByRow.get(row)} earlyPhoto={photosReady.get(result.key)}
                   focusAsin={focusListing?.row === row ? focusListing.asin : undefined} focusAt={focusListing?.row === row ? focusListing.at : undefined}
                   onWeight={(kg) => live.current.typeWeight(result, kg)}
                   supplierSearch={offers ? supplierSearch : ""} supplierCode={supplierCodeOf(row)}

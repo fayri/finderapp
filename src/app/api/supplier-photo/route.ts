@@ -4,7 +4,7 @@
 // product page that fits, and takes its main photo (og:image / product data).
 //   GET ?site=<supplier address or a search page address>&code=<supplier's code>&q=<EAN>&q=<title>
 //     -> {ok:true, image, page} | {ok:false, login?:true, error}
-import { neon } from "@neondatabase/serverless";
+import { dbUrl, sql } from "@/lib/db";
 import { realEan, searchLink, searchTemplate } from "@/lib/supplier-site";
 import { weightOnPage } from "@/lib/product-weight";
 
@@ -119,17 +119,6 @@ async function findPhoto(site: string, ask: Ask, anyPage = false): Promise<Found
 
 // Photos found are kept in Neon by website + EAN / product code / title (owner, 17 Dec 2026: a restart must not look
 // up every photo again); "not found" is not kept, so those are tried again next time
-const dbUrl = () => (process.env.DATABASE_URL || "").trim();
-let ready: Promise<unknown> | null = null;
-function sql() {
-  const db = neon(dbUrl());
-  // Photos kept under a zero barcode were another product's (owner, 25 Dec 2026: green hand towels on a blue centrefeed roll):
-  // they and their copies are dropped and looked up again
-  if (!ready) ready = db`create table if not exists supplier_photos (key text primary key, image text not null, page text not null default '', found_at timestamptz not null default now())`
-    .then(() => db`delete from supplier_photos where key ~ '[|]0{6,}[0-9]*$' or page in (select page from supplier_photos where key ~ '[|]0{6,}[0-9]*$' and page <> '')`)
-    .catch((e) => { ready = null; throw e; });
-  return { db, ready };
-}
 const cacheKey = (host: string, q: string) => `${host.replace(/^www\./, "")}|${q.toLowerCase().replace(/\s+/g, " ").trim()}`;
 
 //   GET ?site=<address>&code=<code>&q=<EAN>&q=<title>  (tried in that order) -> {ok, image, page, saved?} | {ok:false, login?, error}
@@ -161,7 +150,7 @@ export async function GET(req: Request) {
   if (dbUrl()) {
     try {
       cache = sql(); await cache.ready;
-      const rows = (await cache.db`select key, image, page from supplier_photos where key = any(${keys})`) as Array<{ key: string; image: string; page: string }>;
+      const rows = (await cache.q`select key, image, page from finder.supplier_photos where key = any(${keys})`) as Array<{ key: string; image: string; page: string }>;
       const hit = keys.map((k) => rows.find((r) => r.key === k)).find(Boolean);
       if (hit) return Response.json({ ok: true, image: hit.image, page: hit.page, saved: true });
     } catch { cache = null; }
@@ -172,12 +161,38 @@ export async function GET(req: Request) {
       if (f && "login" in f) return Response.json({ ok: false, login: true, error: LOGIN_ERR });
       if (f) {
         // kept under the barcode only when the barcode found it: two products can share one barcode
-        if (cache) for (const k of keys.filter((_k, j) => j === i || !realEan(asks[j].q) || asks[j].code)) await cache.db`insert into supplier_photos (key, image, page) values (${k}, ${f.image}, ${f.page}) on conflict (key) do update set image = excluded.image, page = excluded.page, found_at = now()`.catch(() => {});
+        if (cache) for (const k of keys.filter((_k, j) => j === i || !realEan(asks[j].q) || asks[j].code)) await cache.q`insert into finder.supplier_photos (key, image, page) values (${k}, ${f.image}, ${f.page}) on conflict (key) do update set image = excluded.image, page = excluded.page, found_at = now()`.catch(() => {});
         return Response.json({ ok: true, image: f.image, page: f.page });
       }
     }
     return Response.json({ ok: false, error: "no matching product found on the supplier's website" });
   } catch (e) {
     return Response.json({ ok: false, error: String((e as Error)?.message || e).slice(0, 200) });
+  }
+}
+
+// Photos found before, for a whole file at once (owner, 28 Dec 2026: the page should show the photos as soon as a file is loaded)
+//   POST {site, items:[{code, q:[EAN, title]}]} -> {ok, photos:[{image, page} | null, ...]} in the order of the items
+export async function POST(req: Request) {
+  if (!dbUrl()) return Response.json({ ok: false, photos: [] });
+  try {
+    const b = (await req.json()) as { site?: unknown; items?: unknown };
+    let site = String(b.site ?? "").trim();
+    if (!/^https?:\/\//i.test(site)) site = "https://" + site;
+    const host = new URL(site).hostname;
+    const items = (Array.isArray(b.items) ? b.items : []).slice(0, 1000) as Array<{ code?: unknown; q?: unknown }>;
+    const keys = items.map((i) => {
+      const code = String(i.code ?? "").trim().slice(0, 40), q = (Array.isArray(i.q) ? i.q : []).slice(0, 3).map((x) => String(x ?? "").trim().slice(0, 200));
+      return [...(/^[\w./-]{3,40}$/.test(code) && /\d/.test(code) ? [cacheKey(host, `code:${code}`)] : []), ...q.filter((x) => x && (!/^\d+$/.test(x) || realEan(x))).map((x) => cacheKey(host, x))];
+    });
+    const all = [...new Set(keys.flat())];
+    if (!all.length) return Response.json({ ok: true, photos: items.map(() => null) });
+    const { q, ready } = sql();
+    await ready;
+    const rows = (await q`select key, image, page from finder.supplier_photos where key = any(${all}::text[])`) as Array<{ key: string; image: string; page: string }>;
+    const found = new Map(rows.map((r) => [r.key, { image: r.image, page: r.page }]));
+    return Response.json({ ok: true, photos: keys.map((ks) => ks.map((k) => found.get(k)).find(Boolean) ?? null) });
+  } catch (e) {
+    return Response.json({ ok: false, photos: [], error: String((e as Error)?.message || e).slice(0, 200) });
   }
 }

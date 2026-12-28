@@ -13,11 +13,10 @@
 // optional GEMINI_MODEL (default gemini-3.5-flash-lite), OPENAI_MODEL (default gpt-6-luna), CLAUDE_MODEL (default
 // claude-haiku-5-5; AI_MODEL still works), AI_ORDER (default "gemini,openai,claude").
 import { createHash } from "node:crypto";
-import { neon } from "@neondatabase/serverless";
+import { dbUrl, sql } from "@/lib/db";
 import type { AiRead } from "@/lib/ai-read";
 
 export const maxDuration = 60;
-const dbUrl = () => (process.env.DATABASE_URL || "").trim();
 const env = (k: string) => (process.env[k] || "").trim();
 
 type Provider = "gemini" | "openai" | "claude";
@@ -34,23 +33,6 @@ const order = (): Provider[] => {
 const down = new Map<Provider, { until: number; why: string }>();
 const isDown = (p: Provider) => { const d = down.get(p); if (d && d.until > Date.now()) return d; if (d) down.delete(p); return null; };
 
-let ready: Promise<unknown> | null = null;
-function sql() {
-  const q = neon(dbUrl());
-  if (!ready) {
-    ready = Promise.all([
-      q`create table if not exists ai_reads (
-        key text primary key, asin text not null, result jsonb not null, model text not null default '', read_at timestamptz not null default now()
-      )`,
-      q`create table if not exists ai_usage (
-        day date not null default current_date, provider text not null, model text not null, requests int not null default 0,
-        listings int not null default 0, input_tokens bigint not null default 0, output_tokens bigint not null default 0,
-        primary key (day, provider, model)
-      )`,
-    ]).catch((e) => { ready = null; throw e; });
-  }
-  return { q, ready };
-}
 
 const str = (v: unknown, max: number) => String(v ?? "").replace(/\s+/g, " ").trim().slice(0, max);
 const hash = (t: string) => createHash("sha1").update(t.toLowerCase().replace(/\s+/g, " ").trim()).digest("hex").slice(0, 12);
@@ -179,7 +161,7 @@ function parseReads(text: string, by: string): Map<string, AiRead> {
 type Db = ReturnType<typeof sql> | null;
 async function logUsage(db: Db, p: Provider, listings: number, a: Answer) {
   if (!db) return;
-  await db.q`insert into ai_usage (day, provider, model, requests, listings, input_tokens, output_tokens)
+  await db.q`insert into finder.ai_usage (day, provider, model, requests, listings, input_tokens, output_tokens)
     values (current_date, ${p}, ${modelOf(p)}, 1, ${listings}, ${a.input}, ${a.output})
     on conflict (day, provider, model) do update set requests = ai_usage.requests + 1, listings = ai_usage.listings + excluded.listings,
       input_tokens = ai_usage.input_tokens + excluded.input_tokens, output_tokens = ai_usage.output_tokens + excluded.output_tokens`.catch(() => {});
@@ -230,7 +212,7 @@ export async function POST(req: Request) {
     try {
       db = sql();
       await db.ready;
-      const rows = (await db.q`select key, asin, result from ai_reads where key = any(${[...keys.values()]})`) as Array<{ key: string; asin: string; result: AiRead }>;
+      const rows = (await db.q`select key, asin, result from finder.ai_reads where key = any(${[...keys.values()]})`) as Array<{ key: string; asin: string; result: AiRead }>;
       for (const r of rows) reads[r.asin] = r.result;
     } catch { db = null; }
   }
@@ -250,7 +232,7 @@ export async function POST(req: Request) {
       const l = part[(parseInt(String(id).replace(/\D+/g, ""), 10) || (part.length === 1 ? 1 : 0)) - 1];
       if (!l) continue;
       reads[l.asin] = read;
-      if (db) await db.q`insert into ai_reads (key, asin, result, model) values (${keys.get(l.asin)!}, ${l.asin}, ${JSON.stringify(read)}::jsonb, ${g.by})
+      if (db) await db.q`insert into finder.ai_reads (key, asin, result, model) values (${keys.get(l.asin)!}, ${l.asin}, ${JSON.stringify(read)}::jsonb, ${g.by})
         on conflict (key) do update set result = excluded.result, model = excluded.model, read_at = now()`.catch(() => {});
     }
   }
@@ -270,7 +252,7 @@ export async function GET() {
     try {
       const db = sql(); await db.ready;
       today = (await db.q`select provider, model, requests, listings, input_tokens::float as input, output_tokens::float as output
-        from ai_usage where day = current_date order by provider`) as unknown[];
+        from finder.ai_usage where day = current_date order by provider`) as unknown[];
     } catch { /* no usage table yet */ }
   }
   return Response.json({ ok: true, enabled: order().length > 0, model: first ? `${NAMES[first]} ${modelOf(first)}` : "", providers, today });

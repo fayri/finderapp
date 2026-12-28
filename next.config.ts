@@ -13,6 +13,10 @@ const nextConfig: NextConfig = {
     return ["/english-words.txt", "/regal_sheet.json", "/regal_costs.json"].map((source) => ({ source,
       headers: [{ key: "Cache-Control", value: `public, max-age=${source.endsWith(".txt") ? 2592000 : 86400}` }] }));
   },
+  // The site opens on Supplier offers: the Regal lookup (now /regal) and Amazon matching are hidden (owner, 28 Dec 2026)
+  async redirects() {
+    return [{ source: "/", destination: "/offers", permanent: false }];
+  },
   async rewrites() {
     // BACKEND_URL is set in the Docker image (FastAPI matcher + MCP on 127.0.0.1:8001).
     const backend =

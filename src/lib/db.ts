@@ -1,0 +1,86 @@
+// The database (Neon Postgres), one place for every table (owner, 28 Dec 2026: "an optimized structure that can hold 100k
+// records"). Everything is in the schema "finder", which started empty; the tables used before are in "public" and are not
+// read any more (db/remove-old-tables.sql deletes them).
+//
+// Made for 100,000+ products:
+// - a product is found by a 16-byte fingerprint of its key (EAN|title|size|pack|brand), not by the long text;
+// - its Amazon result is kept compressed (about 2 KB instead of 11 KB) and outside the row, so lists stay quick;
+// - an Amazon listing's brand and seller are kept once per ASIN, however many products show it;
+// - an uploaded file is kept compressed.
+import { createHash } from "node:crypto";
+import { brotliCompressSync, brotliDecompressSync, constants } from "node:zlib";
+import { neon } from "@neondatabase/serverless";
+
+export const dbUrl = () => (process.env.DATABASE_URL || "").trim();
+
+const VERSION = "1"; // raise it when TABLES changes: every statement must be safe to run again
+const TABLES = [
+  `create table if not exists finder.products (
+    id bigint generated always as identity primary key, key bytea not null unique, ean text not null default '', title text not null default '',
+    size text not null default '', pack text not null default '', brand text not null default '', status text not null default '',
+    searched_at timestamptz not null default now(), result bytea)`,
+  `alter table finder.products alter column result set storage external`, // compressed already
+  `alter table finder.products set (toast_tuple_target = 256)`, // the result outside the row
+  `create index if not exists products_ean on finder.products (ean) where ean <> ''`,
+  `create table if not exists finder.listings (
+    asin text primary key, brand text not null default '', sold_by text not null default '', offers smallint not null default 0, units smallint not null default 0,
+    has_size boolean not null default false, size_text text not null default '', page_price text not null default '', bullets text, checked_at timestamptz not null default now())`,
+  `create table if not exists finder.listing_edits (
+    ean text not null, asin text not null, units numeric(10, 3), price numeric(10, 2), moved text, size_text text, fee_preset text, fee_pct numeric(5, 2),
+    updated_at timestamptz not null default now(), primary key (ean, asin))`,
+  `create table if not exists finder.price_checks (ean text not null, asin text not null, marked_at timestamptz not null default now(), primary key (ean, asin))`,
+  `create table if not exists finder.added_matches (
+    product_key bytea not null, asin text not null, units integer not null default 1, price numeric, listing jsonb not null default '{}'::jsonb,
+    added_at timestamptz not null default now(), primary key (product_key, asin))`,
+  `create table if not exists finder.brand_reviews (
+    page_key text not null, supplier_key text not null, page_brand text not null default '', supplier_brand text not null default '', verdict text not null,
+    decided_at timestamptz not null default now(), primary key (page_key, supplier_key))`,
+  `create table if not exists finder.product_weights (key text primary key, kg numeric(12, 6) not null, source text not null default '', updated_at timestamptz not null default now())`,
+  `create table if not exists finder.supplier_photos (key text primary key, image text not null, page text not null default '', found_at timestamptz not null default now())`,
+  `create table if not exists finder.offer_images (id text primary key, mime text not null, data text not null, saved_at timestamptz not null default now())`,
+  `create table if not exists finder.uploaded_files (
+    id text primary key, page text not null, name text not null default '', hash text not null, row_count integer not null default 0, browser_id text not null default '',
+    uploaded_at timestamptz not null default now(), scanned_at timestamptz, searched integer not null default 0, total integer not null default 0,
+    hidden boolean not null default false, last_saved_pos integer not null default 0, last_saved_at timestamptz, source bytea not null)`,
+  `alter table finder.uploaded_files alter column source set storage external`,
+  `create index if not exists uploaded_files_page on finder.uploaded_files (page, hidden, uploaded_at desc)`,
+  `create index if not exists uploaded_files_hash on finder.uploaded_files (page, hash)`,
+  `create table if not exists finder.column_choices (page text not null, layout text not null, choice jsonb not null, updated_at timestamptz not null default now(), primary key (page, layout))`,
+  `create table if not exists finder.ai_reads (key text primary key, asin text not null, result jsonb not null, model text not null default '', read_at timestamptz not null default now())`,
+  `create table if not exists finder.ai_usage (
+    day date not null, provider text not null, model text not null, requests integer not null default 0, listings integer not null default 0,
+    input_tokens bigint not null default 0, output_tokens bigint not null default 0, primary key (day, provider, model))`,
+  `create table if not exists finder.ext_log (at timestamptz not null, browser_id text not null default '', version text not null default '', line text not null, primary key (browser_id, at, line))`,
+  `create index if not exists ext_log_at on finder.ext_log (at)`,
+  `create table if not exists finder.regal_lookups (ean text primary key, status text not null, result jsonb not null, checked_at timestamptz not null default now())`,
+];
+
+let ready: Promise<void> | null = null;
+async function prepare(q: ReturnType<typeof neon<false, false>>) {
+  const now = (await q`select to_regclass('finder.meta') is not null as there`) as Array<{ there: boolean }>;
+  if (now[0]?.there) {
+    const v = (await q`select value from finder.meta where name = 'version'`) as Array<{ value: string }>;
+    if (v[0]?.value === VERSION) return;
+  }
+  // one transaction, one at a time: two first visits at once must not get in each other's way
+  await q.transaction([
+    q`select pg_advisory_xact_lock(727001)`,
+    q`create schema if not exists finder`,
+    q`create table if not exists finder.meta (name text primary key, value text not null)`,
+    ...TABLES.map((t) => q.query(t)),
+    q`insert into finder.meta (name, value) values ('version', ${VERSION}) on conflict (name) do update set value = excluded.value`,
+  ]);
+}
+
+/** The query function, and a promise to await first (the tables are there). */
+export function sql() {
+  const q = neon(dbUrl());
+  ready ??= prepare(q).catch((e) => { ready = null; throw e; });
+  return { q, ready };
+}
+
+/** Fingerprint of a long key, as hex: decode(x, 'hex') in the query. */
+export const keyHash = (k: string) => createHash("md5").update(k).digest("hex");
+/** JSON kept compressed: base64 for decode(x, 'base64') / from encode(x, 'base64'). */
+export const pack = (json: string) => brotliCompressSync(json, { params: { [constants.BROTLI_PARAM_QUALITY]: 7, [constants.BROTLI_PARAM_SIZE_HINT]: json.length } }).toString("base64");
+export const unpack = (b64: string): unknown => JSON.parse(brotliDecompressSync(Buffer.from(b64, "base64")).toString("utf8"));

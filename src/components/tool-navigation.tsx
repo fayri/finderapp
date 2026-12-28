@@ -2,9 +2,10 @@ import Link from "next/link";
 
 type ToolId = "regal" | "amazon" | "offers";
 
-const tools: ReadonlyArray<{ id: ToolId; href: string; label: string }> = [
-  { id: "regal", href: "/", label: "Regal lookup" },
-  { id: "amazon", href: "/amazon", label: "Amazon matching" },
+// hidden: not shown in the header for now (owner, 28 Dec 2026); the pages still open by their address
+const tools: ReadonlyArray<{ id: ToolId; href: string; label: string; hidden?: boolean }> = [
+  { id: "regal", href: "/regal", label: "Regal lookup", hidden: true },
+  { id: "amazon", href: "/amazon", label: "Amazon matching", hidden: true },
   { id: "offers", href: "/offers", label: "Supplier offers" },
 ];
 
@@ -28,7 +29,7 @@ export function ToolNavigation({
   return (
     <div className="topbar-right tool-header">
       <nav className="tool-navigation" aria-label="FinderApp tools">
-        {tools.map((tool) => (
+        {tools.filter((tool) => !tool.hidden).map((tool) => (
           <Link
             key={tool.id}
             className="topbar-link tool-nav-link"
