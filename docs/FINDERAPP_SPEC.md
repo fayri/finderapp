@@ -149,7 +149,12 @@ Last updated 28 Dec 2026 (login, new database, photos at once, two tabs hidden, 
   - **Selling price.**
   - A listing with a typed pack never goes to the AI.
 - **Size chip wording:** "same as your 4pk" only when equal; otherwise "12 Rolls = 3 × your 4pk".
-- **Size and Pack are never mixed (28 Dec 2026):** when the supplier writes a count in the Size column ("100pk", "10pk", "16's"), it is a PACK. Everywhere it is shown as Pack, counted in pieces: supplier pack = Pack × count (SHIP MATCHES: 10 × 10pk = 100), Amazon pack = pieces in the title ("Pack of 10 Boxes" = 10, "100 Pack" = 100). No Size is shown unless the title names a real one (75L, 450mm x 300m). The smaller pack is costed as before; the profit does not change by this. Typing in ✎ is in pieces too; pieces that are not whole supplier packs send the listing to Other sizes. The Google Sheet and the matching rules keep the supplier's own units.
+- **Size and Pack (owner's rule, 28 Dec 2026):**
+  - Supplier: Size and Pack are shown exactly as in his sheet. "100pk" in the Size column is the size of one item, Pack is a plain number (size 100pk, pack 8).
+  - Amazon: a pack written in the title or on the product page is the PACK, never a size: "100 Pack" = Amazon pack 100. The owner corrects it with ✎ (in pieces).
+  - To compare them, 100 Amazon pieces are one of the supplier's 100pk: "Amazon pack 100 · supplier 8 × 100pk". The smaller one is costed by unit cost, as before. Pieces that are not whole supplier items send the listing to Other sizes.
+- **Every number comes from the sheet (28 Dec 2026):** price, size, pack, weight. The supplier's website gives only the photo (Regal: by EAN) and tells whether the EAN is still listed; weights are no longer read there. The same EAN twice with the same weight but another pack (27605 pack 8 and 27129 pack 1, both 4.26 kg): it is the bigger pack's weight, the other gets its share.
+- **EAN not on regalsales.co.uk = not searched on Amazon (28 Dec 2026):** for every product with a real EAN when the supplier's website is Regal. The lookups run ahead of the search (10 seconds apart), answers are kept (not listed: asked again after 14 days). Regal's website not answering is not "not listed": the product is searched. Setting "Regal products: check the EAN".
 - **The same count twice is not sure (28 Dec 2026):** "Sponge Scourers 10pk (Pack of 10)" for a 10pk may be one pack or ten: "Pack unclear", read on the product page.
 
 ## 7. Profit (sellerassistant.app method, FBM, Pro seller)
@@ -178,9 +183,9 @@ Last updated 28 Dec 2026 (login, new database, photos at once, two tabs hidden, 
 - **Amazon unit price (27 Dec 2026):** price ÷ pieces in the listing, shown next to the price, in the side-by-side table and in the working. Information only, never used in the profit.
 - **VAT:** price/6, unrounded. The digital services fee (2% of referral) is off by default.
 - **Shipping / packaging slabs:** under 2 kg £2.07 + £0.12; 2–15 kg £2.70 + £0.35; over 15 kg £4.59 + £0.35.
-  - Weight of one piece, in this order: typed by the owner; the file's Weight column (the whole supplier pack ÷ pack); the Regal list; the supplier's website; else estimated from the size.
+  - Weight of one piece, in this order: typed by the owner; the file's Weight column (the whole supplier pack ÷ pack); the Regal list; else estimated from the size.
   - **Typed weight (26 Dec 2026):** click ✎ at Weight on the supplier panel and type the weight of ONE piece ("0.47" or "470g"). Kept in `product_weights` per EAN (title + size without a real EAN). An empty box removes it. The website never replaces it.
-  - **Weight from the website:** for products without any weight, the background reads it from the supplier's product page (`/api/supplier-photo?want=weight`, `src/lib/product-weight.ts`), one at a time, the page being viewed first, 10 seconds apart on regalsales.co.uk. "Gross / case weight" is the whole pack, any other weight is one piece; a number without a unit is ignored. "Not there" is kept 30 days. The "Get photo ... now" button gets the weight too.
+  - **Weight from the website:** switched off on 28 Dec 2026 (numbers only from the sheet); without a weight in the sheet it is typed or estimated from the size.
 - **Gross profit, margin, ROI and break-even** = (cost + packaging + shipping) / (1 − rate − 1/6). Only the shown figures are rounded.
 - **Tabs per product:**
   - **Profitable:** gross profit ≥ "Profitable from" (default £0.50) AND the brand confirmed on the product page or added by the owner. Profitable listings whose brand is still unchecked are shown in this tab with an amber "PROFIT · CHECK BRAND" label and an orange stripe, and counted apart: "Profitable (1 + 1 to check)".
