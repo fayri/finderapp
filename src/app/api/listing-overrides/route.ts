@@ -7,27 +7,10 @@
 // And the listing's fee category (preset) or own referral fee % (feePct), owner 27 Dec 2026.
 //   GET                                                 -> {ok, items:[{ean, asin, units, price, moved, sizeText, preset, feePct, updatedAt}]}
 //   POST {ean, asin, units?, price?, moved?, sizeText?, preset?, feePct?} -> {ok}   (all empty removes the record)
-import { neon } from "@neondatabase/serverless";
+import { dbUrl, sql } from "@/lib/db";
 import { PRESETS } from "@/lib/profit";
 
 export const maxDuration = 30;
-const dbUrl = () => (process.env.DATABASE_URL || "").trim();
-let ready: Promise<unknown> | null = null;
-function sql() {
-  const q = neon(dbUrl());
-  if (!ready) {
-    ready = q`create table if not exists listing_overrides (
-      ean text not null, asin text not null, units integer, price numeric(10, 2),
-      updated_at timestamptz not null default now(), primary key (ean, asin)
-    )`.then(() => q`alter table listing_overrides add column if not exists moved text`)
-      .then(() => q`alter table listing_overrides add column if not exists size_text text`) // size typed for the listing (24 Dec 2026)
-      .then(() => q`alter table listing_overrides alter column units type numeric(10, 3)`) // "6 rolls" for a 4pk = 1.5 units
-      .then(() => q`alter table listing_overrides add column if not exists fee_preset text`) // fee category chosen for the listing (27 Dec 2026)
-      .then(() => q`alter table listing_overrides add column if not exists fee_pct numeric(5, 2)`) // own referral fee % typed for the listing
-      .catch((e) => { ready = null; throw e; });
-  }
-  return { q, ready };
-}
 const eanKey = (v: unknown) => String(v ?? "").replace(/\D/g, "").replace(/^0+/, "").slice(0, 20);
 const asinOk = (a: unknown) => /^[A-Z0-9]{10}$/.test(String(a ?? ""));
 const posUnits = (v: unknown) => { const n = Math.round(Number(v) * 1000) / 1000; return Number.isFinite(n) && n > 0 && n <= 1000 ? n : null; };
@@ -38,7 +21,7 @@ export async function GET() {
   try {
     const { q, ready: init } = sql();
     await init;
-    const rows = (await q`select ean, asin, units, price, moved, size_text, fee_preset, fee_pct, updated_at from listing_overrides limit 50000`) as Array<{ ean: string; asin: string; units: string | number | null; price: string | null; moved: string | null; size_text: string | null; fee_preset: string | null; fee_pct: string | null; updated_at: string | Date }>;
+    const rows = (await q`select ean, asin, units, price, moved, size_text, fee_preset, fee_pct, updated_at from finder.listing_edits limit 50000`) as Array<{ ean: string; asin: string; units: string | number | null; price: string | null; moved: string | null; size_text: string | null; fee_preset: string | null; fee_pct: string | null; updated_at: string | Date }>;
     return Response.json({ ok: true, items: rows.map((r) => ({ ean: r.ean, asin: r.asin, units: r.units != null ? Number(r.units) : undefined, price: r.price != null ? Number(r.price) : undefined,
       moved: r.moved || undefined, sizeText: r.size_text || undefined, preset: r.fee_preset || undefined, feePct: r.fee_pct != null ? Number(r.fee_pct) : undefined, updatedAt: new Date(r.updated_at).getTime() })) });
   } catch (e) {
@@ -60,8 +43,8 @@ export async function POST(req: Request) {
   try {
     const { q, ready: init } = sql();
     await init;
-    if (units == null && price == null && moved == null && sizeText == null && preset == null && feePct == null) await q`delete from listing_overrides where ean = ${ean} and asin = ${asin}`;
-    else await q`insert into listing_overrides (ean, asin, units, price, moved, size_text, fee_preset, fee_pct, updated_at) values (${ean}, ${asin}, ${units}, ${price}, ${moved}, ${sizeText}, ${preset}, ${feePct}, now())
+    if (units == null && price == null && moved == null && sizeText == null && preset == null && feePct == null) await q`delete from finder.listing_edits where ean = ${ean} and asin = ${asin}`;
+    else await q`insert into finder.listing_edits (ean, asin, units, price, moved, size_text, fee_preset, fee_pct, updated_at) values (${ean}, ${asin}, ${units}, ${price}, ${moved}, ${sizeText}, ${preset}, ${feePct}, now())
       on conflict (ean, asin) do update set units = excluded.units, price = excluded.price, moved = excluded.moved, size_text = excluded.size_text, fee_preset = excluded.fee_preset, fee_pct = excluded.fee_pct, updated_at = now()`;
     return Response.json({ ok: true });
   } catch (e) {
