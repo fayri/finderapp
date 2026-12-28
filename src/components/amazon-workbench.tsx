@@ -1620,7 +1620,7 @@ function SupplierPanel({ result, sup, info, onWeight, search, code, onSetImage, 
   const kgPack = sup.unitKg ? sup.unitKg * sup.pack : NaN;
   const facts: [string, React.ReactNode][] = [
     ["Size", result.size || "—"],
-    ["Pack", String(sup.pack)],
+    ["Pack", supplierCount(result.size || "") > 1 ? `${sup.pack} × ${result.size.trim()}` : String(sup.pack)],
     ["Pack price", gbp(sup.packPrice)],
     ["Unit cost", gbp(sup.unit)],
     ["Weight", <WeightEdit key="weight" sup={sup} kgPack={kgPack} onWeight={onWeight} />],
@@ -1835,9 +1835,12 @@ function SizeEdit({ typed, supplierSize, onSave, children }: { typed?: string; s
 
 // Pack chip you can click to type the number of pieces in the listing (owner, 23 Dec 2026: "Pack (2, ...)" was costed as
 // 1). Enter or leaving the box saves it (kept per EAN + ASIN for next time); an empty box goes back to the app's count.
-function PackEdit({ k, supPack, byYou, from, onSave }: { k: ListingProfit; supPack: number; byYou: boolean; from?: string; onSave: (units: number | undefined) => void }) {
+function PackEdit({ k, supPack, unit, byYou, from, onSave }: { k: ListingProfit; supPack: number; unit?: string; byYou: boolean; from?: string; onSave: (units: number | undefined) => void }) {
   const [editing, setEditing] = useState(false);
-  const label = <><b>Amazon pack</b> {k.amazonPack}{k.mode === "same" ? " · same" : ` · supplier ${supPack}`}{byYou ? " · set by you" : from ? " · from product page" : ""}</>;
+  // A supplier size that is a count itself ("10pk"): say what is counted, "1 × 10pk · supplier 10 × 10pk" (owner, 28 Dec 2026:
+  // "Pack of 10 ... Amazon pack 1" read as size and pack mixed up)
+  const of = unit ? ` × ${unit}` : "";
+  const label = <><b>Amazon pack</b> {k.amazonPack}{of}{k.mode === "same" ? " · same" : ` · supplier ${supPack}${of}`}{byYou ? " · set by you" : from ? " · from product page" : ""}</>;
   if (!editing) {
     return (
       <button type="button" className={`pc-chip pc-chip-btn ${k.mode === "same" ? "ok" : "warn"}${byYou ? " pc-byyou" : ""}`} onClick={(e) => { e.stopPropagation(); setEditing(true); }}
@@ -2136,10 +2139,11 @@ function ProductCardView({
                           const note = !n ? "" : p === n ? ` · same as your ${result.size}` : per === n && k.amazonPack > 1 ? ` = ${k.amazonPack} × your ${result.size}`
                             : packsOfSupplierCount(title, n) > 0 ? ` = ${packsOfSupplierCount(title, n)} × your ${result.size}` : p && p % n === 0 ? ` = ${p / n} × your ${result.size}` : p ? ` · yours is ${result.size}` : "";
                           const ok = !!note && !note.startsWith(" · yours");
-                          return <span className={`pc-chip${ok ? " ok" : ""}`} title={ok ? `In your units: ${note.replace(/^ [·=] /, "")}` : undefined}><b>Size</b> {amazonSizeText(title)}{note}</span>;
+                          const text = amazonSizeText(title), packOf = n ? text.match(/^pack of (\d+)(?:\s+(.+))?$/i) : null; // your unit is a count: "Pack of 10" are the pieces in it
+                          return <span className={`pc-chip${ok ? " ok" : ""}`} title={ok ? `One of your units is ${result.size}. In your units: ${note.replace(/^ [·=] /, "")}` : undefined}><b>Size</b> {packOf ? `${packOf[1]} ${packOf[2] || "pieces"}` : text}{note}</span>;
                         })()}
                       </SizeEdit>
-                      <PackEdit k={k} supPack={sup.pack} byYou={!!o.units} from={candidate.countFrom} onSave={(units) => onOverride(key, { units })} />
+                      <PackEdit k={k} supPack={sup.pack} unit={supplierCount(result.size || "") > 1 ? result.size.trim() : undefined} byYou={!!o.units} from={candidate.countFrom} onSave={(units) => onOverride(key, { units })} />
                       {!candidate.ai && !candidate.countFrom && !candidate.addedByYou && !o.units && !titleReadOf(result, candidate).sure
                         ? (onCheckPack && extensionReady ? (
                           <button type="button" className="pc-chip warn pc-chip-btn" disabled={checkingPack.has(candidate.asin)}
