@@ -59,20 +59,6 @@ export async function POST(req: Request) {
         on conflict (key) do update set status = excluded.status, result = excluded.result, searched_at = now()`;
       return Response.json({ ok: true, marked: clean.length });
     }
-    // Copies the searches and brand checks made before 28 Dec 2026 into the new tables, 100 products a request; only when
-    // the owner asks for it (POST {action:"bring-old", after:""}, then with the "next" of the answer until it is empty)
-    if (body.action === "bring-old") {
-      const after = str((body as { after?: unknown }).after, 1000);
-      if (!after) await q`insert into finder.listings (asin, brand, sold_by, offers, units, has_size, size_text, page_price, bullets, checked_at)
-        select asin, brand, sold_by, offers, units, has_size, size_text, page_price, bullets, checked_at from public.seller_checks on conflict (asin) do nothing`;
-      const rows = (await q`select key, ean, title, size, pack, brand, status, result::text as r, checked_at::text as t from public.checked_products
-        where key > ${after} and result is not null order by key limit 100`) as Array<Record<"key" | "ean" | "title" | "size" | "pack" | "brand" | "status" | "r" | "t", string>>;
-      if (rows.length) await q`insert into finder.products (key, ean, title, size, pack, brand, status, result, searched_at)
-        select decode(k, 'hex'), e, t, s, p, b, st, decode(r, 'base64'), at::timestamptz from unnest(${rows.map((x) => keyHash(x.key))}::text[], ${rows.map((x) => x.ean)}::text[],
-          ${rows.map((x) => x.title)}::text[], ${rows.map((x) => x.size)}::text[], ${rows.map((x) => x.pack)}::text[], ${rows.map((x) => x.brand)}::text[], ${rows.map((x) => x.status)}::text[],
-          ${rows.map((x) => pack(x.r))}::text[], ${rows.map((x) => x.t)}::text[]) as x(k, e, t, s, p, b, st, r, at) on conflict (key) do nothing`;
-      return Response.json({ ok: true, copied: rows.length, next: rows.length === 100 ? rows[99].key : "" });
-    }
     return Response.json({ ok: false, error: "Unknown action." }, { status: 400 });
   } catch (e) {
     return Response.json({ ok: false, error: `Database error: ${e instanceof Error ? e.message : String(e)}` });

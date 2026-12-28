@@ -1,6 +1,6 @@
 # FinderApp: full specification (rebuild guide)
 
-Last updated 28 Dec 2026 (new database, photos at once, two tabs hidden, less Render bandwidth, suspicious profit limit, special fee, Amazon unit price). This is the single source for rebuilding FinderApp. It lists every rule the owner has set and how the app applies it. Where it disagrees with older sections of PROJECT_BRAIN.md, this file wins.
+Last updated 28 Dec 2026 (login, new database, photos at once, two tabs hidden, less Render bandwidth, suspicious profit limit, special fee, Amazon unit price). This is the single source for rebuilding FinderApp. It lists every rule the owner has set and how the app applies it. Where it disagrees with older sections of PROJECT_BRAIN.md, this file wins.
 
 ## 1. What it is, where it lives
 
@@ -23,6 +23,13 @@ Last updated 28 Dec 2026 (new database, photos at once, two tabs hidden, less Re
   - One-click actions with clear messages; a compact, responsive layout with nothing clipped or overlapping.
   - Never run AI requests on the owner's keys for testing without asking.
   - Loading a file on the live site starts the AI reader: when checking the live site, block `POST /api/ai-read` in the page before loading a file.
+
+- **Login (28 Dec 2026, `src/proxy.ts`, `src/lib/auth.ts`, `/login`, `/api/auth`):**
+  - Every page and API answer needs a login. Open: the login page, the health check, `/mcp` (own secret link).
+  - Only the admin account for now. It starts as `admin` / `admin`, which only lets you choose a new password (8 characters or more). The menu under the user name has "Change password" and "Log out".
+  - A login lasts 30 days per browser; a new password logs out every other browser within a minute. 8 wrong passwords from one address: 15 minutes' pause.
+  - Forgotten password: run `delete from finder.users where role = 'admin'` in Neon's SQL Editor; `admin` / `admin` works again, once.
+  - Table `users` has a role (admin, member, viewer) for the users of the Shortlisted page, which is planned next.
 
 ## 2. Pages
 
@@ -215,7 +222,7 @@ Last updated 28 Dec 2026 (new database, photos at once, two tabs hidden, less Re
   - **Clear ticks (26 Dec 2026):** next to the ticked count; unticks every listing of the file, on all pages, with Undo. The sheet is not changed. Listings added as a match on an earlier day come back unticked when the file is loaded; only adding one ticks it.
   - A listing can be ticked only once its brand is confirmed. "Download ticked" makes a CSV.
 - **Database for 100,000+ products (28 Dec 2026, `src/lib/db.ts`, schema `finder`):**
-  - It started empty. The tables used before are still in `public`, are not read any more, and are deleted by `db/remove-old-tables.sql` (Neon SQL Editor, after a backup). `POST /api/checked {action:"bring-old"}` copies the old searches and brand checks into the new tables; only when the owner asks.
+  - Fresh start on 28 Dec 2026 (owner's order): the step to version 3 deleted every record and all tables used before; only the admin login is made again. It can never run twice.
   - A product is found by a 16-byte fingerprint of its key; its Amazon result is stored compressed (about 2.2 KB instead of 11.5 KB). Brand and seller are stored once per ASIN.
   - Tested with 100,000 products and 1,300,000 listings: about 444 MB; one page of results in about 10 ms.
   - Searching takes about 32 seconds a product (median of the 1,663 Regal products).
