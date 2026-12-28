@@ -26,10 +26,10 @@ Last updated 28 Dec 2026 (login, new database, photos at once, two tabs hidden, 
 
 - **Login (28 Dec 2026, `src/proxy.ts`, `src/lib/auth.ts`, `/login`, `/api/auth`):**
   - Every page and API answer needs a login. Open: the login page, the health check, `/mcp` (own secret link).
-  - Only the admin account for now. It starts as `admin` / `admin`, which only lets you choose a new password (8 characters or more). The menu under the user name has "Change password" and "Log out".
+  - The admin account starts as `admin` / `admin`, which only lets you choose a new password (8 characters or more). The menu under the user name has "Change password" and "Log out".
   - A login lasts 30 days per browser; a new password logs out every other browser within a minute. 8 wrong passwords from one address: 15 minutes' pause.
   - Forgotten password: run `delete from finder.users where role = 'admin'` in Neon's SQL Editor; `admin` / `admin` works again, once.
-  - Table `users` has a role (admin, member, viewer) for the users of the Shortlisted page, which is planned next.
+  - **Users (28 Dec 2026, `/users`, menu under the admin's name):** the admin adds a user with an email or user name, a first password (6 or more) and a role (member, admin). The user chooses his own password at the first login. Forgotten: "New first password". "Switch off" logs a user out and keeps what he did. Members can't open the panel. A viewer role may come later.
 
 ## 2. Pages
 
@@ -91,6 +91,7 @@ Last updated 28 Dec 2026 (login, new database, photos at once, two tabs hidden, 
   - "Search again products searched before".
   - "Refresh results older than N days".
 - **Never search a product twice:** every result is saved in `products` under the key `EAN|TITLE|SIZE|PACK|BRAND` and shown again on any later upload, including offer files. "Search again" on a product refreshes it.
+- **What you press goes first, also while a file is being searched (28 Dec 2026):** "Check brand", "Check brands", "Read product pages", "Get price" and "check now" read their Amazon pages at once, next to the search, which carries on. "Search again" waits only for the product being searched now, is searched next, and the file then carries on by itself. After Stop, an Amazon check page or an error it does not: "Resume search" is shown.
 
 ## 5. Matching rules (per listing)
 
@@ -148,6 +149,8 @@ Last updated 28 Dec 2026 (login, new database, photos at once, two tabs hidden, 
   - **Selling price.**
   - A listing with a typed pack never goes to the AI.
 - **Size chip wording:** "same as your 4pk" only when equal; otherwise "12 Rolls = 3 × your 4pk".
+- **When the supplier's size is a count itself ("10pk"), say what is counted (28 Dec 2026):** SHIP MATCHES (100 boxes), size 10pk, pack 10: one unit is 10 boxes (£0.24), the case 10 units (£2.40). "Pack of 10 Boxes" on Amazon is one unit: Size "10 pieces · same as your 10pk", Pack "1 × 10pk · supplier 10 × 10pk".
+- **The same count twice is not sure (28 Dec 2026):** "Sponge Scourers 10pk (Pack of 10)" for a 10pk may be one pack or ten: "Pack unclear", read on the product page.
 
 ## 7. Profit (sellerassistant.app method, FBM, Pro seller)
 

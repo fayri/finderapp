@@ -1620,7 +1620,7 @@ function SupplierPanel({ result, sup, info, onWeight, search, code, onSetImage, 
   const kgPack = sup.unitKg ? sup.unitKg * sup.pack : NaN;
   const facts: [string, React.ReactNode][] = [
     ["Size", result.size || "—"],
-    ["Pack", String(sup.pack)],
+    ["Pack", supplierCount(result.size || "") > 1 ? `${sup.pack} × ${result.size.trim()}` : String(sup.pack)],
     ["Pack price", gbp(sup.packPrice)],
     ["Unit cost", gbp(sup.unit)],
     ["Weight", <WeightEdit key="weight" sup={sup} kgPack={kgPack} onWeight={onWeight} />],
@@ -1835,9 +1835,12 @@ function SizeEdit({ typed, supplierSize, onSave, children }: { typed?: string; s
 
 // Pack chip you can click to type the number of pieces in the listing (owner, 23 Dec 2026: "Pack (2, ...)" was costed as
 // 1). Enter or leaving the box saves it (kept per EAN + ASIN for next time); an empty box goes back to the app's count.
-function PackEdit({ k, supPack, byYou, from, onSave }: { k: ListingProfit; supPack: number; byYou: boolean; from?: string; onSave: (units: number | undefined) => void }) {
+function PackEdit({ k, supPack, unit, byYou, from, onSave }: { k: ListingProfit; supPack: number; unit?: string; byYou: boolean; from?: string; onSave: (units: number | undefined) => void }) {
   const [editing, setEditing] = useState(false);
-  const label = <><b>Amazon pack</b> {k.amazonPack}{k.mode === "same" ? " · same" : ` · supplier ${supPack}`}{byYou ? " · set by you" : from ? " · from product page" : ""}</>;
+  // A supplier size that is a count itself ("10pk"): say what is counted, "1 × 10pk · supplier 10 × 10pk" (owner, 28 Dec 2026:
+  // "Pack of 10 ... Amazon pack 1" read as size and pack mixed up)
+  const of = unit ? ` × ${unit}` : "";
+  const label = <><b>Amazon pack</b> {k.amazonPack}{of}{k.mode === "same" ? " · same" : ` · supplier ${supPack}${of}`}{byYou ? " · set by you" : from ? " · from product page" : ""}</>;
   if (!editing) {
     return (
       <button type="button" className={`pc-chip pc-chip-btn ${k.mode === "same" ? "ok" : "warn"}${byYou ? " pc-byyou" : ""}`} onClick={(e) => { e.stopPropagation(); setEditing(true); }}
@@ -1980,8 +1983,8 @@ function ProductCardView({
             {!pending && waitingBrand ? <span className="pc-saved-at" title="Not counted until the brand on its Amazon page is checked">{waitingBrand} waiting for brand check</span> : null}
             {result.savedAt ? <span className="pc-saved-at" title="Shown from an earlier search; Amazon was not searched again">Searched {new Date(result.savedAt).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}</span> : null}
             {!pending && onSearchAgain && extensionReady ? (
-              queued ? <span className="pc-queued" role="status">Queued: searched as soon as the running search stops</span>
-              : <button type="button" className="pc-small-btn" onClick={onSearchAgain} title={busy ? "Pauses the file search, searches this product first; resume the file afterwards" : "Search Amazon again for this product (fresh prices)"}>Search again</button>
+              queued ? <span className="pc-queued" role="status">Next: searched as soon as the product being searched now is done</span>
+              : <button type="button" className="pc-small-btn" onClick={onSearchAgain} title={busy ? "Searched right after the product being searched now; the file then carries on by itself" : "Search Amazon again for this product (fresh prices)"}>Search again</button>
             ) : null}
           </div>
           <div className="pc-head-tools">
@@ -2136,10 +2139,11 @@ function ProductCardView({
                           const note = !n ? "" : p === n ? ` · same as your ${result.size}` : per === n && k.amazonPack > 1 ? ` = ${k.amazonPack} × your ${result.size}`
                             : packsOfSupplierCount(title, n) > 0 ? ` = ${packsOfSupplierCount(title, n)} × your ${result.size}` : p && p % n === 0 ? ` = ${p / n} × your ${result.size}` : p ? ` · yours is ${result.size}` : "";
                           const ok = !!note && !note.startsWith(" · yours");
-                          return <span className={`pc-chip${ok ? " ok" : ""}`} title={ok ? `In your units: ${note.replace(/^ [·=] /, "")}` : undefined}><b>Size</b> {amazonSizeText(title)}{note}</span>;
+                          const text = amazonSizeText(title), packOf = n ? text.match(/^pack of (\d+)(?:\s+(.+))?$/i) : null; // your unit is a count: "Pack of 10" are the pieces in it
+                          return <span className={`pc-chip${ok ? " ok" : ""}`} title={ok ? `One of your units is ${result.size}. In your units: ${note.replace(/^ [·=] /, "")}` : undefined}><b>Size</b> {packOf ? `${packOf[1]} ${packOf[2] || "pieces"}` : text}{note}</span>;
                         })()}
                       </SizeEdit>
-                      <PackEdit k={k} supPack={sup.pack} byYou={!!o.units} from={candidate.countFrom} onSave={(units) => onOverride(key, { units })} />
+                      <PackEdit k={k} supPack={sup.pack} unit={supplierCount(result.size || "") > 1 ? result.size.trim() : undefined} byYou={!!o.units} from={candidate.countFrom} onSave={(units) => onOverride(key, { units })} />
                       {!candidate.ai && !candidate.countFrom && !candidate.addedByYou && !o.units && !titleReadOf(result, candidate).sure
                         ? (onCheckPack && extensionReady ? (
                           <button type="button" className="pc-chip warn pc-chip-btn" disabled={checkingPack.has(candidate.asin)}
@@ -3215,6 +3219,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
           return;
         }
         setLastNewsAt(Date.now());
+        if (state !== "running" && state !== "stopping") lastEnd.current = state;
         if (state !== "running" && state !== "stopping" && !segRun.current) pageStarted.current = false;
         const seg = segRun.current;
         const total = seg?.total ?? Number(m.total || 0), done = Math.min(Number(m.done || 0) + (seg?.offset ?? 0), total || Infinity);
@@ -3706,15 +3711,25 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
   const autoRetried = useRef<Set<number>>(new Set()); // rows searched once more by themselves after a run
   const [canResume, setCanResume] = useState(false);
 
+  const makeRoom = useRef<{ done: number } | null>(null); // the file search pauses once more products than this are done
+  const carryOn = useRef(false); // the file search was paused for "Search again": it carries on afterwards
+  const lastEnd = useRef(""); // how the last search of the extension ended
+  useEffect(() => {
+    if (!makeRoom.current || !isRunning || stopAsked || runKind.current !== "file") return;
+    if (progress.completed <= makeRoom.current.done && progress.activeProducts.length) return; // still on that product
+    makeRoom.current = null;
+    carryOn.current = true;
+    stopSearch();
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [againQueue, isRunning, stopAsked, progress]);
+  function stopByHand() { makeRoom.current = null; carryOn.current = false; setAgainQueue([]); setCanResume(runKind.current === "again" || canResume); stopSearch(); }
   function searchAgain(rowNumber: number) {
     if (serverSearch) return;
     if (isRunning) {
       setAgainQueue((q) => (q.includes(rowNumber) ? q : [...q, rowNumber]));
-      // a file search is paused for it; another "Search again" just finishes first (it is short)
-      if (runKind.current === "file" && !stopAsked) {
-        setCanResume(true);
-        stopSearch();
-      }
+      // A file search makes room: it finishes the product it is on (stopping half way would search that one twice), then this
+      // one is searched, then the file carries on by itself (owner, 28 Dec 2026). Another "Search again" just finishes first.
+      if (runKind.current === "file" && !stopAsked && !makeRoom.current) makeRoom.current = { done: progress.completed };
       return;
     }
     runAgain([rowNumber]);
@@ -3755,7 +3770,17 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
   }
 
   useEffect(() => {
-    if (isRunning || !againQueue.length) return;
+    if (isRunning) return;
+    makeRoom.current = null;
+    if (!againQueue.length) {
+      if (!carryOn.current || runKind.current !== "again") return;
+      carryOn.current = false;
+      if (lastEnd.current !== "done") { queueMicrotask(() => setCanResume(true)); return; } // a check page or an error: you decide
+      setExtStatus("Carrying on with the file…");
+      const id = runId.current;
+      window.setTimeout(() => { if (runId.current === id && !runningRef.current) void startMatchingRef.current(undefined, undefined, { resume: true }); }, 300);
+      return;
+    }
     runAgain(againQueue);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isRunning, againQueue]);
@@ -4448,7 +4473,8 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
     const rest = asins.filter((a) => !saved[a]), errors: Record<string, string> = {};
     for (let i = 0; i < rest.length; i += 5) {
       const chunk = rest.slice(i, i + 5), left = rest.slice(i);
-      if (runningRef.current) { left.forEach((a) => { errors[a] = "a search is running, wait until it ends"; }); break; }
+      // at once, also while a search runs (owner, 28 Dec 2026: "search that on priority"): the page is read next to the search,
+      // which carries on
       chunk.forEach((a) => sellerTried.current.add(a));
       const details = await requestDetails(chunk);
       saveSellerInfo(details);
@@ -4467,7 +4493,6 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
     applySellerInfo(saved);
     const rest = asins.filter((a) => !saved[a]?.hasSize);
     for (let i = 0; i < rest.length; i += 5) {
-      if (runningRef.current) break;
       const details = await requestDetails(rest.slice(i, i + 5));
       saveSellerInfo(details);
       if (Object.values(details).some((d) => d && d.error && /check page/i.test(d.error))) { setErrorMessage("Amazon showed a check page, so reading product pages stopped."); break; }
@@ -4974,7 +4999,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
               </details>
             ) : null}
             {isRunning ? (
-              <button type="button" className="secondary-button side-wide" onClick={stopSearch} disabled={stopAsked}>{stopAsked ? "Stopping…" : "Stop"}</button>
+              <button type="button" className="secondary-button side-wide" onClick={stopByHand} disabled={stopAsked}>{stopAsked ? "Stopping…" : "Stop"}</button>
             ) : (
               <>
               {source && !canResume ? (
@@ -5136,14 +5161,14 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
             <div className="finder-progress" role="status" aria-live="polite">
               <Clock3 size={15} aria-hidden="true" />
               <strong>{stopAsked ? "Stopping…" : progress.completed < progress.total ? `Product ${progress.completed + 1} of ${progress.total}` : `${progress.completed} of ${progress.total}`}</strong>
-              <span className="finder-progress-text">{progress.completed} done · {Math.max(0, progress.total - progress.completed)} left{skippedBefore ? ` · ${skippedBefore} from earlier searches` : ""}{againQueue.length ? ` · ${againQueue.length} queued to search again` : ""}</span>
+              <span className="finder-progress-text">{progress.completed} done · {Math.max(0, progress.total - progress.completed)} left{skippedBefore ? ` · ${skippedBefore} from earlier searches` : ""}{againQueue.length ? ` · ${againQueue.length} to search again after this product` : ""}</span>
               <span className="finder-progress-text">{!serverSearch ? (progress.activeProducts[0]?.title ? `Now: ${progress.activeProducts[0].title}${extActivity?.step ? ` · step ${extActivity.step}` : ""}${extActivity?.text ? ` · ${extActivity.text}` : ""}` : extStatus) : (activeProgressLabel || "Preparing")}</span>
               {!serverSearch ? <Heartbeat at={lastNewsAt} stopping={stopAsked} /> : null}
               <span className="finder-progress-track" title={`${progress.completed} of ${progress.total} products searched; the striped part is the product being searched now`}>
                 <span style={{ width: `${progress.total ? (progress.completed / progress.total) * 100 : 0}%` }} />
                 {progress.completed < progress.total && !stopAsked ? <span className="finder-progress-now" style={{ width: `${Math.max(4, 100 / Math.max(1, progress.total))}%` }} /> : null}
               </span>
-              <button type="button" className="pc-small-btn" onClick={stopSearch} disabled={stopAsked}>{stopAsked ? "Stopping…" : "Stop"}</button>
+              <button type="button" className="pc-small-btn" onClick={stopByHand} disabled={stopAsked}>{stopAsked ? "Stopping…" : "Stop"}</button>
             </div>
           ) : null}
           {hasRun ? (

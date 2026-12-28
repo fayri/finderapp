@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 
 export function AccountMenu() {
-  const [user, setUser] = useState<{ login: string; name: string } | null>(null);
+  const [user, setUser] = useState<{ login: string; name: string; role: string } | null>(null);
   const [ended, setEnded] = useState(false);
   useEffect(() => {
     void fetch("/api/auth").then((r) => r.json()).then((j) => setUser(j?.user ?? null)).catch(() => {});
@@ -24,6 +24,7 @@ export function AccountMenu() {
     <details className="account-menu">
       <summary title={`Logged in as ${user.login}`}>{user.name.split("@")[0]}</summary>
       <div>
+        {user.role === "admin" ? <a href="/users">Users</a> : null}
         <a href="/login?change=1">Change password</a>
         <button type="button" onClick={() => { void fetch("/api/auth", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "logout" }) }).finally(() => window.location.assign("/login")); }}>Log out</button>
       </div>

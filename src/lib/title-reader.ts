@@ -103,6 +103,7 @@ export function readTitle(title: string, supplierSize: string): TitleRead {
     .replace(/\b\d+\s*(?:h|hr|hrs|hours?|days?|weeks?|months?|years?|yrs?|ply|spf|watts?|w|v|°c?)\b/g, " ")
     .replace(/(\d)\s*x\s*(\d+(?:\.\d+)?)\s*x\s*\d+(?:\.\d+)?\s*(?:cm|mm|m|in|inch|inches)\b/g, " "); // 30 x 20 x 10 cm
   const signals: Signal[] = [];
+  let packOfYours = "", saidYours = ""; // "Pack of 10" and, apart from it, "10pk" / "10 scourers": see the end
   let neutral = ""; // the supplier's own unit named in the title ("Pack of 3 Satchets" for 3pk): fits any count of items
   // pieces in supplier units: 45 bags for 15's = 3; 15 bags for 15's = 1 (neutral); 3 for 4pk = not whole (weak)
   const pieces = (p: number, why: string, word = "") => {
@@ -167,11 +168,11 @@ export function readTitle(title: string, supplierSize: string): TitleRead {
     const k = +m[1];
     if (k < 1 || k > 500) continue;
     if (/^\s*x\s*\d/.test(t.slice(m.index + m[0].length - (m[2] ? m[2].length : 0)))) { signals.push({ units: k, why: `pack of ${k} x ...` }); continue; } // "multipack of 6 x 3 vac sacs"
-    if (m[2]) pieces(k, `pack of ${k} ${m[2]}`, m[2]); else items(k, `pack of ${k}`);
+    if (m[2]) pieces(k, `pack of ${k} ${m[2]}`, m[2]); else { items(k, `pack of ${k}`); if (n > 1 && k === n) packOfYours = `pack of ${k}`; }
   }
   // "6 pack", "6-pack", "(12 pack)", "10pk", "6 packs"
   const nPack = /\b(\d+)\s*-?\s*(?:pack|packs|pk|pks|multipack)\b/g;
-  while ((m = nPack.exec(t))) if (+m[1] >= 1 && +m[1] <= 500) items(+m[1], `${m[1]} pack`);
+  while ((m = nPack.exec(t))) if (+m[1] >= 1 && +m[1] <= 500) { items(+m[1], `${m[1]} pack`); if (n > 1 && +m[1] === n) saidYours = `${m[1]} pack`; }
   // "300ml (6)", "350g (2)": a small number in brackets right after the size
   const bracket = new RegExp(`\\d\\s*(?:${MEASURE})\\s*\\((\\d{1,2})\\)`, "g");
   while ((m = bracket.exec(t))) if (+m[1] >= 1 && +m[1] <= 48) signals.push({ units: +m[1], why: `(${m[1]}) after the size` });
@@ -188,7 +189,7 @@ export function readTitle(title: string, supplierSize: string): TitleRead {
     const before = t.slice(Math.max(0, m.index - 6), m.index);
     if (/x\s*$/.test(before) || /of\s*$/.test(before)) continue; // "12 x 60 wipes", "pack of 3 sachets": read above
     const k = +m[1];
-    if (k >= 1 && k <= 2000) pieces(k, `${k} ${m[2]}`, m[2]);
+    if (k >= 1 && k <= 2000) { pieces(k, `${k} ${m[2]}`, m[2]); if (n > 1 && k === n) saidYours ||= `${k} ${m[2]}`; }
   }
   // word numbers: "SIX PACKS of", "twin pack", "triple pack", "duo"
   const wordPack = /\b(one|two|three|four|five|six|seven|eight|nine|ten|twelve|twenty)\s*-?\s*(?:packs?|x)\b/g;
@@ -205,6 +206,9 @@ export function readTitle(title: string, supplierSize: string): TitleRead {
   if (values.length > 1) return { units: strong[0].units, sure: false, counted: true, why: `the title says ${values.join(" and ")}: ${strong.map((s) => s.why).join("; ")}` };
   const weak = signals[0];
   if (weak) return { units: weak.units, sure: false, counted: true, why: weak.why };
+  // "Sponge Scourers 10pk (Pack of 10)" for your 10pk (owner, 28 Dec 2026): one pack said twice, or ten packs of ten? Not sure:
+  // the product page, the AI or your eye decides. Counted as one it could show ten times too little cost.
+  if (packOfYours && saidYours) return { units: 1, sure: false, counted: true, why: `"${saidYours}" and "${packOfYours}": one pack said twice, or ${n} packs of ${n}?` };
   if (neutral) return { units: 1, sure: true, counted: true, why: `${neutral}: one of your units` };
   // nothing counted: one item. Sure for a size in ml/g or a single; for a count size (3pk, 15's) the title should say how
   // many pieces - without that it may be one piece or one pack
