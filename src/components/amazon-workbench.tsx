@@ -679,7 +679,7 @@ function imageLoads(src: string): Promise<boolean> {
     const timer = window.setTimeout(() => resolve(false), 15000);
     img.onload = () => { window.clearTimeout(timer); resolve(img.naturalWidth > 20); };
     img.onerror = () => { window.clearTimeout(timer); resolve(false); };
-    img.src = imageSource(src);
+    img.src = src; // straight from its website: through our server, every photo of a file cost Render bandwidth on each load
   });
 }
 
@@ -779,19 +779,22 @@ type ProfitCalc = ReturnType<typeof calculateProfit>;
 interface ListingProfit {
   ok: boolean; calc: ProfitCalc | null; amazonPack: number; mode: "same" | "unit"; modeText: string; noteText: string; packUsed: number;
   preset: FeePreset; presetFrom: string; listingPrice: number; weight: ParcelWeight;
-  tooGood?: boolean; // £3+ profit not marked OK: under Profitable, "to check"
+  feePct?: number; // own referral fee % typed for this listing
+  tooGood?: boolean; // suspicious profit (Settings, default £3+) not marked OK: under Profitable, "to check"
 }
 
 // Profit of £3 or more (owner, 11 Dec 2026): often one seller's inflated price, so Not profitable until the owner marks
 // the price OK (kept in Neon, /api/price-checks, per EAN + ASIN). Listings the owner added by hand are exempt.
-const HIGH_PROFIT = 3;
+// The limit is a setting since 27 Dec 2026 (default £3, 0 = never).
+const checkFromOf = (s: ProfitSettings) => { const v = s.checkFrom ?? 3; return v > 0 ? v : Infinity; };
 let priceOk = new Set<string>();
 function setPriceOk(keys: string[]) { priceOk = new Set(keys); }
 const eanDigits = (ean: string | undefined) => String(ean || "").replace(/\D/g, "").replace(/^0+/, "");
 const priceOkKey = (result: AmazonMatchRow, c: AmazonSearchCandidate) => `${eanDigits(result.ean)}|${c.asin}`;
 // Pack count / price typed by the owner for a listing (owner, 23 Dec 2026), kept in Neon per EAN + ASIN (/api/listing-overrides)
 type Moved = "size" | "variant" | "not";
-type SavedOverride = { units?: number; price?: number; moved?: Moved; sizeText?: string };
+type SavedOverride = { units?: number; price?: number; moved?: Moved; sizeText?: string; preset?: string; feePct?: number };
+type OwnFee = { preset?: string; feePct?: number }; // fee category or % chosen for one listing
 let savedOverrides = new Map<string, SavedOverride>();
 function setSavedOverrides(m: Map<string, SavedOverride>) { savedOverrides = m; }
 const savedOverrideOf = (result: AmazonMatchRow, c: AmazonSearchCandidate) => (c.asin ? savedOverrides.get(priceOkKey(result, c)) : undefined);
@@ -806,7 +809,8 @@ function listingProfit(result: AmazonMatchRow, candidate: AmazonSearchCandidate,
   // Units: yours (typed) > the AI title reader (high/medium confidence) > the rules / product page
   const amazonPack = o.units && o.units > 0 ? o.units : unitsOf(result, candidate);
   const preset = (o.preset as FeePreset | undefined) ?? (candidate.category ? presetFor(candidate.category) : s.preset);
-  const presetFrom = o.preset ? "chosen by you" : candidate.category ? `Amazon category: ${candidate.category}` : "default (no category read yet)";
+  const feePct = o.feePct && o.feePct > 0 ? o.feePct : undefined; // your own % for this listing (owner, 27 Dec 2026)
+  const presetFrom = feePct ? "your own fee for this listing" : o.preset ? "chosen by you" : candidate.category ? `Amazon category: ${candidate.category}` : "default (no category read yet)";
   const listingPrice = o.price && o.price > 0 ? o.price : parsePounds(candidate.price);
   // The SMALLER pack is costed (owner, 26 Dec 2026: "supplier will give me the packing they have and I'll sell what I want to
   // sell; the calculation goes with the smaller one using unit cost"). Amazon 3, supplier 12: a pack of 3 at the full Amazon
@@ -821,17 +825,20 @@ function listingProfit(result: AmazonMatchRow, candidate: AmazonSearchCandidate,
   // Shipping and packaging at the full slab rate for the weight of the pack that is costed (0.47 kg x 3 = 1.41 kg)
   const weight = parcelWeight(candidate.amazonTitle || candidate.title, result.title + " " + (result.size || ""), packUsed, sup.unitKg, amazonPack);
   const st: ProfitSettings = { ...s, ...parcelCosts(weight.slot, s) };
-  const base = { amazonPack, packUsed, mode, modeText, noteText, preset, presetFrom, listingPrice, weight } as const;
+  const base = { amazonPack, packUsed, mode, modeText, noteText, preset, presetFrom, feePct, listingPrice, weight } as const;
   if (!Number.isFinite(listingPrice) || !Number.isFinite(sup.packPrice)) return { ok: false, calc: null, ...base };
   const calc = same
-    ? calculateProfit(listingPrice, sup.packPrice, st, preset)
-    : calculateProfit(listingPrice * (packUsed / amazonPack), sup.unit * packUsed, st, preset);
-  const tooGood = !!calc && calc.net >= HIGH_PROFIT - 1e-9 && !candidate.addedByYou && !isPriceOk(result, candidate);
+    ? calculateProfit(listingPrice, sup.packPrice, st, preset, feePct)
+    : calculateProfit(listingPrice * (packUsed / amazonPack), sup.unit * packUsed, st, preset, feePct);
+  const tooGood = !!calc && calc.net >= checkFromOf(s) - 1e-9 && !candidate.addedByYou && !isPriceOk(result, candidate);
   return { ok: true, calc, tooGood, ...base };
 }
 
 const gbp = (x: number | undefined) => (typeof x === "number" && Number.isFinite(x) ? `${x < 0 ? "-" : ""}£${Math.abs(x).toFixed(2)}` : "—");
 const pc = (x: number | undefined) => (typeof x === "number" && Number.isFinite(x) ? `${x.toFixed(1)}%` : "—");
+const feeName = (k: ListingProfit) => (k.feePct ? `Own fee ${k.feePct}%` : PRESETS[k.preset].name);
+// Amazon price of one of your units (owner, 27 Dec 2026: for information only)
+const amazonUnit = (k: ListingProfit) => (Number.isFinite(k.listingPrice) && k.amazonPack > 0 ? k.listingPrice / k.amazonPack : NaN);
 const feeShort = (p: FeePreset) => PRESETS[p].name.replace(/ \d.*$/, "").replace(/ 1\d%$/, "");
 // Amazon image URLs carry their size (…_AC_UL320_.jpg); the same photo at 1000 px is …_AC_SL1000_.jpg.
 const largeAmazonImage = (c: AmazonSearchCandidate) => c.imageLarge || (c.imageUrl || "").replace(/\._[^/]*?_\.(jpg|jpeg|png|webp)$/i, "._AC_SL1000_.$1");
@@ -854,7 +861,7 @@ function downloadSelected(results: AmazonMatchRow[], fileName: string, s: Profit
         Number.isFinite(sup.unit) ? sup.unit.toFixed(2) : "", sup.source, result.regalImageUrl, result.supplierImageFrom || (result.regalImageUrl ? "your file" : ""),
         candidate.asin, candidate.asin ? `https://www.amazon.co.uk/dp/${candidate.asin}` : candidate.productUrl, candidate.amazonTitle || candidate.title,
         Number.isFinite(k.listingPrice) ? k.listingPrice.toFixed(2) : candidate.price, String(k.amazonPack), k.modeText, f(c?.price), f(c?.cog),
-        PRESETS[k.preset].name, k.presetFrom, c ? String(c.refPct) : "", f(c?.fees), f(c?.vat), f(c?.ship), f(c?.misc), k.weight.kg != null ? `${k.weight.kg} kg (${k.weight.slot})` : "assumed small", f(c?.net), c ? c.margin.toFixed(1) : "", c ? c.roi.toFixed(1) : "", f(c?.breakEven),
+        feeName(k), k.presetFrom, c ? String(c.refPct) : "", f(c?.fees), f(c?.vat), f(c?.ship), f(c?.misc), k.weight.kg != null ? `${k.weight.kg} kg (${k.weight.slot})` : "assumed small", f(c?.net), c ? c.margin.toFixed(1) : "", c ? c.roi.toFixed(1) : "", f(c?.breakEven),
         largeAmazonImage(candidate), optionLabels[candidate.searchedBy] ?? candidate.searchedBy, candidate.fromMoreResults ? "yes" : "",
       ].map((value) => formulaSafe(String(value ?? "")));
     });
@@ -938,7 +945,7 @@ function sheetRowsFor(results: AmazonMatchRow[], source: ParsedSource | null, s:
       const k = listingProfit(result, candidate, sup, s);
       const c = k.calc;
       const notes = [
-        `Finder ${today}`, offerName ? `Offer: ${offerName}` : "", k.noteText, `fee ${PRESETS[k.preset].name}${candidate.category ? ` (${candidate.category})` : ""}, sold as a pack of ${k.packUsed}`,
+        `Finder ${today}`, offerName ? `Offer: ${offerName}` : "", k.noteText, `fee ${feeName(k)}${candidate.category ? ` (${candidate.category})` : ""}, sold as a pack of ${k.packUsed}`,
         c ? `margin ${c.margin.toFixed(1)}%, ROI ${c.roi.toFixed(1)}%` : "no £ price",
         usedBuiltIn ? `supplier columns from the Regal sheet of ${regalSheet?.date}` : "",
       ].filter(Boolean).join("; ");
@@ -1114,10 +1121,10 @@ function SettingsPopup({ onClose, cfg, onCfg, profit, onProfit, supplierGate, on
 }
 
 function ProfitSettingsBar({ s, onChange, open }: { s: ProfitSettings; onChange: (patch: Partial<ProfitSettings>) => void; open?: boolean }) {
-  const field = (key: "ship" | "misc" | "vatPct" | "dsfPct" | "targetRoi" | "minProfit", label: string, step: string) => (
+  const field = (key: "ship" | "misc" | "vatPct" | "dsfPct" | "targetRoi" | "minProfit" | "checkFrom", label: string, step: string) => (
     <label style={{ display: "grid", gap: "3px", fontSize: "12px", color: "#64748b" }}>
       {label}
-      <input type="number" step={step} min="0" value={s[key] ?? (key === "minProfit" ? 0.5 : 0)} onChange={(e) => onChange({ [key]: parseFloat(e.target.value) || 0 })}
+      <input type="number" step={step} min="0" value={s[key] ?? (key === "minProfit" ? 0.5 : key === "checkFrom" ? 3 : 0)} onChange={(e) => onChange({ [key]: parseFloat(e.target.value) || 0 })}
         style={{ width: "110px", padding: "5px 7px", border: "1px solid #cbd5e1", borderRadius: "6px", fontSize: "14px" }} />
     </label>
   );
@@ -1145,6 +1152,7 @@ function ProfitSettingsBar({ s, onChange, open }: { s: ProfitSettings; onChange:
         </label>
         {field("targetRoi", "Target ROI % (max buy)", "1")}
         {field("minProfit", "Profitable from £ gross profit", "0.05")}
+        {field("checkFrom", "Suspicious from £ (0 = never)", "0.5")}
         <label style={{ display: "grid", gap: "3px", fontSize: "12px", color: "#64748b" }}>
           Fee category when Amazon shows none
           <select value={s.preset} onChange={(e) => onChange({ preset: e.target.value as FeePreset })} style={{ padding: "5px 7px", fontSize: "14px" }}>
@@ -1161,6 +1169,7 @@ function ProfitSettingsBar({ s, onChange, open }: { s: ProfitSettings; onChange:
       </div>
       <p style={{ margin: "8px 0 0", fontSize: "12px", color: "#64748b" }}>
         The smaller pack is costed (Amazon 3, supplier 12: a pack of 3; Amazon 12, supplier 6: a pack of 6). Selling price = the Amazon price for that many; product cost = supplier unit cost × that many; referral fee and VAT on that selling price; shipping and packaging once, by the weight of that pack.
+        A gross profit of the “Suspicious from” amount or more gets “Check the price” and counts as profitable only after you press “Price is OK”.
         Fee category comes from the Amazon product page. Same formula as sellerassistant.app (FBM): selling price = lowest new offer. Saved in this browser.
       </p>
     </details>
@@ -1364,20 +1373,21 @@ function OtherSizeRow({ o, result, sup, profit, onAdd, match, packCount, onZoom,
   onCheckBrand?: () => void; checkingBrand?: "this" | "another"; brandError?: string; // read the brand before adding it (owner, 26 Dec 2026)
   typedSize?: string; // the size you typed that sent it here
   o: OtherSizeListing; result: AmazonMatchRow; sup: SupplierCost; profit: ProfitSettings;
-  onAdd?: (o: OtherSizeListing, units: number, price: number) => void;
+  onAdd?: (o: OtherSizeListing, units: number, price: number, fee: OwnFee) => void;
   match?: TitleMatch; packCount?: number; // set for "Other variants": same size, another variant
   onZoom?: (c: AmazonSearchCandidate) => void; onReadPage?: (asins: string[]) => Promise<void>; extensionReady?: boolean;
   moved?: Moved; onUndoMove?: () => void; // moved here by you (owner, 24 Dec 2026): shown with an undo
 }) {
   const [units, setUnits] = useState<number>(() => packCount || (o.ai && o.ai.confidence !== "low" ? o.ai.units : 0) || o.pageUnits || guessUnits(o.title, result.size));
   const [price, setPrice] = useState<number>(() => parsePounds(o.price));
-  const [preset, setPreset] = useState<FeePreset | undefined>(undefined);
+  const [preset, setPreset] = useState<FeePreset | undefined>(() => savedOverrides.get(`${eanDigits(result.ean)}|${o.asin}`)?.preset as FeePreset | undefined);
+  const [feePct, setFeePct] = useState<number | undefined>(() => savedOverrides.get(`${eanDigits(result.ean)}|${o.asin}`)?.feePct);
   const [open, setOpen] = useState(false);
   const [reading, setReading] = useState(false);
   const amazonSize = otherSizeText(o.title) || (amazonSizeText(o.title) !== "—" ? amazonSizeText(o.title) : "");
   const trial: AmazonSearchCandidate = { asin: o.asin, title: o.title, amazonTitle: o.title, imageUrl: o.image, productUrl: o.url, price: o.price,
     tier: "high", reason: "", titleScore: o.titleHit, eanMatch: false, sizeMatch: true, brandMatch: true, packCount: units, searchedBy: "other size" };
-  const trialResult = { ...result, overrides: { [o.asin]: { units, price: price > 0 ? price : undefined, preset } } };
+  const trialResult = { ...result, overrides: { [o.asin]: { units, price: price > 0 ? price : undefined, preset, feePct } } };
   const k = listingProfit(trialResult, trial, sup, profit);
   const c = k.calc;
   const min = minProfitOf(profit);
@@ -1426,14 +1436,14 @@ function OtherSizeRow({ o, result, sup, profit, onAdd, match, packCount, onZoom,
             </span>
             <button type="button" className="pc-small-btn" disabled={!c || units < 1}
               title="Move this listing into the matches (selected), with these units and price, so it can go to the sheet"
-              onClick={() => onAdd(o, units, price)}>Add as a match</button>
+              onClick={() => onAdd(o, units, price, { preset, feePct })}>Add as a match</button>
           </div>
         ) : null}
       </div>
     </div>
     {open ? (
       <ComparisonDetail result={trialResult} candidate={trial} k={k} sup={sup} profit={profit}
-        onOverride={(p) => { if ("units" in p) setUnits(p.units || 0); if ("price" in p) setPrice(p.price ?? NaN); if (p.preset) setPreset(p.preset); }}
+        onOverride={(p) => { if ("units" in p) setUnits(p.units || 0); if ("price" in p) setPrice(p.price ?? NaN); if ("preset" in p) setPreset(p.preset); if ("feePct" in p) setFeePct(p.feePct); }}
         onFetch={() => { if (!onReadPage) return; setReading(true); void onReadPage([o.asin]).finally(() => setReading(false)); }}
         fetching={reading} extensionReady={extensionReady && !!onReadPage} onZoom={() => onZoom?.(trial)} />
     ) : null}
@@ -1470,9 +1480,9 @@ const showUnder = (f: ListingFilter, k: ListingProfit, min: number) =>
 
 // How good a product is, for the order of the products (owner, 26 Dec 2026: "profitable products on top, then others"):
 // group 0 = profitable, 1 = to check (the price or the brand), 2 = low profit, 3 = the rest; best = its highest gross profit
-type ProductRank = { group: number; best: number };
+type ProductRank = { group: number; best: number; kg?: number }; // kg: the weight it was worked out with
 function productRank(result: AmazonMatchRow, sup: SupplierCost, s: ProfitSettings): ProductRank {
-  const min = minProfitOf(s), out: ProductRank = { group: 3, best: -Infinity };
+  const min = minProfitOf(s), out: ProductRank = { group: 3, best: -Infinity, kg: sup.unitKg };
   for (const c of brandAndSizeMatches(result)) {
     const k = listingProfit(result, c, sup, s);
     if (!k.calc) continue;
@@ -1529,11 +1539,13 @@ function amazonPieces(title: string): number {
 
 function PhotoBox({ src, alt, size, onClick }: { src: string; alt: string; size: number; onClick?: () => void }) {
   const [failed, setFailed] = useState(false);
+  // Straight from the supplier's website (28 Dec 2026: no Render bandwidth); through our server only when that is refused
+  const [direct, setDirect] = useState(true);
   return (
     <div className="pc-photo" style={{ width: size, height: size }} onClick={onClick}>
       {src && !failed ? (
         // eslint-disable-next-line @next/next/no-img-element
-        <img src={imageSource(src)} alt={alt} loading="lazy" onError={() => setFailed(true)} />
+        <img src={direct ? src : imageSource(src)} alt={alt} loading="lazy" onError={() => (direct && imageSource(src) !== src ? setDirect(false) : setFailed(true))} />
       ) : <span>{src ? "Photo unavailable" : "No photo"}</span>}
     </div>
   );
@@ -1665,7 +1677,7 @@ function SupplierPanel({ result, sup, info, onWeight, search, code, onSetImage, 
 function ComparisonDetail({ result, candidate, k, sup, profit, onOverride, onFetch, fetching, extensionReady, onZoom }: {
   onZoom: () => void;
   result: AmazonMatchRow; candidate: AmazonSearchCandidate; k: ListingProfit; sup: SupplierCost; profit: ProfitSettings;
-  onOverride: (patch: { price?: number; units?: number; preset?: FeePreset }) => void; onFetch: () => void; fetching: boolean; extensionReady: boolean;
+  onOverride: (patch: { price?: number; units?: number; preset?: FeePreset; feePct?: number }) => void; onFetch: () => void; fetching: boolean; extensionReady: boolean;
 }) {
   const c = k.calc;
   const o = overrideOf(result, candidate);
@@ -1676,7 +1688,7 @@ function ComparisonDetail({ result, candidate, k, sup, profit, onOverride, onFet
     ["Brand", brandLabel(result), (title.match(new RegExp((result.brand || brandFromTitle(result.title)).replace(/[^A-Za-z0-9]/g, "").split("").join("[^A-Za-z0-9]?"), "i")) || [""])[0] || "—"],
     ["Size", result.size || "—", amazonSizeText(title)],
     ["Pack", `${sup.pack}`, `${k.amazonPack} (${k.mode === "same" ? "same pack" : `a pack of ${k.packUsed} is costed`})`],
-    ["Price", `${gbp(sup.packPrice)} pack · ${gbp(sup.unit)} unit`, `${Number.isFinite(k.listingPrice) ? gbp(k.listingPrice) : "no £ price"}${candidate.buyBox && candidate.buyBox !== candidate.price ? ` (Buy Box ${candidate.buyBox})` : ""}`],
+    ["Price", `${gbp(sup.packPrice)} pack · ${gbp(sup.unit)} unit`, `${Number.isFinite(k.listingPrice) ? `${gbp(k.listingPrice)}${k.amazonPack === 1 ? "" : " pack"} · ${gbp(amazonUnit(k))} unit` : "no £ price"}${candidate.buyBox && candidate.buyBox !== candidate.price ? ` (Buy Box ${candidate.buyBox})` : ""}`],
     ["Code", `EAN ${result.ean || "—"}`, <AsinChip key="asin" asin={candidate.asin} url={url} />],
     ["Weight", sup.unitKg ? `${sup.unitKg} kg each` : "—", `${k.weight.kg != null ? `about ${k.weight.kg} kg parcel` : "assumed under 2 kg"} (${k.weight.why})`],
     ["Category", "—", candidate.category || "not read yet"],
@@ -1687,8 +1699,9 @@ function ComparisonDetail({ result, candidate, k, sup, profit, onOverride, onFet
   const breakdown: Array<["Amazon" | "Supplier" | "Settings" | "", string, string]> = c ? [
     ["", k.modeText, `${k.packUsed}`],
     ["Amazon", k.packUsed === k.amazonPack ? `Selling price for ${k.packUsed}` : `Selling price for ${k.packUsed} (${gbp(k.listingPrice)} ÷ ${k.amazonPack} × ${k.packUsed})`, gbp(c.price)],
+    ["Amazon", `Unit price ${gbp(k.listingPrice)} ÷ ${k.amazonPack} (information only)`, gbp(amazonUnit(k))],
     ["Supplier", k.mode === "same" ? `Product cost (pack of ${sup.pack})` : `Product cost ${gbp(sup.unit)} × ${k.packUsed} (${gbp(sup.packPrice)} ÷ ${sup.pack} each)`, gbp(c.cog)],
-    ["Amazon", `Referral fee ${c.refPct}% of the selling price${c.referralMin ? " (minimum)" : ""} · ${feeShort(k.preset)}`, gbp(c.referral)],
+    ["Amazon", `Referral fee ${c.refPct}% of the selling price${c.referralMin ? " (minimum)" : ""} · ${k.feePct ? "your own fee" : feeShort(k.preset)}`, gbp(c.referral)],
     ...(profit.dsfOn === false ? [] : [["Amazon", `Digital services fee ${profit.dsfPct}% of the referral fee`, gbp(c.dsf)] as ["Amazon", string, string]]),
     ["Amazon", "VAT on the selling price", gbp(c.vat)],
     ["Settings", `Shipping (${kg}${slab})`, gbp(c.ship)],
@@ -1720,9 +1733,14 @@ function ComparisonDetail({ result, candidate, k, sup, profit, onOverride, onFet
             <input type="number" step="1" min="1" defaultValue={k.amazonPack} onChange={(e) => onOverride({ units: parseInt(e.target.value, 10) || undefined })} />
           </label>
           <label>Fee category
-            <select value={k.preset} onChange={(e) => onOverride({ preset: e.target.value as FeePreset })}>
+            <select value={k.preset} disabled={!!k.feePct} title={k.feePct ? "Your own fee % is used: empty it to use the category again" : undefined} onChange={(e) => onOverride({ preset: (e.target.value || undefined) as FeePreset | undefined })}>
+              {o.preset ? <option value="">Automatic (Amazon category)</option> : null}
               {Object.entries(PRESETS).map(([pk, p]) => <option key={pk} value={pk}>{p.name}</option>)}
             </select>
+          </label>
+          <label>Special fee % (this listing only)
+            <input type="number" step="0.1" min="0" max="100" placeholder="empty = the category's fee" defaultValue={o.feePct ?? ""}
+              onChange={(e) => { const v = parseFloat(e.target.value); onOverride({ feePct: v > 0 && v <= 100 ? v : undefined }); }} />
           </label>
           <span className="pc-muted">{k.presetFrom}</span>
           {candidate.asin && extensionReady ? (
@@ -1835,10 +1853,10 @@ function ProductCardView({
   info?: ProductInfo; // extra columns of your file to show in product info
   result: AmazonMatchRow; profit: ProfitSettings; sup: SupplierCost; savedKeys?: Set<string>; defaultFilter: ListingFilter;
   onToggle: (key: string) => void; onToggleAll: (keys: string[], select: boolean) => void;
-  onOverride: (key: string, patch: { price?: number; units?: number; preset?: FeePreset; sizeText?: string }) => void;
+  onOverride: (key: string, patch: { price?: number; units?: number; preset?: FeePreset; feePct?: number; sizeText?: string }) => void;
   onFetchDetails: (asins: string[]) => Promise<void>; extensionReady: boolean; onSetImage?: (url: string) => void;
   onSearchAgain?: () => void; busy?: boolean;
-  onAddOther?: (o: OtherSizeListing, units: number, price: number) => void; onRemoveAdded?: (asin: string) => void;
+  onAddOther?: (o: OtherSizeListing, units: number, price: number, fee: OwnFee) => void; onRemoveAdded?: (asin: string) => void;
   listingSort?: ListingSort; onListingSort?: (v: ListingSort) => void; onConfirmBrand?: (asin: string) => void; onKeepListing?: (pageBrandOrAsin: string) => void;
   position?: number; total?: number; // "57 of 848" on every product (owner, 7 Dec 2026)
   activity?: { text: string; waitUntil: number; step?: number }; // this product is being searched: what is happening now
@@ -1952,7 +1970,7 @@ function ProductCardView({
           <div className="pc-head-tools">
             {!pending ? (
               <div className="pc-seg" role="group" aria-label="Matches shown for this product" title="This product only">
-                <button type="button" aria-pressed={filter === "profitable"} onClick={() => setFilter("profitable")} title={toCheckCount ? `${toCheckCount} more to check: the price (£3 or more profit) or the brand on the Amazon page` : undefined}>Profitable ({profitableCount}{toCheckCount ? ` + ${toCheckCount} to check` : ""})</button>
+                <button type="button" aria-pressed={filter === "profitable"} onClick={() => setFilter("profitable")} title={toCheckCount ? `${toCheckCount} more to check: the price (${gbp(checkFromOf(profit))} or more profit) or the brand on the Amazon page` : undefined}>Profitable ({profitableCount}{toCheckCount ? ` + ${toCheckCount} to check` : ""})</button>
                 <button type="button" aria-pressed={filter === "low"} onClick={() => setFilter("low")} title={`Profit above £0 but under ${gbp(minProfit)} gross profit: kept to watch (a shortage can let the price rise)`}>Low profit ({lowCount})</button>
                 <button type="button" aria-pressed={filter === "loss"} onClick={() => setFilter("loss")}>Not profitable ({lossCount})</button>
                 <button type="button" aria-pressed={filter === "all"} onClick={() => setFilter("all")}>All ({matches.length}{priceless ? `, ${priceless} no price` : ""})</button>
@@ -1998,7 +2016,7 @@ function ProductCardView({
                 <OtherSizeRow key={`${o.asin}-${o.price}-${o.pageUnits ?? ""}`} {...brandProps(o.asin)} o={o} result={result} sup={sup} profit={profit}
                   moved={movedOf(result, o.asin)} typedSize={savedOverrides.get(`${eanDigits(result.ean)}|${o.asin}`)?.sizeText} onUndoMove={onMove ? () => onMove(o.asin, undefined) : undefined}
                   onZoom={setZoom} onReadPage={onReadPages} extensionReady={extensionReady}
-                  onAdd={onAddOther ? (x, units, price) => { onAddOther(x, units, price); setFilter("all"); } : undefined} />
+                  onAdd={onAddOther ? (x, units, price, fee) => { onAddOther(x, units, price, fee); setFilter("all"); } : undefined} />
               ))}
             </div>
           ) : null}
@@ -2012,7 +2030,7 @@ function ProductCardView({
                   moved={movedOf(result, c.asin)} onUndoMove={onMove ? () => onMove(c.asin, undefined) : undefined}
                   onZoom={setZoom} onReadPage={(asins) => onFetchDetails(asins)} extensionReady={extensionReady}
                   o={asOther(c)}
-                  onAdd={onAddOther ? (x, units, price) => { onAddOther(x, units, price); setFilter("all"); } : undefined} />
+                  onAdd={onAddOther ? (x, units, price, fee) => { onAddOther(x, units, price, fee); setFilter("all"); } : undefined} />
               ))}
             </div>
           ) : null}
@@ -2120,8 +2138,8 @@ function ProductCardView({
                           <b>AI</b> {candidate.ai.units} of your units{candidate.ai.perItem ? ` · ${candidate.ai.perItem} each` : ""}{candidate.ai.sameSize ? "" : " · other size?"}{aiSameProduct(candidate) === true && dictionaryReady() && titleMatchOf(result, candidate).label === "variant" ? " · same product (title words say otherwise)" : ""}
                         </span>
                       ) : null}
-                      <span className="pc-chip"><b>Price</b> {Number.isFinite(k.listingPrice) ? gbp(k.listingPrice) : "—"}{candidate.buyBox && candidate.buyBox !== candidate.price ? <small> Buy Box {candidate.buyBox}</small> : null}</span>
-                      <span className="pc-chip"><b>Fee</b> {feeShort(k.preset)}</span>
+                      <span className="pc-chip"><b>Price</b> {Number.isFinite(k.listingPrice) ? gbp(k.listingPrice) : "—"}{k.amazonPack !== 1 && Number.isFinite(k.listingPrice) ? <small> {gbp(amazonUnit(k))} each</small> : null}{candidate.buyBox && candidate.buyBox !== candidate.price ? <small> Buy Box {candidate.buyBox}</small> : null}</span>
+                      <span className="pc-chip"><b>Fee</b> {k.feePct ? `${k.feePct}% · set by you` : feeShort(k.preset)}</span>
                       {candidate.bought ? <span className="pc-chip ok" title="Amazon's own label on the search page"><b>Sales</b> {candidate.bought}</span> : null}
                       {candidate.addedByYou ? <span className="pc-chip warn" title="You moved this listing from Other sizes">Added by you
                         {onRemoveAdded ? <> · <button type="button" className="pc-linkbtn" onClick={(e) => { e.stopPropagation(); onRemoveAdded(candidate.asin); }}>move back</button></> : null}</span> : null}
@@ -2160,10 +2178,10 @@ function ProductCardView({
                         </div>
                         <span title={k.modeText}>pack of {k.packUsed} · margin {pc(c.margin)} · ROI {pc(c.roi)}</span>
                         {k.tooGood ? (
-                          <span className="pc-toogood" onClick={(e) => e.stopPropagation()} title={`A profit of ${gbp(HIGH_PROFIT)} or more is often one seller's inflated price. Not counted as profitable until you check the price on Amazon and mark it OK.`}>
+                          <span className="pc-toogood" onClick={(e) => e.stopPropagation()} title={`A profit of ${gbp(checkFromOf(profit))} or more is often one seller's inflated price. Not counted as profitable until you check the price on Amazon and mark it OK.`}>
                             Too good? Check the price{onPriceOk ? <> · <button type="button" className="pc-linkbtn" onClick={() => onPriceOk(candidate.asin, true)}>Price is OK</button></> : null}
                           </span>
-                        ) : c.net >= HIGH_PROFIT - 1e-9 && isPriceOk(result, candidate) ? (
+                        ) : c.net >= checkFromOf(profit) - 1e-9 && isPriceOk(result, candidate) ? (
                           <span className="pc-priceok" onClick={(e) => e.stopPropagation()}>Price checked by you{onPriceOk ? <> · <button type="button" className="pc-linkbtn" onClick={() => onPriceOk(candidate.asin, false)}>undo</button></> : null}</span>
                         ) : null}
                       </>
@@ -2211,7 +2229,7 @@ function PhotoCompare({ result, candidate, onClose }: { result: AmazonMatchRow; 
       <div className="pc-lb-img" onClick={() => setZoomed(zoomed === which ? "" : which)}>
         {src ? (
           // eslint-disable-next-line @next/next/no-img-element
-          <img src={imageSource(src)} alt={`${label} photo`} />
+          <img src={src} alt={`${label} photo`} onError={(e) => { const p = imageSource(src); if (p !== src && !e.currentTarget.src.includes(p)) e.currentTarget.src = p; }} />
         ) : <span>No photo</span>}
       </div>
     </figure>
@@ -2854,6 +2872,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
     return () => window.clearTimeout(t);
   }, [fileId, results]);
   const imageTried = useRef(new Set<string>());
+  const [imageTick, setImageTick] = useState(0);
   const [regalSheet, setRegalSheet] = useState<RegalSheet | null>(null);
   // Default: only products (and listings) that make a profit (owner, 3 Dec 2026); "All" shows everything.
   const [listingFilter, setListingFilter] = useState<ListingFilter>("profitable");
@@ -2895,6 +2914,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
   const [productOrder, setProductOrder] = useState<ProductOrder>(() => { try { const v = window.localStorage.getItem("finder.productOrder"); return v === "profitable" || v === "highest" ? v : "file"; } catch { return "file"; } });
   const [orderRank, setOrderRank] = useState<Map<number, number> | null>(null);
   const orderWanted = useRef(true);
+  const orderPicked = useRef<ProductOrder | null>(null); // the order you picked last
   const [orderAsk, setOrderAsk] = useState(0);
   const ordered = React.useMemo(() => (orderRank ? results.map((r, i) => [r, orderRank.get(r.rowNumber) ?? 1e6 + i] as const).sort((a, b) => a[1] - b[1]).map(([r]) => r) : results), [results, orderRank]);
   const [savedKeys, setSavedKeys] = useState<Set<string>>(() => {
@@ -3085,7 +3105,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
   const overrideTimers = useRef(new Map<string, number>());
   useEffect(() => {
     fetch("/api/listing-overrides").then((r) => r.json()).then((j) => {
-      if (j && Array.isArray(j.items)) setPackMarks(new Map(j.items.map((i: { ean: string; asin: string; units?: number; price?: number; moved?: Moved; sizeText?: string }) => [`${i.ean}|${i.asin}`, { units: i.units, price: i.price, moved: i.moved, sizeText: i.sizeText }])));
+      if (j && Array.isArray(j.items)) setPackMarks(new Map(j.items.map((i: { ean: string; asin: string; units?: number; price?: number; moved?: Moved; sizeText?: string; preset?: string; feePct?: number }) => [`${i.ean}|${i.asin}`, { units: i.units, price: i.price, moved: i.moved, sizeText: i.sizeText, preset: i.preset, feePct: i.feePct }])));
     }).catch(() => {});
   }, []);
   setSavedOverrides(packMarks);
@@ -3418,7 +3438,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
       const size = i === 0 && homeKeys.size ? homeKeys.size : 200; // the page you are on first (small: quick), then 200 at a time
       const chunk = todoKeys.slice(i, i + size);
       i += size;
-      const look = await lookupChecked(chunk);
+      const look = await lookupChecked(chunk, sum.found);
       if (token !== loadToken.current) return;
       setResults((cur) => cur.map((row) => {
         if (!row.savedLoading) return row;
@@ -4193,7 +4213,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
     Promise.all(todo.map(async (r) => [r.ean, r.regalImageUrl, await findSupplierImage(r, regalCosts)] as const)).then((found) => {
       if (!live) return;
       const hits = found.filter((f) => f[2]);
-      if (!hits.length) { setResults((cur) => [...cur]); return; } // re-run for the next batch
+      if (!hits.length) { setImageTick((n) => n + 1); return; } // the next batch, without redrawing the list
       setResults((cur) => cur.map((row) => {
         const hit = hits.find((f) => f[0] === row.ean && f[1] === row.regalImageUrl);
         if (!hit || !hit[2]) return row;
@@ -4203,7 +4223,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
       }));
     });
     return () => { live = false; };
-  }, [results, regalCosts, bgLoading]);
+  }, [results, regalCosts, bgLoading, imageTick]);
 
   // Product page for a few ASINs, read by the extension in the Amazon tab: £ price, category (fee) and large photo.
   function requestDetails(asins: string[]): Promise<Record<string, ListingDetails>> {
@@ -4442,7 +4462,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
     }));
   }
 
-  function setListingOverride(rowNumber: number, key: string, patch: { price?: number; units?: number; preset?: FeePreset; sizeText?: string }) {
+  function setListingOverride(rowNumber: number, key: string, patch: { price?: number; units?: number; preset?: FeePreset; feePct?: number; sizeText?: string }) {
     const result = results.find((r) => r.rowNumber === rowNumber);
     setResults((current) => current.map((result) => {
       if (result.rowNumber !== rowNumber) return result;
@@ -4452,17 +4472,17 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
     }));
     // Pack count and price are kept per EAN + ASIN for next time (owner, 23 Dec 2026); typed digits are saved once you pause
     const c = result?.candidates.find((x) => candidateKeyOf(x) === key);
-    if (!result || !c?.asin || !("units" in patch || "price" in patch || "sizeText" in patch)) return;
-    saveMark(result, c.asin, { ...("units" in patch ? { units: patch.units } : {}), ...("price" in patch ? { price: patch.price } : {}), ...("sizeText" in patch ? { sizeText: patch.sizeText } : {}) }, 700);
+    if (!result || !c?.asin || !("units" in patch || "price" in patch || "sizeText" in patch || "preset" in patch || "feePct" in patch)) return;
+    saveMark(result, c.asin, { ...("units" in patch ? { units: patch.units } : {}), ...("price" in patch ? { price: patch.price } : {}), ...("sizeText" in patch ? { sizeText: patch.sizeText } : {}), ...("preset" in patch ? { preset: patch.preset } : {}), ...("feePct" in patch ? { feePct: patch.feePct } : {}) }, 700);
   }
   function saveMark(result: AmazonMatchRow, asin: string, patch: SavedOverride, wait = 0) {
     if (!asin || !eanDigits(result.ean)) return;
     const mk = `${eanDigits(result.ean)}|${asin}`;
     const next: SavedOverride = { ...(packMarks.get(mk) ?? {}), ...patch };
-    setPackMarks((cur) => { const m = new Map(cur); if (next.units || next.price || next.moved || next.sizeText) m.set(mk, next); else m.delete(mk); return m; });
+    setPackMarks((cur) => { const m = new Map(cur); if (next.units || next.price || next.moved || next.sizeText || next.preset || next.feePct) m.set(mk, next); else m.delete(mk); return m; });
     window.clearTimeout(overrideTimers.current.get(mk));
     overrideTimers.current.set(mk, window.setTimeout(() => {
-      fetch("/api/listing-overrides", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ean: result.ean, asin, units: next.units ?? null, price: next.price ?? null, moved: next.moved ?? null, sizeText: next.sizeText ?? null }) })
+      fetch("/api/listing-overrides", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ean: result.ean, asin, units: next.units ?? null, price: next.price ?? null, moved: next.moved ?? null, sizeText: next.sizeText ?? null, preset: next.preset ?? null, feePct: next.feePct ?? null }) })
         .then((r) => r.json()).then((j) => { if (!j?.ok) setCheckedNote(`Could not keep your change to ${asin}: ${j?.error || "database error"}`); }).catch(() => {});
     }, wait));
   }
@@ -4479,10 +4499,11 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
 
   // "Other sizes" / "Other variants" listing checked by eye and added to the matches (owner, 8 Dec 2026); kept in Neon so
   // it is back in place on the next load of the file (owner, 10 Dec 2026)
-  function addOtherAsMatch(rowNumber: number, o: OtherSizeListing, units: number, price: number) {
+  function addOtherAsMatch(rowNumber: number, o: OtherSizeListing, units: number, price: number, fee: OwnFee) {
     setResults((current) => current.map((result) => (result.rowNumber === rowNumber ? withAdded(result, o, units, price) : result)));
     const moved = results.find((r) => r.rowNumber === rowNumber);
-    if (moved && movedOf(moved, o.asin)) saveMark(moved, o.asin, { moved: undefined }); // added back: no longer moved
+    const back = !!moved && !!movedOf(moved, o.asin); // added back: no longer moved
+    if (moved && (back || fee.preset || fee.feePct)) saveMark(moved, o.asin, { ...(back ? { moved: undefined } : {}), ...(fee.preset ? { preset: fee.preset } : {}), ...(fee.feePct ? { feePct: fee.feePct } : {}) });
     const p = checkRun.current.get(rowNumber);
     if (!p) return;
     const k = checkedKey(p), m: AddedMatch = { asin: o.asin, units, price, listing: o };
@@ -4595,7 +4616,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
   const unknownSizes = React.useMemo(() => [...new Set(products.map((p) => p.size.trim()).filter((z) => z && !sizeUnderstood(z)))], [products]);
   // Shared lookups the cards read: a new object when any of them changes, so the cards draw again (see ProductCard)
   const cardGlobals = React.useMemo(() => ({}), // eslint-disable-next-line react-hooks/exhaustive-deps
-    [vIndex, priceMarks, packMarks, brandReviews, brandsKey, titleTick, savedKeys, weights]);
+    [vIndex, priceMarks, packMarks, brandReviews, brandsKey, titleTick, savedKeys]);
   matchGlobals = cardGlobals;
   onSheet = savedKeys;
   const selectedTotal = results.reduce((sum, result) => sum + selectedListings(result).length, 0);
@@ -4604,34 +4625,59 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
     [regalCosts, profitSettings, cardGlobals]);
   // filled in the browser's idle time, a few products at a time, so a big file never blocks the page (24 Dec 2026)
   const [profitTick, setProfitTick] = useState(0);
+  // A new weight changes only its own product (26 Dec 2026: every weight found started all 1,663 products again, so the
+  // order never came). While an order is waiting, bigger steps are taken instead of the browser's idle moments.
+  const [sorting, setSorting] = useState(false);
+  // One worker that goes on with the newest list: a photo, a price or a weight coming in never starts it again
+  const rankNow = { results, regalCosts, profitSettings, profitCache, sorting };
+  const rankLive = useRef(rankNow);
+  useLayoutEffect(() => { rankLive.current = rankNow; });
+  const rankRunning = useRef(false);
   useEffect(() => {
-    const todo = results.filter((r) => r.status !== "pending" && profitCache.get(r) === undefined);
-    if (!todo.length) return;
-    let cancelled = false, i = 0;
-    const idle = (cb: () => void) => (typeof window.requestIdleCallback === "function" ? window.requestIdleCallback(cb, { timeout: 500 }) : setTimeout(cb, 16));
-    const step = () => {
-      if (cancelled) return;
-      const until = performance.now() + 12;
-      while (i < todo.length && performance.now() < until) {
-        const r = todo[i++];
-        profitCache.set(r, productRank(r, supplierCostFor(r, regalCosts, profitSettings), profitSettings));
+    if (rankRunning.current) return;
+    const nextStale = (from: number) => {
+      const L = rankLive.current;
+      for (let i = from; i < L.results.length; i++) {
+        const r = L.results[i];
+        if (r.status === "pending") continue;
+        const sup = supplierCostFor(r, L.regalCosts, L.profitSettings), k = L.profitCache.get(r);
+        if (!k || k.kg !== sup.unitKg) return { i, r, sup };
       }
-      if (i < todo.length) idle(step); else setProfitTick((t) => t + 1);
+      return null;
     };
-    idle(step);
-    return () => { cancelled = true; };
-  }, [results, regalCosts, profitSettings, profitCache]);
+    if (!nextStale(0)) return;
+    rankRunning.current = true;
+    let at = 0;
+    const later = (cb: () => void) => (!rankLive.current.sorting && typeof window.requestIdleCallback === "function" ? window.requestIdleCallback(cb, { timeout: 500 }) : window.setTimeout(cb, rankLive.current.sorting ? 0 : 16));
+    const step = () => {
+      const until = performance.now() + (rankLive.current.sorting ? 45 : 12);
+      do {
+        const n = nextStale(at) ?? nextStale(0); // to the end, then once more from the top for what changed meanwhile
+        if (!n) { rankRunning.current = false; setProfitTick((t) => t + 1); return; }
+        const L = rankLive.current;
+        L.profitCache.set(n.r, productRank(n.r, n.sup, L.profitSettings));
+        at = n.i + 1;
+      } while (performance.now() < until);
+      later(step);
+    };
+    later(step);
+  }, [results, regalCosts, profitSettings, profitCache, weights]);
   useEffect(() => {
+    if (orderPicked.current && orderPicked.current !== productOrder) return; // you just picked another order: this run is of the old one
     if (productOrder === "file" || !orderWanted.current || !results.length || bgLoading || brandsLoading.current) return;
-    if (results.some((r) => r.status !== "pending" && !profitCache.has(r))) return; // still being worked out
+    // still being worked out: go on faster; a few that changed meanwhile (a photo, a weight) are done here
+    const open = results.filter((r) => r.status !== "pending" && !profitCache.has(r));
+    if (open.length > 60) { if (!sorting) window.setTimeout(() => setSorting(true), 0); return; }
+    open.forEach((r) => profitCache.set(r, productRank(r, supplierCostFor(r, regalCosts, profitSettings), profitSettings)));
     const rank = (r: AmazonMatchRow) => profitCache.get(r) ?? { group: 4, best: -Infinity }; // not searched yet: last
     const list = results.map((r, i) => ({ r, i, k: wasSearched(r) ? rank(r) : { group: 4, best: -Infinity } }))
       .sort((a, b) => a.k.group - b.k.group || (productOrder === "highest" && a.k.best !== b.k.best ? b.k.best - a.k.best : 0) || a.i - b.i);
     orderWanted.current = false;
     const next = new Map(list.map(({ r }, n) => [r.rowNumber, n]));
-    window.setTimeout(() => { setOrderRank(next); setPage(0); }, 0);
+    window.setTimeout(() => { if (orderPicked.current && orderPicked.current !== productOrder) return; setOrderRank(next); setPage(0); setSorting(false); }, 0);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [productOrder, orderAsk, results, profitTick, profitCache, bgLoading, brandsTick]);
-  const changeOrder = (v: ProductOrder) => { orderWanted.current = true; setProductOrder(v); setOrderAsk((n) => n + 1); if (v === "file") { setOrderRank(null); setPage(0); } try { localStorage.setItem("finder.productOrder", v); } catch { /* ignore */ } };
+  const changeOrder = (v: ProductOrder) => { orderPicked.current = v; orderWanted.current = true; setProductOrder(v); setOrderAsk((n) => n + 1); if (v === "file") { setOrderRank(null); setPage(0); setSorting(false); } try { localStorage.setItem("finder.productOrder", v); } catch { /* ignore */ } };
   const profitableFlags = React.useMemo(() => results.map((r) => r.status === "pending" || profitCache.get(r)?.group === 0),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [results, profitCache, profitTick]);
@@ -5058,7 +5104,8 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
                     <option value="profitable">Profitable first, then the others</option>
                     <option value="highest">Highest profit first</option>
                   </select>
-                  {productOrder !== "file" && orderRank ? <button type="button" className="pc-small-btn" title="Order the products again with the prices, brands and packs as they are now" onClick={() => changeOrder(productOrder)}>Sort again</button> : null}
+                  {sorting ? <small role="status">Sorting…</small> : null}
+                  {productOrder !== "file" && orderRank && !sorting ? <button type="button" className="pc-small-btn" title="Order the products again with the prices, brands and packs as they are now" onClick={() => changeOrder(productOrder)}>Sort again</button> : null}
                 </label>
               </div>
               {pager}
@@ -5083,7 +5130,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
                   onToggle={(key) => live.current.toggleSelected(row, key)}
                   onToggleAll={(keys, select) => live.current.setSelected(row, keys, select)}
                   onOverride={(key, patch) => live.current.setListingOverride(row, key, patch)}
-                  onAddOther={(o, units, price) => live.current.addOtherAsMatch(row, o, units, price)}
+                  onAddOther={(o, units, price, fee) => live.current.addOtherAsMatch(row, o, units, price, fee)}
                   listingSort={sortBy} onListingSort={(v) => live.current.changeSort(v)}
                   onKeepListing={(b) => live.current.reviewBrand(b, brandOf(result), "allow")}
                   onConfirmBrand={(asin) => live.current.saveSellerInfo({ [asin]: { sellerChecked: true, brand: brandOf(result), soldBy: "", offers: 0 } })}

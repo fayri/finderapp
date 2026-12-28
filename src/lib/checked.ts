@@ -4,6 +4,8 @@
 // /api/checked with the Amazon result, which is shown again on the next upload (owner, 5 Dec 2026: an
 // interrupted run must not lose products; "Search again" on a product refreshes it).
 
+import { cachedResults, keepResults } from "@/lib/result-cache";
+
 export interface CheckedFields {
   ean: string;
   title: string;
@@ -23,12 +25,19 @@ export interface CheckedLookup {
   note: string; // empty when the check worked
 }
 
-export async function lookupChecked(keys: string[], onProgress?: (done: number, total: number) => void): Promise<CheckedLookup> {
+// stamps: when each product was last searched, if just asked for (lookupSummary); else asked for here
+export async function lookupChecked(allKeys: string[], stamps?: Map<string, number>): Promise<CheckedLookup> {
   const found: CheckedLookup["found"] = new Map();
+  const here = await cachedResults(allKeys);
+  if (here.size) {
+    const now = stamps ?? (await lookupSummary([...here.keys()])).found;
+    for (const [k, v] of here) if (now.get(k) === v.checkedAt) found.set(k, v);
+  }
+  const keys = allKeys.filter((k) => !found.has(k)), fresh: CheckedLookup["found"] = new Map();
   // 4 requests at a time (owner, 24 Dec 2026: loading 1,663 saved results one batch after another took ~30 s)
   const chunks: string[][] = [];
   for (let i = 0; i < keys.length; i += 200) chunks.push(keys.slice(i, i + 200));
-  let done = 0, note = "";
+  let note = "";
   const one = async (chunk: string[]) => {
     const r = await fetch("/api/checked", {
       method: "POST",
@@ -38,13 +47,12 @@ export async function lookupChecked(keys: string[], onProgress?: (done: number, 
     });
     const d = (await r.json()) as { ok?: boolean; saved?: Array<{ key: string; result: unknown; checkedAt: number }>; error?: string };
     if (!d.ok) { note = d.error || `HTTP ${r.status}`; return; }
-    for (const s of d.saved ?? []) found.set(s.key, { result: s.result, checkedAt: s.checkedAt });
-    done += chunk.length;
-    onProgress?.(done, keys.length);
+    for (const s of d.saved ?? []) { const v = { result: s.result, checkedAt: s.checkedAt }; found.set(s.key, v); fresh.set(s.key, v); }
   };
   try {
     let next = 0;
     await Promise.all(Array.from({ length: Math.min(4, chunks.length) }, async () => { while (next < chunks.length && !note) await one(chunks[next++]); }));
+    void keepResults(fresh);
     return note ? { found: new Map(), note } : { found, note: "" };
   } catch (e) {
     return { found: new Map(), note: e instanceof Error ? e.message : String(e) };

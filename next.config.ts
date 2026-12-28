@@ -8,6 +8,11 @@ const nextConfig: NextConfig = {
     // A product search reads every Amazon results page (several minutes); the default 30 s proxy limit cut it off with HTTP 500.
     proxyTimeout: 20 * 60 * 1000,
   },
+  // The word list and price lists: kept by the browser instead of asked for on every visit (Render bandwidth, 28 Dec 2026)
+  async headers() {
+    return ["/english-words.txt", "/regal_sheet.json", "/regal_costs.json"].map((source) => ({ source,
+      headers: [{ key: "Cache-Control", value: `public, max-age=${source.endsWith(".txt") ? 2592000 : 86400}` }] }));
+  },
   async rewrites() {
     // BACKEND_URL is set in the Docker image (FastAPI matcher + MCP on 127.0.0.1:8001).
     const backend =

@@ -112,7 +112,7 @@ export interface AmazonMatchRow extends AmazonProductInput {
   // Listings the user ticked (any number) - owner, 1 Dec 2026
   selectedCandidateKeys?: string[];
   // Per-listing calculator edits (selling price, pieces, fee category), keyed like the selection
-  overrides?: Record<string, { price?: number; units?: number; preset?: string; sizeText?: string }>;
+  overrides?: Record<string, { price?: number; units?: number; preset?: string; feePct?: number; sizeText?: string }>;
   option?: string;
   searchedQueries?: AmazonMatchResponse["searchedQueries"];
   sizeChecked?: boolean;

@@ -49,11 +49,12 @@ export interface ProfitSettings {
   preset: FeePreset;
   costIs?: "pack" | "unit";
   minProfit?: number; // a listing is "Profitable" from this gross profit (owner, 7 Dec 2026: £0.50); below it and above £0 is "Low profit"
+  checkFrom?: number; // a gross profit from here is suspicious: "check the price" (owner, 27 Dec 2026: was fixed at £3); 0 = never
   dsfOn?: boolean; // digital services fee charged (default true; sellerassistant.app leaves it out) // what the file's cost column holds (default: the supplier pack / sterling price)
 }
 
 // Digital services fee off by default: sellerassistant.app (the owner's reference) does not charge it; the checkbox adds it.
-export const DEFAULT_PROFIT_SETTINGS: ProfitSettings = { ship: 2.07, shipMed: 2.7, shipHeavy: 4.59, misc: 0.12, miscMed: 0.35, vatPct: 20, dsfPct: 2, dsfOn: false, targetRoi: 25, preset: "flat", minProfit: 0.5 };
+export const DEFAULT_PROFIT_SETTINGS: ProfitSettings = { ship: 2.07, shipMed: 2.7, shipHeavy: 4.59, misc: 0.12, miscMed: 0.35, vatPct: 20, dsfPct: 2, dsfOn: false, targetRoi: 25, preset: "flat", minProfit: 0.5, checkFrom: 3 };
 
 // Owner (2 Dec 2026): always round UP (ceil). Money to the penny, percentages to 0.1. The tiny offset stops float
 // noise (2.0000000001) from adding a penny.
@@ -97,9 +98,9 @@ export interface ProfitResult {
   maxBuy: number;
 }
 
-export function calculateProfit(price: number, cog: number, s: ProfitSettings, preset: FeePreset = s.preset): ProfitResult {
+export function calculateProfit(price: number, cog: number, s: ProfitSettings, preset: FeePreset = s.preset, ownPct?: number): ProfitResult {
   const p = PRESETS[preset] ?? PRESETS.flat;
-  const refPct = rateFor(p.tiers, p.pct, price);
+  const refPct = ownPct && ownPct > 0 ? ownPct : rateFor(p.tiers, p.pct, price); // ownPct: the fee typed for this one listing
   const r = refPct / 100;
   const referralRaw = round2(price * r);
   const referral = price > 0 ? Math.max(referralRaw, p.min) : 0;
