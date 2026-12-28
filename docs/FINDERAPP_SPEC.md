@@ -151,8 +151,11 @@ Last updated 28 Dec 2026 (login, new database, photos at once, two tabs hidden, 
 - **Size chip wording:** "same as your 4pk" only when equal; otherwise "12 Rolls = 3 × your 4pk".
 - **Size and Pack (owner's rule, 28 Dec 2026):**
   - Supplier: Size and Pack are shown exactly as in his sheet. "100pk" in the Size column is the size of one item, Pack is a plain number (size 100pk, pack 8).
-  - Amazon: a pack written in the title or on the product page is the PACK, never a size: "100 Pack" = Amazon pack 100. The owner corrects it with ✎ (in pieces).
-  - To compare them, 100 Amazon pieces are one of the supplier's 100pk: "Amazon pack 100 · supplier 8 × 100pk". The smaller one is costed by unit cost, as before. Pieces that are not whole supplier items send the listing to Other sizes.
+  - Amazon: every listing always shows both a Size and a Pack chip, each with ✎ (they are the prime filters):
+    - two numbers in the title are Size and Pack: "Multipack of 6 x 3 Vac Sacs" for a 3pk = Size 3pk, Pack 6; "2 x 100 Pack" for a 100pk = Size 100, Pack 2;
+    - one number called a pack is the Pack: "100 Pack" = Size single, Pack 100 ("supplier 8 × 100pk");
+    - one number of pieces without the word pack is the Size: "12 Rolls" for a 4pk = Size 12 rolls = 3 × your 4pk, Pack 3.
+  - The smaller pack is costed by unit cost; how a number is shown never changes the profit. Typing 1 at a "100 Pack" means one of the supplier's 100pk. A pack that is not whole supplier items sends the listing to Other sizes.
 - **Every number comes from the sheet (28 Dec 2026):** price, size, pack, weight. The supplier's website gives only the photo (Regal: by EAN) and tells whether the EAN is still listed; weights are no longer read there. The same EAN twice with the same weight but another pack (27605 pack 8 and 27129 pack 1, both 4.26 kg): it is the bigger pack's weight, the other gets its share.
 - **EAN not on regalsales.co.uk = not searched on Amazon (28 Dec 2026):** for every product with a real EAN when the supplier's website is Regal. The lookups run ahead of the search (10 seconds apart), answers are kept (not listed: asked again after 14 days). Regal's website not answering is not "not listed": the product is searched. Setting "Regal products: check the EAN".
 - **The same count twice is not sure (28 Dec 2026):** "Sponge Scourers 10pk (Pack of 10)" for a 10pk may be one pack or ten: "Pack unclear", read on the product page.
