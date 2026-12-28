@@ -166,7 +166,7 @@ Last updated 28 Dec 2026 (login, new database, photos at once, two tabs hidden, 
   - Example: Amazon 3 at £7.99, supplier 12 at £8.15, 0.47 kg each: pack of 3, cost £2.04, referral £0.64, VAT £1.33, shipping £2.07, packaging £0.12, gross profit £1.79.
   - Example: Amazon 12 at £24.00, supplier 6 at £4.08: pack of 6, selling price £12.00.
   - This replaced "per unit" costing, which charged full shipping on one single unit.
-- **Labels:** every line of the working says Amazon, Supplier or Settings. The result is called **Gross profit** (the Google Sheet column stays "Net Profit", the script looks for that name).
+- **Labels:** every line of the working says Amazon, Supplier or Settings. Each figure shows how it was worked out (28 Dec 2026): "Referral fee (£18.00 × 15%)", "VAT 20% in the price (£18.00 ÷ 120 × 20)", the sum of the total cost, the gross profit, margin and ROI. The result is called **Gross profit** (the Google Sheet column stays "Net Profit", the script looks for that name).
 - **Referral:** round2(price × rate), minimum £0.25. Fee category per listing comes from the Amazon category, else the default.
   - Most 15%
   - Beauty/Health 8% to £10, then 15%
