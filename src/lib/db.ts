@@ -1,6 +1,6 @@
 // The database (Neon Postgres), one place for every table (owner, 28 Dec 2026: "an optimized structure that can hold 100k
-// records"). Everything is in the schema "finder", which started empty; the tables used before are in "public" and are not
-// read any more (db/remove-old-tables.sql deletes them).
+// records"). Everything is in the schema "finder". The step to version 3 deleted
+// every record and all tables used before (the owner's order for a fresh start, 28 Dec 2026).
 //
 // Made for 100,000+ products:
 // - a product is found by a 16-byte fingerprint of its key (EAN|title|size|pack|brand), not by the long text;
@@ -13,7 +13,7 @@ import { neon } from "@neondatabase/serverless";
 
 export const dbUrl = () => (process.env.DATABASE_URL || "").trim();
 
-const VERSION = "2"; // raise it when TABLES changes: every statement must be safe to run again
+const VERSION = "3"; // raise it when TABLES changes: every statement must be safe to run again
 const TABLES = [
   `create table if not exists finder.products (
     id bigint generated always as identity primary key, key bytea not null unique, ean text not null default '', title text not null default '',
@@ -60,6 +60,19 @@ const TABLES = [
   `create table if not exists finder.regal_lookups (ean text primary key, status text not null, result jsonb not null, checked_at timestamptz not null default now())`,
 ];
 
+// Once, on the way to version 3: everything goes. The version is read again inside the lock, so it can never run twice.
+const FRESH_START = `do $$
+declare v integer := 0;
+begin
+  if to_regclass('finder.meta') is not null then select coalesce(max(value), '0')::integer into v from finder.meta where name = 'version'; end if;
+  if v < 3 then
+    drop schema if exists finder cascade;
+    drop table if exists public.checked_products, public.seller_checks, public.listing_overrides, public.price_checks, public.added_matches,
+      public.brand_reviews, public.product_weights, public.supplier_photos, public.offer_images, public.uploaded_files, public.column_choices,
+      public.ai_reads, public.ai_usage, public.ext_log, public.regal_lookups cascade;
+  end if;
+end $$`;
+
 let ready: Promise<void> | null = null;
 async function prepare(q: ReturnType<typeof neon<false, false>>) {
   const now = (await q`select to_regclass('finder.meta') is not null as there`) as Array<{ there: boolean }>;
@@ -70,6 +83,7 @@ async function prepare(q: ReturnType<typeof neon<false, false>>) {
   // one transaction, one at a time: two first visits at once must not get in each other's way
   await q.transaction([
     q`select pg_advisory_xact_lock(727001)`,
+    q.query(FRESH_START),
     q`create schema if not exists finder`,
     q`create table if not exists finder.meta (name text primary key, value text not null)`,
     ...TABLES.map((t) => q.query(t)),
