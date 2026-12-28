@@ -91,6 +91,7 @@ Last updated 28 Dec 2026 (login, new database, photos at once, two tabs hidden, 
   - "Search again products searched before".
   - "Refresh results older than N days".
 - **Never search a product twice:** every result is saved in `products` under the key `EAN|TITLE|SIZE|PACK|BRAND` and shown again on any later upload, including offer files. "Search again" on a product refreshes it.
+- **What you press goes first, also while a file is being searched (28 Dec 2026):** "Check brand", "Check brands", "Read product pages", "Get price" and "check now" read their Amazon pages at once, next to the search, which carries on. "Search again" waits only for the product being searched now, is searched next, and the file then carries on by itself. After Stop, an Amazon check page or an error it does not: "Resume search" is shown.
 
 ## 5. Matching rules (per listing)
 
