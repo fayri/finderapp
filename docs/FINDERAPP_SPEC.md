@@ -1,6 +1,6 @@
 # FinderApp: full specification (rebuild guide)
 
-Last updated 27 Dec 2026 (suspicious profit limit, special fee, Amazon unit price). This is the single source for rebuilding FinderApp. It lists every rule the owner has set and how the app applies it. Where it disagrees with older sections of PROJECT_BRAIN.md, this file wins.
+Last updated 28 Dec 2026 (less Render bandwidth, suspicious profit limit, special fee, Amazon unit price). This is the single source for rebuilding FinderApp. It lists every rule the owner has set and how the app applies it. Where it disagrees with older sections of PROJECT_BRAIN.md, this file wins.
 
 ## 1. What it is, where it lives
 
@@ -237,6 +237,10 @@ Last updated 27 Dec 2026 (suspicious profit limit, special fee, Amazon unit pric
   2. Full results load in the background: the page you land on first, then 200 at a time with a pause between batches.
   3. While loading, the AI, brand, photo readers and the shared word/brand lists wait. Matches and profit flags are cached per result object, and the profitable count is worked out in idle time.
   4. Start reuses the results already on the page instead of fetching them again.
+- **Render bandwidth (28 Dec 2026; free plan 5 GB a month, the December allowance was used up):**
+  - Supplier photos are loaded straight from the supplier's website, never through our server unless that is refused. Before, the photo check sent every photo of the file through Render on each load (1,663 for the Regal list).
+  - Saved results are also kept in the browser (`src/lib/result-cache.ts`) and used only when the server confirms the same search time, so a second load downloads only new or changed products.
+  - The word list (30 days) and price lists (1 day) are kept by the browser.
 
 ## 10. Screen layout
 

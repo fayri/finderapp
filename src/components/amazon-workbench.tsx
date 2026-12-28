@@ -679,7 +679,7 @@ function imageLoads(src: string): Promise<boolean> {
     const timer = window.setTimeout(() => resolve(false), 15000);
     img.onload = () => { window.clearTimeout(timer); resolve(img.naturalWidth > 20); };
     img.onerror = () => { window.clearTimeout(timer); resolve(false); };
-    img.src = imageSource(src);
+    img.src = src; // straight from its website: through our server, every photo of a file cost Render bandwidth on each load
   });
 }
 
@@ -1539,11 +1539,13 @@ function amazonPieces(title: string): number {
 
 function PhotoBox({ src, alt, size, onClick }: { src: string; alt: string; size: number; onClick?: () => void }) {
   const [failed, setFailed] = useState(false);
+  // Straight from the supplier's website (28 Dec 2026: no Render bandwidth); through our server only when that is refused
+  const [direct, setDirect] = useState(true);
   return (
     <div className="pc-photo" style={{ width: size, height: size }} onClick={onClick}>
       {src && !failed ? (
         // eslint-disable-next-line @next/next/no-img-element
-        <img src={imageSource(src)} alt={alt} loading="lazy" onError={() => setFailed(true)} />
+        <img src={direct ? src : imageSource(src)} alt={alt} loading="lazy" onError={() => (direct && imageSource(src) !== src ? setDirect(false) : setFailed(true))} />
       ) : <span>{src ? "Photo unavailable" : "No photo"}</span>}
     </div>
   );
@@ -2227,7 +2229,7 @@ function PhotoCompare({ result, candidate, onClose }: { result: AmazonMatchRow; 
       <div className="pc-lb-img" onClick={() => setZoomed(zoomed === which ? "" : which)}>
         {src ? (
           // eslint-disable-next-line @next/next/no-img-element
-          <img src={imageSource(src)} alt={`${label} photo`} />
+          <img src={src} alt={`${label} photo`} onError={(e) => { const p = imageSource(src); if (p !== src && !e.currentTarget.src.includes(p)) e.currentTarget.src = p; }} />
         ) : <span>No photo</span>}
       </div>
     </figure>
@@ -3436,7 +3438,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
       const size = i === 0 && homeKeys.size ? homeKeys.size : 200; // the page you are on first (small: quick), then 200 at a time
       const chunk = todoKeys.slice(i, i + size);
       i += size;
-      const look = await lookupChecked(chunk);
+      const look = await lookupChecked(chunk, sum.found);
       if (token !== loadToken.current) return;
       setResults((cur) => cur.map((row) => {
         if (!row.savedLoading) return row;

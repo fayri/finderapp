@@ -119,7 +119,7 @@ export async function GET(request: Request) {
   return new Response(imageBody, {
     headers: {
       "Content-Type": normalizedContentType,
-      "Cache-Control": "public, max-age=300",
+      "Cache-Control": "public, max-age=2592000",
       "X-Content-Type-Options": "nosniff",
     },
   });
