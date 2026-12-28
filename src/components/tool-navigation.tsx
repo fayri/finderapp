@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { AccountMenu } from "@/components/account-menu";
 
 type ToolId = "regal" | "amazon" | "offers";
 
@@ -46,6 +47,7 @@ export function ToolNavigation({
         <code>{shortVersion}</code>
         {builtAtText ? <span className="build-version-time">{builtAtText}</span> : null}
       </span>
+      <AccountMenu />
     </div>
   );
 }

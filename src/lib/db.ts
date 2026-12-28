@@ -13,7 +13,7 @@ import { neon } from "@neondatabase/serverless";
 
 export const dbUrl = () => (process.env.DATABASE_URL || "").trim();
 
-const VERSION = "1"; // raise it when TABLES changes: every statement must be safe to run again
+const VERSION = "2"; // raise it when TABLES changes: every statement must be safe to run again
 const TABLES = [
   `create table if not exists finder.products (
     id bigint generated always as identity primary key, key bytea not null unique, ean text not null default '', title text not null default '',
@@ -52,6 +52,11 @@ const TABLES = [
     input_tokens bigint not null default 0, output_tokens bigint not null default 0, primary key (day, provider, model))`,
   `create table if not exists finder.ext_log (at timestamptz not null, browser_id text not null default '', version text not null default '', line text not null, primary key (browser_id, at, line))`,
   `create index if not exists ext_log_at on finder.ext_log (at)`,
+  // Logins (owner, 28 Dec 2026): one admin for now; role is there for members and viewers later
+  `create table if not exists finder.users (
+    id integer generated always as identity primary key, login text not null unique, name text not null default '', pass_hash text not null, role text not null default 'member',
+    active boolean not null default true, must_change boolean not null default true, created_at timestamptz not null default now(), last_login_at timestamptz)`,
+  `create table if not exists finder.sessions (token bytea primary key, user_id integer not null references finder.users (id) on delete cascade, expires_at timestamptz not null)`,
   `create table if not exists finder.regal_lookups (ean text primary key, status text not null, result jsonb not null, checked_at timestamptz not null default now())`,
 ];
 
