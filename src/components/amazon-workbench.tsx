@@ -1002,6 +1002,35 @@ function sheetRowsFor(results: AmazonMatchRow[], source: ParsedSource | null, s:
   });
 }
 
+// A ticked listing for the Shortlisted page (owner, 28-29 Dec 2026): the supplier's whole row, the Amazon listing and the working,
+// as they are now. The key is the sheet's (EAN + ASIN); without a real EAN the title and size stand in for it.
+type ShortlistMark = { status: string; by: string; mine: boolean; decided: string; reason: string; at: number };
+type ShortlistEntry = { key: string; title: string; sheetRow: SheetRow; data: Record<string, unknown> };
+const shortlistKey = (r: AmazonMatchRow, asin: string) => `${eanDigits(realEan(r.ean)) || `${r.title}|${r.size || ""}`.toUpperCase().replace(/\s+/g, " ").trim()}|${asin}`;
+function shortlistEntries(results: AmazonMatchRow[], source: ParsedSource | null, s: ProfitSettings, regal: RegalCosts, regalSheet: RegalSheet | null, fileName: string, offers: boolean, host: string, codeOf: (row: number) => string, noOf: (row: number) => number): ShortlistEntry[] {
+  const serialAt = (source?.headers ?? []).findIndex((h) => /^(?:#|index|(?:s|sr|sl|serial)\.?\s*(?:no|num|number|#)?\.?)$/i.test(h.trim())); // the sheet's own serial number column
+  const seen = new Set<string>();
+  return results.flatMap((r) => {
+    if (!r.selectedCandidateKeys?.length) return [];
+    const rows = sheetRowsFor([r], source, s, regal, regalSheet, offers ? fileName : ""), sup = supplierCostFor(r, regal, s), fileRow = source?.rows[r.rowNumber - 1];
+    return selectedListings(r).flatMap((c) => {
+      const key = shortlistKey(r, c.asin), sheetRow = rows.find((x) => x["Ref. ASIN"] === c.asin);
+      if (!c.asin || !sheetRow || seen.has(key)) return [];
+      seen.add(key);
+      const k = listingProfit(r, c, sup, s), title = c.amazonTitle || c.title, early = readyPhotos.get(r.key), o = overrideOf(r, c), x = k.calc;
+      return [{ key, title: r.title, sheetRow, data: {
+        supplier: { name: host || fileName, file: fileName, code: codeOf(r.rowNumber), no: noOf(r.rowNumber), serial: serialAt >= 0 ? String(fileRow?.[serialAt] ?? "").trim() : "", ean: r.ean, title: r.title, size: r.size, pack: sup.pack, packPrice: sup.packPrice, unit: sup.unit, kg: sup.unitKg ?? null, brand: brandOf(r),
+          photo: photoOf(r), photoPage: r.supplierPage || early?.page || "" },
+        amazon: { asin: c.asin, title, url: `https://www.amazon.co.uk/dp/${c.asin}`, image: largeAmazonImage(c) || c.imageUrl, brand: c.brandOnPage || "", soldBy: c.soldBy || "", offers: c.offers ?? null, category: c.category || "", price: k.listingPrice,
+          buyBox: c.buyBox || "", bought: c.bought || "", size: o.sizeText || c.sizeFrom || (k.per > 1 ? measureText(title) || "single" : k.amazonPack > 1 && packsOfSupplierCount(title, supplierCount(r.size || "")) > 0 ? r.size : amazonSizeText(title) !== "—" ? amazonSizeText(title) : multipackOf(r.size || "") ? `${k.amazonPack} × your ${r.size}` : isSingleSize(r.size) ? "single item" : "not in title"), pack: piecesText(k.amazonPack, k.per) },
+        calc: x ? { pack: piecesText(k.packUsed, k.per), price: x.price, cost: x.cog, fee: x.referral, feePct: x.refPct, feeName: feeName(k), vat: x.vat, vatPct: s.vatPct, shipping: x.ship, packaging: x.misc, total: x.totalCost, net: x.net, margin: x.margin, roi: x.roi, breakEven: x.breakEven } : {},
+        row: (source?.headers ?? []).map((h, i) => [h.trim() || `Column ${i + 1}`, String(fileRow?.[i] ?? "").trim()] as const).filter(([, v]) => v), // pairs: a jsonb object would lose the sheet's order
+        lines: breakdownOf(r, k, sup, s),
+      } }];
+    });
+  });
+}
+
 // Fixed panel (owner, 3 Dec 2026): always visible at the left (bottom bar on narrower screens). Tick listings, press the
 // button: they are added to Sheet3. A listing saved once (same EAN + ASIN) is never sent again from this browser.
 const sheetKey = (row: SheetRow) => `${String(row["EAN"] ?? "").replace(/\D/g, "").replace(/^0+/, "")}|${String(row["Ref. ASIN"] ?? "")}`;
@@ -1011,103 +1040,95 @@ const sheetKey = (row: SheetRow) => `${String(row["EAN"] ?? "").replace(/\D/g, "
 type SheetCfg = { url: string; pin: string; pinOnServer?: boolean };
 const sheetReady = (cfg: SheetCfg) => Boolean(cfg.pinOnServer) || cfg.pin.trim().length > 0;
 
-// Google Sheet (owner, 25 Dec 2026): one button each for Add, Update and Remove, working on the ticked listings, so one
-// click does only that. Add = ticked ones not on the sheet yet; Update and Remove = ticked ones already on it (Remove is
-// confirmed first). "Saved" comes from the sheet itself when its script is the 25 Dec one (action "keys").
-function SheetSaver({ rows, savedKeys, onSaved, onRemoved, cfg, onOpenSettings, scriptOld, updateReady, anyTicked, onClearTicks, onDone }: {
-  onDone: (keys: string[]) => void; // added, updated or removed: their ticks are used up (owner, 26 Dec 2026)
+// Shortlist (owner, 28-29 Dec 2026): the ticked listings go to the Shortlisted page, and to the Google Sheet as a backup.
+// Update and Remove work on ticked listings that are on the sheet (owner, 25 Dec 2026).
+function SheetSaver({ entries, marks, savedKeys, onSaved, onShortlisted, onRemoved, cfg, onOpenSettings, scriptOld, updateReady, anyTicked, onClearTicks, onDone }: {
+  onDone: (keys: string[]) => void; // shortlisted, updated or removed: their ticks are used up (owner, 26 Dec 2026)
   anyTicked: boolean; onClearTicks: () => () => void; // unticks everything; gives back the undo
-  rows: () => SheetRow[]; savedKeys: Set<string>; onSaved: (keys: string[]) => void; onRemoved: (keys: string[]) => void; cfg: SheetCfg; onOpenSettings: () => void;
+  entries: () => ShortlistEntry[]; marks: Map<string, ShortlistMark>; savedKeys: Set<string>; onSaved: (keys: string[]) => void; onShortlisted: () => void; onRemoved: (keys: string[]) => void; cfg: SheetCfg; onOpenSettings: () => void;
   scriptOld: boolean;
   updateReady: boolean; // the sheet's script has the safe Update (version 2, 25 Dec 2026): the first one overwrote notes and formulas
 }) {
-  const [state, setState] = useState<{ step: "idle" | "checking" | "confirm" | "confirmRemove" | "saving" | "done" | "error"; text: string; rows?: SheetRow[]; dups?: number[][]; undo?: () => void }>({ step: "idle", text: "" });
-  const ready = sheetReady(cfg);
-  const all = rows();
-  const pending = all.filter((r) => !savedKeys.has(sheetKey(r)));
-  const onSheet = all.filter((r) => savedKeys.has(sheetKey(r)));
-  async function call(action: "check" | "append" | "update" | "remove", list: SheetRow[]) {
-    const r = await fetch("/api/sheet", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ pin: cfg.pinOnServer ? "" : cfg.pin.trim(), action, rows: list }) });
+  const [state, setState] = useState<{ step: "idle" | "confirmRemove" | "saving" | "done" | "error"; text: string; warn?: string; undo?: () => void }>({ step: "idle", text: "" });
+  const ready = sheetReady(cfg), pin = cfg.pinOnServer ? "" : cfg.pin.trim();
+  const all = entries(), open = (e: ShortlistEntry) => ["shortlisted", "accepted"].includes(marks.get(e.key)?.status ?? "");
+  const pending = all.filter((e) => !open(e)), listed = all.filter(open);
+  const onSheet = all.filter((e) => savedKeys.has(sheetKey(e.sheetRow))), sheetOnly = onSheet.filter((e) => !open(e)); // removing a shortlisted one is done on its page
+  const keysOf = (list: ShortlistEntry[]) => list.map((e) => sheetKey(e.sheetRow));
+  async function call(action: "update" | "remove", list: ShortlistEntry[]) {
+    const r = await fetch("/api/sheet", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ pin, action, rows: list.map((e) => e.sheetRow) }) });
     const d = await r.json();
     if (!d.ok) throw new Error(/unknown action/i.test(String(d.error)) ? "The sheet's script is the old one: paste the new script once (see the note below), then try again." : d.error || "The sheet did not accept the rows.");
-    return d as { duplicates?: number[][]; added?: number; firstRow?: number; lastRow?: number; highlighted?: number[]; sheet?: string; updated?: number[]; missing?: string[]; removed?: number; formulas?: number };
+    return d as { updated?: number[]; missing?: string[]; removed?: number; formulas?: number };
   }
-  async function append(list: SheetRow[]) {
-    setState({ step: "saving", text: `Adding ${list.length} row(s)…` });
+  const failed = (e: unknown) => setState({ step: "error", text: e instanceof Error ? e.message : String(e) });
+  async function shortlist() {
+    setState({ step: "saving", text: `Shortlisting ${pending.length}…` });
     try {
-      const d = await call("append", list);
-      onSaved(list.map(sheetKey));
-      onDone(list.map(sheetKey)); // else the tick would move on to Update and Remove
-      setState({ step: "done", text: `Added ${d.added} row(s) to ${d.sheet ?? "Sheet3"} (rows ${d.firstRow}–${d.lastRow}).${d.highlighted?.length ? ` ${d.highlighted.length} were already on the sheet: highlighted yellow.` : ""}` });
-    } catch (e) { setState({ step: "error", text: e instanceof Error ? e.message : String(e) }); }
-  }
-  async function add() {
-    if (!pending.length) { setState({ step: "error", text: all.length ? "The ticked listings are already on the sheet: use Update." : "Tick at least one Amazon listing first." }); return; }
-    setState({ step: "checking", text: `Checking the sheet for ${pending.length} row(s)…` });
-    try {
-      const d = await call("check", pending);
-      const dups = d.duplicates ?? [];
-      if (dups.some((x) => x.length)) setState({ step: "confirm", text: "", rows: pending, dups });
-      else await append(pending);
-    } catch (e) { setState({ step: "error", text: e instanceof Error ? e.message : String(e) }); }
+      let added: string[] = [], already: Array<{ key: string; status: string; by: string }> = [], sheet = "";
+      for (let i = 0; i < pending.length; i += 50) {
+        const d = await fetch("/api/shortlist", { method: "POST", headers: { "content-type": "application/json" },
+          body: JSON.stringify({ action: "add", pin, items: pending.slice(i, i + 50).map((e) => ({ key: e.key, sheetRow: e.sheetRow, data: e.data })) }) }).then((r) => r.json());
+        if (!d?.ok) throw new Error(d?.error || "Could not shortlist. Try again.");
+        added = [...added, ...d.added]; already = [...already, ...d.already]; sheet ||= d.sheet;
+      }
+      const done = new Set(added), mine = pending.filter((e) => done.has(e.key)), gone = new Set([...added, ...already.map((x) => x.key)]);
+      if (!sheet) onSaved(keysOf(mine));
+      onShortlisted();
+      onDone(keysOf(pending.filter((e) => gone.has(e.key)))); // else the tick would move on to Update and Remove
+      const names = already.map((x) => `${pending.find((e) => e.key === x.key)?.title ?? "A product"}: already ${x.status} (shortlisted by ${x.by}).`);
+      setState({ step: "done", text: `${added.length} shortlisted${added.length ? `${sheet ? "" : " and saved in the Google Sheet"}` : ""}. ${names.join(" ")}`.trim(),
+        warn: sheet && added.length ? `They are safe on the Shortlisted page, but not in the Google Sheet: ${sheet} Use "Send again" there.` : undefined });
+    } catch (e) { failed(e); }
   }
   async function update() {
     setState({ step: "saving", text: `Updating ${onSheet.length} row(s) on the sheet…` });
     try {
       const d = await call("update", onSheet);
       const miss = d.missing?.length ?? 0;
-      onDone(onSheet.map(sheetKey));
-      if (miss) onRemoved(d.missing ?? []); // not on the sheet any more (deleted there by hand): can be added again
-      setState({ step: "done", text: `Updated ${d.updated?.length ?? 0} row(s): selling price, profit, supplier cost and pack.${d.formulas ? ` ${d.formulas} cell(s) with a formula left as they are.` : ""}${miss ? ` ${miss} not on the sheet any more: tick and Add them.` : ""}` });
-    } catch (e) { setState({ step: "error", text: e instanceof Error ? e.message : String(e) }); }
+      onDone(keysOf(onSheet));
+      if (miss) onRemoved(d.missing ?? []); // not on the sheet any more (deleted there by hand)
+      setState({ step: "done", text: `Updated ${d.updated?.length ?? 0} row(s) on the sheet: selling price, profit, supplier cost and pack.${d.formulas ? ` ${d.formulas} cell(s) with a formula left as they are.` : ""}${miss ? ` ${miss} not on the sheet any more.` : ""}` });
+    } catch (e) { failed(e); }
   }
   async function remove() {
-    setState({ step: "saving", text: `Removing ${onSheet.length} listing(s) from the sheet…` });
+    setState({ step: "saving", text: `Removing ${sheetOnly.length} listing(s) from the sheet…` });
     try {
-      const d = await call("remove", onSheet);
-      onRemoved(onSheet.map(sheetKey));
-      onDone(onSheet.map(sheetKey));
-      setState({ step: "done", text: `Removed ${d.removed ?? 0} row(s) from the sheet. Those listings can be added again.` });
-    } catch (e) { setState({ step: "error", text: e instanceof Error ? e.message : String(e) }); }
+      const d = await call("remove", sheetOnly);
+      onRemoved(keysOf(sheetOnly));
+      onDone(keysOf(sheetOnly));
+      setState({ step: "done", text: `Removed ${d.removed ?? 0} row(s) from the sheet.` });
+    } catch (e) { failed(e); }
   }
-  const dupList = (state.dups ?? []).map((d, i) => (d.length ? `${state.rows?.[i]["Description"]} (${state.rows?.[i]["Ref. ASIN"]}): row ${d.join(", ")}` : "")).filter(Boolean);
-  const busy = state.step === "checking" || state.step === "saving";
+  const busy = state.step === "saving";
   return (
-    <div className="side-sheet" aria-label="Google Sheet">
+    <div className="side-sheet" aria-label="Shortlist">
       <div className="sheet-ticked">
-        <span>Ticked: {pending.length} not on the sheet · {onSheet.length} on the sheet</span>
-        <button type="button" className="pc-small-btn" disabled={busy || !anyTicked} title="Unticks every listing of this file, on all pages. Nothing on the Google Sheet changes."
-          onClick={() => { const n = all.length, undo = onClearTicks(); setState({ step: "done", text: `${n ? `${n} listing${n === 1 ? "" : "s"} unticked` : "All ticks cleared"}. The Google Sheet was not changed.`, undo }); }}>Clear ticks</button>
+        <span>Ticked: {pending.length} to shortlist · {listed.length} shortlisted already</span>
+        <button type="button" className="pc-small-btn" disabled={busy || !anyTicked} title="Unticks every listing of this file, on all pages. The Shortlisted page and the Google Sheet do not change."
+          onClick={() => { const n = all.length, undo = onClearTicks(); setState({ step: "done", text: `${n ? `${n} listing${n === 1 ? "" : "s"} unticked` : "All ticks cleared"}. Nothing else was changed.`, undo }); }}>Clear ticks</button>
       </div>
-      {pending.some((r) => !String(r["EAN"] ?? "").trim()) ? (
-        <span className="warn-text" style={{ fontSize: "12px" }}>{pending.filter((r) => !String(r["EAN"] ?? "").trim()).length} row(s) without an EAN: the sheet can&apos;t check them for duplicates</span>
-      ) : null}
-      <button type="button" className="primary-button" disabled={!ready || busy || !pending.length} onClick={add} style={{ width: "100%", justifyContent: "center" }}
-        title="Adds the ticked listings that are not on the sheet yet">
-        {busy ? "Working…" : `Add ${pending.length || ""} to sheet`}
+      <button type="button" className="primary-button" disabled={busy || !pending.length} onClick={() => void shortlist()} style={{ width: "100%", justifyContent: "center" }}
+        title="Puts the ticked listings on the Shortlisted page, with everything as it is now, and in the Google Sheet as a backup">
+        {busy ? "Working…" : `Shortlist ${pending.length || ""}`}
       </button>
+      <Link href="/shortlist" className="pc-link">Open the Shortlisted page</Link>
       <div className="sheet-btns">
-        <button type="button" className="secondary-button" disabled={!ready || busy || !onSheet.length || !updateReady} onClick={update}
-          title={!updateReady ? "Needs the new sheet script (note below)" : "On the sheet, for the ticked listings: selling price, profit, supplier cost, pack and the Finder's own note. Your notes, formulas and other columns are not touched"}>Update {onSheet.length || ""}</button>
-        <button type="button" className="secondary-button sheet-remove" disabled={!ready || busy || !onSheet.length || scriptOld} onClick={() => setState({ step: "confirmRemove", text: "" })}
-          title={scriptOld ? "Needs the new sheet script (note below)" : "Deletes the ticked listings' rows from the sheet (asks first)"}>Remove {onSheet.length || ""}</button>
+        <button type="button" className="secondary-button" disabled={!ready || busy || !onSheet.length || !updateReady} onClick={() => void update()}
+          title={!updateReady ? "Needs the new sheet script (note below)" : "On the Google Sheet, for the ticked listings: selling price, profit, supplier cost, pack and the Finder's own note. Your notes, formulas and other columns are not touched"}>Update sheet {onSheet.length || ""}</button>
+        <button type="button" className="secondary-button sheet-remove" disabled={!ready || busy || !sheetOnly.length || scriptOld} onClick={() => setState({ step: "confirmRemove", text: "" })}
+          title={scriptOld ? "Needs the new sheet script (note below)" : "Deletes the ticked listings' rows from the Google Sheet (asks first). A shortlisted product is removed on the Shortlisted page"}>Remove {sheetOnly.length || ""}</button>
       </div>
-      {state.step === "confirm" ? (
-        <div role="alertdialog" className="sheet-confirm">
-          <p>{dupList.length} already on the sheet (same EAN and ASIN). Add anyway? They will be highlighted yellow with the old row(s):</p>
-          <ul>{dupList.map((t) => <li key={t}>{t}</li>)}</ul>
-          <button type="button" className="primary-button" onClick={() => state.rows && append(state.rows)}>Add {state.rows?.length}</button>{" "}
-          <button type="button" className="text-button" onClick={() => setState({ step: "idle", text: "" })}>Cancel</button>
-        </div>
-      ) : state.step === "confirmRemove" ? (
+      {state.step === "confirmRemove" ? (
         <div role="alertdialog" className="sheet-confirm sheet-confirm-red">
-          <p>Delete {onSheet.length} row(s) from the Google Sheet? This can&apos;t be undone from here (you can add them again).</p>
-          <ul>{onSheet.slice(0, 30).map((r) => <li key={sheetKey(r)}>{String(r["Description"] ?? "")} ({String(r["Ref. ASIN"] ?? "")})</li>)}</ul>
-          <button type="button" className="primary-button sheet-remove-go" onClick={remove}>Delete {onSheet.length} from sheet</button>{" "}
+          <p>Delete {sheetOnly.length} row(s) from the Google Sheet? This can&apos;t be undone from here.</p>
+          <ul>{sheetOnly.slice(0, 30).map((e) => <li key={e.key}>{e.title} ({String(e.sheetRow["Ref. ASIN"] ?? "")})</li>)}</ul>
+          <button type="button" className="primary-button sheet-remove-go" onClick={() => void remove()}>Delete {sheetOnly.length} from sheet</button>{" "}
           <button type="button" className="text-button" onClick={() => setState({ step: "idle", text: "" })}>Cancel</button>
         </div>
       ) : state.text ? <p role="status" style={{ margin: 0, fontSize: "12px", color: state.step === "error" ? "#b42318" : state.step === "done" ? "#0f7a3d" : "#475569" }}>{state.text}{state.undo ? <> <button type="button" className="pc-link sheet-undo" onClick={() => { state.undo?.(); setState({ step: "idle", text: "" }); }}>Undo</button></> : null}</p> : null}
-      {(scriptOld || !updateReady) && ready && onSheet.length ? <p className="side-muted warn-text" style={{ margin: 0, fontSize: "12px" }}>{scriptOld ? "Update and Remove need" : "Update is off until the sheet has"} the new sheet script. In the sheet: Extensions → Apps Script, paste it (keep your PIN line), then Deploy → Manage deployments → Edit → New version.</p> : null}
+      {state.warn ? <p role="alert" className="warn-text" style={{ margin: 0, fontSize: "12px" }}>{state.warn}</p> : null}
+      {(scriptOld || !updateReady) && ready && onSheet.length ? <p className="side-muted warn-text" style={{ margin: 0, fontSize: "12px" }}>{scriptOld ? "Update and Remove need" : "Update is off until the sheet has"} the new sheet script (steps in sheets/README.md).</p> : null}
       {!ready ? <button type="button" className="text-button side-linkbtn" onClick={onOpenSettings}>Type the sheet PIN in Settings</button> : null}
     </div>
   );
@@ -1346,7 +1367,7 @@ export type ListingFilter = "profitable" | "low" | "loss" | "all" | "other" | "v
 // "globals" changes when the shared lookups the cards read (dictionary, variants, brand and price checks) change.
 type ProductOrder = "file" | "profitable" | "highest";
 type ProductCardProps = React.ComponentProps<typeof ProductCardView> & { globals?: unknown };
-const CARD_DATA: Array<keyof ProductCardProps> = ["result", "earlyPhoto", "profit", "defaultFilter", "extensionReady", "savedKeys", "busy", "position", "total", "activity", "queueAhead", "queued", "listingSort", "globals", "info", "supplierSearch", "supplierCode", "focusAt"];
+const CARD_DATA: Array<keyof ProductCardProps> = ["result", "earlyPhoto", "shortMarks", "profit", "defaultFilter", "extensionReady", "savedKeys", "busy", "position", "total", "activity", "queueAhead", "queued", "listingSort", "globals", "info", "supplierSearch", "supplierCode", "focusAt"];
 const sameSup = (a: SupplierCost, b: SupplierCost) => a === b || (Object.keys(a) as Array<keyof SupplierCost>).every((k) => Object.is(a[k], b[k]));
 const ProductCard = React.memo(function ProductCard({ globals: _globals, ...props }: ProductCardProps) {
   void _globals;
@@ -1711,6 +1732,37 @@ function SupplierPanel({ result, sup, info, onWeight, search, code, onSetImage, 
   );
 }
 
+type WorkLine = ["Amazon" | "Supplier" | "Settings" | "", string, string];
+// The working of a listing's profit, line by line; also kept with a shortlisted product as it was that day
+function breakdownOf(result: AmazonMatchRow, k: ListingProfit, sup: SupplierCost, profit: ProfitSettings): WorkLine[] {
+  const c = k.calc, pcs = (units: number) => piecesText(units, k.per);
+  // Where each figure comes from (owner, 26 Dec 2026: "label things what is from Amazon and what is from the supplier")
+  // Weight, then the slab it falls in, then the price of that slab (owner, 29 Dec 2026: "what total weight was calculated and how the slab is calculated")
+  const n = k.packUsed, kg3 = (x: number) => `${Math.round(x * 1000) / 1000} kg`, kg4 = (x: number) => `${Math.round(x * 10000) / 10000} kg`, w = k.weight, small = w.slot === "small";
+  const slab = small ? "under 2 kg" : w.slot === "medium" ? "2–15 kg" : "over 15 kg", total = w.kg != null ? kg3(w.kg) : "", each = sup.unitKg || (w.kg ?? 0) / n;
+  const items = k.per > 1 ? `${n} × ${result.size.trim()}` : `${n}`;
+  const weightLine: WorkLine = w.kg == null ? ["", "Parcel weight: no weight or size known, taken as under 2 kg", "—"]
+    : sup.unitKg ? [sup.kgFrom === "typed by you" ? "Settings" : "Supplier", `Parcel weight for ${pcs(n)} (${sup.kgFrom === "your file" && sup.pack > 1 ? `${kg3(each * sup.pack)} ÷ ${sup.pack} = ${kg4(each)} each, × ${items}` : `${kg4(each)} each${sup.kgFrom === "typed by you" ? ", typed by you" : ""}, × ${items}`})`, total]
+    : ["", `Parcel weight for ${pcs(n)}, ${w.why.replace(/ x \d+$/, "").replace(/[()]/g, "")} (${kg4(each)} each with packing, × ${items})`, total];
+  const slabs = (name: string) => (total ? `${total} → ${name} slab` : `taken as ${name}`);
+  return c ? [
+    ["", k.modeText, `${pcs(k.packUsed)}`],
+    ["Amazon", k.packUsed === k.amazonPack ? `Selling price for ${pcs(k.packUsed)}` : `Selling price for ${pcs(k.packUsed)} (${gbp4(k.listingPrice)} ÷ ${pcs(k.amazonPack)} × ${pcs(k.packUsed)})`, gbp4(c.price)],
+    ["Supplier", k.mode === "same" ? `Product cost (pack of ${pcs(sup.pack)})` : k.per > 1 ? `Product cost of ${pcs(k.packUsed)} pieces = ${k.packUsed} × ${result.size.trim()} (${gbp4(sup.packPrice)} ÷ ${sup.pack} = ${gbp4(ceil4(sup.unit))}, × ${k.packUsed}${ceil4(sup.unit) * k.packUsed > sup.packPrice + 1e-9 ? "; not more than the pack price" : ""})` : `Product cost for ${k.packUsed} (${gbp4(sup.packPrice)} ÷ ${sup.pack} = ${gbp4(ceil4(sup.unit))}, × ${k.packUsed}${ceil4(sup.unit) * k.packUsed > sup.packPrice + 1e-9 ? "; not more than the pack price" : ""})`, gbp4(c.cog)],
+    ["Amazon", `Referral fee ${c.referralMin ? `(${gbp4(c.price)} × ${c.refPct}% is under the minimum of ${gbp4(c.referral)})` : `(${gbp4(c.price)} × ${c.refPct}%)`} · ${k.feePct ? "your own fee" : feeShort(k.preset)}`, gbp4(c.referral)],
+    ...(profit.dsfOn === false ? [] : [["Amazon", `Digital services fee (${gbp4(c.referral)} × ${profit.dsfPct}%)`, gbp4(c.dsf)] as WorkLine]),
+    ["Amazon", profit.vatPct > 0 ? `VAT ${profit.vatPct}% inside the price (${gbp4(c.price)} ÷ ${100 + profit.vatPct} × ${profit.vatPct})` : "VAT", gbp4(c.vat)],
+    weightLine,
+    ["Settings", `Shipping: ${slabs(slab)} (under 2 kg ${gbp(profit.ship)} · 2–15 kg ${gbp(parcelCosts("medium", profit).ship)} · over 15 kg ${gbp(parcelCosts("heavy", profit).ship)})`, gbp4(c.ship)],
+    ["Settings", `Packaging: ${slabs(small ? "under 2 kg" : "2 kg or more")} (under 2 kg ${gbp(profit.misc)} · 2 kg or more ${gbp(parcelCosts("medium", profit).misc)})`, gbp4(c.misc)],
+    ["", `Total cost (${[c.cog, c.referral, ...(profit.dsfOn === false ? [] : [c.dsf]), c.vat, c.ship, c.misc].map(gbp4).join(" + ")})`, gbp4(c.totalCost)],
+    ["", `Gross profit (${gbp4(c.price)} − ${gbp4(c.totalCost)} = ${gbp4(c.net)})`, gbp(c.net)],
+    ["", `Margin (profit ÷ ${gbp(c.price)}) / ROI (profit ÷ ${gbp(c.cog + c.ship + c.misc)}: product, shipping, packaging)`, `${pc(c.margin)} / ${pc(c.roi)}`],
+    ["Amazon", `Break-even selling price for ${pcs(k.packUsed)}`, gbp(c.breakEven)],
+    ["Supplier", `Most to pay for ${pcs(k.packUsed)} at ${profit.targetRoi}% ROI`, gbp(c.maxBuy)],
+  ] : [];
+}
+
 function ComparisonDetail({ result, candidate, k, sup, profit, onOverride, onFetch, fetching, extensionReady, onZoom }: {
   onZoom: () => void;
   result: AmazonMatchRow; candidate: AmazonSearchCandidate; k: ListingProfit; sup: SupplierCost; profit: ProfitSettings;
@@ -1728,27 +1780,10 @@ function ComparisonDetail({ result, candidate, k, sup, profit, onOverride, onFet
     ["Pack", `${sup.pack}`, `${pcs(k.amazonPack)}${k.per > 1 ? ` = ${piecesText(k.amazonPack, 1)} × your ${result.size.trim()}` : ""} (${k.mode === "same" ? "same pack" : `a pack of ${pcs(k.packUsed)} is costed`})`],
     ["Price", `${gbp(sup.packPrice)} pack · ${gbpUnit(sup.unit)} unit`, `${Number.isFinite(k.listingPrice) ? `${gbp(k.listingPrice)}${k.amazonPack === 1 ? "" : " pack"} · ${gbp(amazonUnit(k))} ${one}` : "no £ price"}${candidate.buyBox && candidate.buyBox !== candidate.price ? ` (Buy Box ${candidate.buyBox})` : ""}`],
     ["Code", `EAN ${result.ean || "—"}`, <AsinChip key="asin" asin={candidate.asin} url={url} />],
-    ["Weight", sup.unitKg ? `${sup.unitKg} kg each` : "—", `${k.weight.kg != null ? `about ${k.weight.kg} kg parcel` : "assumed under 2 kg"} (${k.weight.why})`],
+    ["Weight", sup.unitKg ? `${Math.round(sup.unitKg * 10000) / 10000} kg each` : "—", `${k.weight.kg != null ? `about ${k.weight.kg} kg parcel` : "assumed under 2 kg"} (${k.weight.why})`],
     ["Category", "—", candidate.category || "not read yet"],
   ];
-  // Where each figure comes from (owner, 26 Dec 2026: "label things what is from Amazon and what is from the supplier")
-  const slab = k.weight.slot === "small" ? "under 2 kg" : k.weight.slot === "medium" ? "2–15 kg" : "over 15 kg";
-  const kg = k.weight.kg != null ? `${k.weight.kg} kg${sup.unitKg ? "" : " estimated"}, ` : "weight unknown, taken as ";
-  const breakdown: Array<["Amazon" | "Supplier" | "Settings" | "", string, string]> = c ? [
-    ["", k.modeText, `${pcs(k.packUsed)}`],
-    ["Amazon", k.packUsed === k.amazonPack ? `Selling price for ${pcs(k.packUsed)}` : `Selling price for ${pcs(k.packUsed)} (${gbp4(k.listingPrice)} ÷ ${pcs(k.amazonPack)} × ${pcs(k.packUsed)})`, gbp4(c.price)],
-    ["Supplier", k.mode === "same" ? `Product cost (pack of ${pcs(sup.pack)})` : k.per > 1 ? `Product cost of ${pcs(k.packUsed)} pieces = ${k.packUsed} × ${result.size.trim()} (${gbp4(sup.packPrice)} ÷ ${sup.pack} = ${gbp4(ceil4(sup.unit))}, × ${k.packUsed}${ceil4(sup.unit) * k.packUsed > sup.packPrice + 1e-9 ? "; not more than the pack price" : ""})` : `Product cost for ${k.packUsed} (${gbp4(sup.packPrice)} ÷ ${sup.pack} = ${gbp4(ceil4(sup.unit))}, × ${k.packUsed}${ceil4(sup.unit) * k.packUsed > sup.packPrice + 1e-9 ? "; not more than the pack price" : ""})`, gbp4(c.cog)],
-    ["Amazon", `Referral fee ${c.referralMin ? `(${gbp4(c.price)} × ${c.refPct}% is under the minimum of ${gbp4(c.referral)})` : `(${gbp4(c.price)} × ${c.refPct}%)`} · ${k.feePct ? "your own fee" : feeShort(k.preset)}`, gbp4(c.referral)],
-    ...(profit.dsfOn === false ? [] : [["Amazon", `Digital services fee (${gbp4(c.referral)} × ${profit.dsfPct}%)`, gbp4(c.dsf)] as ["Amazon", string, string]]),
-    ["Amazon", profit.vatPct > 0 ? `VAT ${profit.vatPct}% inside the price (${gbp4(c.price)} ÷ ${100 + profit.vatPct} × ${profit.vatPct})` : "VAT", gbp4(c.vat)],
-    ["Settings", `Shipping (${kg}${slab})`, gbp4(c.ship)],
-    ["Settings", `Packaging (${kg}${k.weight.slot === "small" ? "under 2 kg" : "2 kg and over"})`, gbp4(c.misc)],
-    ["", `Total cost (${[c.cog, c.referral, ...(profit.dsfOn === false ? [] : [c.dsf]), c.vat, c.ship, c.misc].map(gbp4).join(" + ")})`, gbp4(c.totalCost)],
-    ["", `Gross profit (${gbp4(c.price)} − ${gbp4(c.totalCost)} = ${gbp4(c.net)})`, gbp(c.net)],
-    ["", `Margin (profit ÷ ${gbp(c.price)}) / ROI (profit ÷ ${gbp(c.cog + c.ship + c.misc)}: product, shipping, packaging)`, `${pc(c.margin)} / ${pc(c.roi)}`],
-    ["Amazon", `Break-even selling price for ${pcs(k.packUsed)}`, gbp(c.breakEven)],
-    ["Supplier", `Most to pay for ${pcs(k.packUsed)} at ${profit.targetRoi}% ROI`, gbp(c.maxBuy)],
-  ] : [];
+  const breakdown = breakdownOf(result, k, sup, profit);
   return (
     <div className="pc-detail" onClick={(e) => e.stopPropagation()}>
       <table className="pc-compare">
@@ -1889,7 +1924,7 @@ function PackEdit({ k, supPack, supSize, byYou, from, onSave, onOtherSize }: { k
 function ProductCardView({
   result, profit, sup, onToggle, onToggleAll, onOverride, onFetchDetails, extensionReady, savedKeys, defaultFilter, onSetImage, onSearchAgain, busy,
   position, total, activity, queueAhead, queued, onPriceOk, onReadPages, onAddOther, onRemoveAdded, listingSort = "profit", onListingSort, onConfirmBrand, onKeepListing,
-  onCheckPack, onPhotoNow, onMove, onCheckBrands, info, supplierSearch, supplierCode, focusAsin, focusAt, onWeight,
+  onCheckPack, onPhotoNow, onMove, onCheckBrands, info, supplierSearch, supplierCode, focusAsin, focusAt, onWeight, shortMarks,
 }: {
   focusAsin?: string; focusAt?: number; // jumped to by ASIN: its tab is opened and the listing shown
   onWeight?: (kg: number | null) => void; // the weight of one piece, typed
@@ -1905,6 +1940,7 @@ function ProductCardView({
   position?: number; total?: number; // "57 of 848" on every product (owner, 7 Dec 2026)
   activity?: { text: string; waitUntil: number; step?: number }; // this product is being searched: what is happening now
   queued?: boolean; // "Search again" pressed while another search runs: searched as soon as it ends
+  shortMarks?: Map<string, ShortlistMark>;
   earlyPhoto?: ReadyPhoto; // read through photoOf(); here so that the card is drawn again when it comes in
   onPriceOk?: (asin: string, ok: boolean) => void; // £3+ profit: the owner checked the price
   onCheckBrands?: (asins: string[]) => Promise<Record<string, string>>; // Other sizes / variants: brand first; gives back what could not be read
@@ -2124,7 +2160,7 @@ function ProductCardView({
             const c = k.calc;
             const isOpen = open === key;
             const isSel = selected.has(key);
-            const saved = savedKeys?.has(`${eanKey}|${candidate.asin}`);
+            const saved = savedKeys?.has(`${eanKey}|${candidate.asin}`), mark = shortMarks?.get(shortlistKey(result, candidate.asin));
             const o = overrideOf(result, candidate);
             const url = candidate.asin ? `https://www.amazon.co.uk/dp/${candidate.asin}` : candidate.productUrl;
             return (
@@ -2134,7 +2170,8 @@ function ProductCardView({
                   <div className="pc-check" onClick={(e) => e.stopPropagation()}>
                     <input type="checkbox" aria-label={`Select ${title}`} checked={isSel && brandConfirmed(candidate)} disabled={!brandConfirmed(candidate)}
                       title={brandConfirmed(candidate) ? "" : "Brand not checked yet: can't be sent to the sheet"} onChange={() => onToggle(key)} />
-                    {saved ? <span className="pc-saved" title="Already added to the Google Sheet from this browser">Saved</span> : null}
+                    {mark ? <span className={`pc-saved pc-short ${mark.status}`} title={`Shortlisted by ${mark.by} on ${new Date(mark.at).toLocaleDateString("en-GB")}${mark.decided ? `, ${mark.status} by ${mark.decided}${mark.reason ? `: ${mark.reason}` : ""}` : ""}${mark.status === "rejected" ? ". It can be shortlisted again" : ""}`}>{mark.status === "shortlisted" ? "Listed" : mark.status === "accepted" ? "Accepted" : "Rejected"}</span>
+                      : saved ? <span className="pc-saved" title="On the Google Sheet already">Saved</span> : null}
                   </div>
                   <div onClick={(e) => { e.stopPropagation(); setZoom(candidate); }} title="Compare the photos large" className="pc-zoomable">
                     <PhotoBox src={candidate.imageUrl} alt={`Amazon photo: ${title}`} size={96} />
@@ -2995,6 +3032,12 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
       }).catch(() => {});
     return () => { live = false; };
   }, []);
+  // What is on the Shortlisted page already, for the marks next to the listings
+  const [shortMarks, setShortMarks] = useState<Map<string, ShortlistMark>>(new Map());
+  const loadShortMarks = React.useCallback(() => {
+    void fetch("/api/shortlist?keys=1").then((r) => r.json()).then((d) => { if (d?.ok) setShortMarks(new Map((d.items as Array<ShortlistMark & { key: string }>).map((x) => [x.key, x]))); }).catch(() => {});
+  }, []);
+  useEffect(() => { loadShortMarks(); }, [loadShortMarks]);
   function markSaved(keys: string[]) {
     setSavedKeys((cur) => {
       const next = new Set([...cur, ...keys]);
@@ -5056,8 +5099,9 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
                 <button type="button" aria-pressed={listingFilter === "all"} onClick={() => setListingFilter("all")}>All</button>
               </div>
               <span className="side-muted">{results.filter((r, i) => r.status !== "pending" && profitableFlags[i]).length} of {results.length} products have a profitable match ({gbp(minProfitOf(profitSettings))}+ gross profit)</span>
-              <strong className="side-label">Google Sheet</strong>
-              <SheetSaver rows={() => sheetRowsFor(results, source, profitSettings, regalCosts, regalSheet, offers ? (uploadedFile?.name || source?.fileName || "offer file") : "")} savedKeys={savedKeys} onSaved={(keys) => { markSaved(keys); noteReviewed(keys); }}
+              <strong className="side-label">Shortlist</strong>
+              <SheetSaver entries={() => shortlistEntries(results, source, profitSettings, regalCosts, regalSheet, uploadedFile?.name || source?.fileName || "", offers, offers ? siteHost(supplierSite) : "", supplierCodeOf, (row) => filePosition.get(row) ?? row)}
+                marks={shortMarks} onShortlisted={loadShortMarks} savedKeys={savedKeys} onSaved={(keys) => { markSaved(keys); noteReviewed(keys); }}
                 anyTicked={results.some((r) => !!r.selectedCandidateKeys?.length)} onClearTicks={clearTicks} onDone={untick}
                 onRemoved={unmarkSaved} scriptOld={sheetScriptOld} updateReady={sheetUpdateReady}
                 cfg={sheetCfg} onOpenSettings={() => setSettingsOpen(true)} />
@@ -5209,7 +5253,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
                   key={`${result.key}-${result.rowNumber}-${listingFilter}`}
                   globals={cardGlobals}
                   result={result}
-                  info={infoByRow.get(row)} earlyPhoto={photosReady.get(result.key)}
+                  info={infoByRow.get(row)} earlyPhoto={photosReady.get(result.key)} shortMarks={shortMarks}
                   focusAsin={focusListing?.row === row ? focusListing.asin : undefined} focusAt={focusListing?.row === row ? focusListing.at : undefined}
                   onWeight={(kg) => live.current.typeWeight(result, kg)}
                   supplierSearch={offers ? supplierSearch : ""} supplierCode={supplierCodeOf(row)}
