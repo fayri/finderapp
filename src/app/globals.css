@@ -3077,3 +3077,8 @@ a.row-note { display: inline-flex; align-items: center; gap: 2px; font-size: 11p
 .rule-limits label span { display: flex; align-items: center; gap: 6px; width: 172px; font-size: 12px; color: #64748b; }
 .rule-limits input { width: 72px; padding: 4px 8px; font: inherit; font-size: 13px; color: #0f172a; background: #fff; border: 1px solid #cbd5e1; border-radius: 6px; }
 .pc-profit .kp-btn { margin-top: 6px; }
+.short-line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin-bottom: 5px; padding: 4px 10px; font-size: 12.5px; background: #fef3c7; border-radius: 8px; cursor: default; }
+.short-line.is-accepted { background: #dcfce7; }
+.short-line.is-rejected { background: #fee2e2; }
+.short-line small { color: #475569; }
+.short-line .is-red { color: #b91c1c; border-color: #fca5a5; }
