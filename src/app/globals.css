@@ -3062,3 +3062,18 @@ a.row-note { display: inline-flex; align-items: center; gap: 2px; font-size: 11p
 .kp-plot svg { flex: 1; min-width: 0; height: 110px; background: #fff; border: 1px solid #e2e8f0; border-radius: 6px; }
 .kp-scale { display: flex; flex-direction: column; justify-content: space-between; width: 58px; font-size: 11px; text-align: right; color: #64748b; font-variant-numeric: tabular-nums; }
 .kp-days { display: flex; justify-content: space-between; padding-left: 64px; font-size: 11px; color: #64748b; }
+.pc-chip.pc-sales-wait { color: #64748b; background: #f8fafc; border: 1px dashed #cbd5e1; }
+.side-section .side-muted .pc-linkbtn { font-size: inherit; }
+/* Rules (owner, 29 Dec 2026) */
+.rule-line { margin-bottom: 3px; font-size: 12px; color: #475569; }
+.rule-line b { display: inline-block; margin-right: 4px; padding: 1px 8px; font-size: 11px; font-weight: 800; text-transform: uppercase; color: #334155; background: #e2e8f0; border-radius: 6px; }
+.rule-line.is-best b { color: #fff; background: #15803d; }
+.rule-line.is-good b { color: #166534; background: #bbf7d0; }
+.rule-line.is-eye b { color: #92400e; background: #fde68a; }
+.rule-line.is-risk b { color: #991b1b; background: #fecaca; }
+.rule-line.is-amazon b { color: #9a3412; background: #fed7aa; }
+.rule-limits { display: grid; gap: 5px; font-size: 13px; }
+.rule-limits label { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.rule-limits label span { display: flex; align-items: center; gap: 6px; width: 172px; font-size: 12px; color: #64748b; }
+.rule-limits input { width: 72px; padding: 4px 8px; font: inherit; font-size: 13px; color: #0f172a; background: #fff; border: 1px solid #cbd5e1; border-radius: 6px; }
+.pc-profit .kp-btn { margin-top: 6px; }

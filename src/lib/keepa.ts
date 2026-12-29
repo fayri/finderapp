@@ -46,3 +46,9 @@ export function compactKeepa(product: unknown): KeepaData {
     chart: { price: series(csv[BUY_BOX], 3).length ? series(csv[BUY_BOX], 3) : series(csv[NEW], 2), amazon: series(csv[AMAZON], 2), rank: series(csv[SALES], 2) },
   };
 }
+
+/** Monthly sales only (asked for many listings at once) */
+export function salesOf(product: unknown): { sold: number | null; drops: number | null; rank: number | null } {
+  const p = (product ?? {}) as Raw, s = (p.stats ?? {}) as Raw, rank = num((s.current as number[] | undefined)?.[SALES]), drops = num(s.salesRankDrops30);
+  return { sold: num(p.monthlySold) || null, rank, drops: drops || (rank !== null || num((s.avg30 as number[] | undefined)?.[SALES]) !== null) ? drops : null }; // 0 drops without any rank = nothing known
+}
