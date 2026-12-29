@@ -20,7 +20,7 @@ export function SalesStatus({ asins }: { asins: string[] }) {
   const [paused, setPaused] = useState(() => { try { return localStorage.getItem("finder.salesPaused") === "1"; } catch { return false; } });
   const [note, setNote] = useState<SalesNote | null>(null);
   useEffect(() => fillSales(asins, paused, setNote), [asins, paused]);
-  if (!asins.length) return <p className="side-muted">No listing has enough profit or an Amazon sales number yet, so Keepa is not asked.</p>;
+  if (!asins.length) return <p className="side-muted">No listing is close enough to your product with enough profit yet, so Keepa is not asked.</p>;
   const left = note?.left ?? 0;
   return (
     <p className="side-muted" role="status">
