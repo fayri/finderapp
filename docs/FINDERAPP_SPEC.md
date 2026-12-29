@@ -1,6 +1,6 @@
 # FinderApp: full specification (rebuild guide)
 
-Last updated 28 Dec 2026 (login, new database, photos at once, two tabs hidden, less Render bandwidth, suspicious profit limit, special fee, Amazon unit price). This is the single source for rebuilding FinderApp. It lists every rule the owner has set and how the app applies it. Where it disagrees with older sections of PROJECT_BRAIN.md, this file wins.
+Last updated 29 Dec 2026 (Keepa button, seller and Sold by Amazon, Shortlisted page, weight working; before: login, new database, photos at once, two tabs hidden, less Render bandwidth, suspicious profit limit, special fee, Amazon unit price). This is the single source for rebuilding FinderApp. It lists every rule the owner has set and how the app applies it. Where it disagrees with older sections of PROJECT_BRAIN.md, this file wins.
 
 ## 1. What it is, where it lives
 
@@ -15,6 +15,7 @@ Last updated 28 Dec 2026 (login, new database, photos at once, two tabs hidden, 
   - `DATABASE_URL`, `SHEET_URL` (Apps Script web app), `SHEET_PIN`
   - `GEMINI_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` (optional)
   - `GEMINI_MODEL` (default gemini-3.5-flash-lite), `OPENAI_MODEL` (default gpt-6-luna), `CLAUDE_MODEL` (default claude-haiku-5-5), `AI_ORDER`
+  - `KEEPA_API_KEY` (Keepa button)
   - Keys are never pasted in chat.
 - **Working rules with the owner:**
   - Ask or suggest before building anything big.
@@ -206,11 +207,18 @@ Last updated 28 Dec 2026 (login, new database, photos at once, two tabs hidden, 
   - **Rule for every tab:** its number is counted with the same test that fills the list.
   - **Low profit:** £0 to £0.50, yellow.
   - **Not profitable:** red.
-  - **All**, **Private label**, **Other variants**, **Other sizes**.
+  - **All**, **Sold by Amazon**, **Private label**, **Other variants**, **Other sizes**.
+  - **Seller and Sold by Amazon (29 Dec 2026):** every listing whose Amazon page was read shows "Seller <name>" (the main offer's seller, with the number of offers), orange when it is Amazon itself; also in the side-by-side table, on the Shortlisted page and in the CSV ("Sold by", "New offers", last columns). The tab "Sold by Amazon" lists the matches Amazon itself sells; they stay in Profitable, All and the others too, and profit does not change. In the left panel "Sold by Amazon (N)" lists only the products that have such a match; jumping to another product goes back to All. A shop with Amazon inside its name is not Amazon.
   - **Suspicious profit, price not marked OK (`price_checks`):** from the "Suspicious from £" amount in Settings (27 Dec 2026; default £3, 0 = never; kept in the browser like the other profit settings); listed in the Profitable tab (26 Dec 2026; before, under Not profitable) with the same amber amount, red stripe, "CHECK THE PRICE" label and "Price is OK" button. Counted in "+ N to check", never as profitable until the price is marked OK.
 - **Order of the products (26 Dec 2026):** "As in the file", "Profitable first, then the others" or "Highest profit first". Groups: profitable, to check (price or brand), low profit, the rest, not searched. Product numbers stay the file's. The order is taken when chosen, when a file has finished loading and with "Sort again", never while working, so no card moves away. Remembered per browser. On a big file every product's profit is worked out first ("Sorting…" shows meanwhile, about 10 seconds for 1,663 products with 14 listings each); photos, weights and prices that arrive never start that work again, and only the order picked last is applied.
 - **Jump to a product (26 Dec 2026):** one box for product number, supplier code, EAN (from 6 digits), title words or ASIN (from 5 characters), with a list of up to 8. An ASIN opens its tab and marks the listing. The two "Jump to last ..." buttons stay.
 - **Colours:** stripe on the left of each listing plus a label (PROFIT green, LOW PROFIT yellow, NOT PROFITABLE red).
+
+- **Keepa (29 Dec 2026, `src/app/api/keepa/route.ts`, `src/lib/keepa.ts`, `src/components/keepa-box.tsx`):** a "Keepa" button on every Amazon listing, in every tab, and on the Shortlisted page. Nothing is asked from Keepa until it is pressed (owner).
+  - Shows: bought in past month, sales rank (now, 90-day average), rank drops in 30 and 90 days, Buy Box price (now, 90-day average, lowest, highest), who has the Buy Box and Amazon's share of 90 days, Amazon's own offer and how often it was out of stock, new offers, this listing's price against the 90-day average, the gross profit if it sells at that average, and price and rank charts of 90 days. Information only: no tab, profit or label changes.
+  - The owner's plan is Keepa Pro: 1 token a minute, 60 at most. One listing costs 3 (1 + 2 for the Buy Box). An answer is kept 7 days for all users (table `keepa`) and opens without tokens ("Keepa ✓"); "Refresh" asks again.
+  - No tokens left: the button and the panel count down ("Shows in 2 min 05 s") and open by themselves. Several wait in the order they were pressed; "Cancel" gives up the place.
+  - Render env `KEEPA_API_KEY`. The key never reaches the browser or the log.
 
 ## 8. Supplier cost and photos
 
@@ -255,6 +263,7 @@ Last updated 28 Dec 2026 (login, new database, photos at once, two tabs hidden, 
   | `products` | search register and results |
   | `listings` | product-page reads, 30 days |
   | `shortlist` / `shortlist_views` / `shortlist_events` | shortlisted products, who has seen them, their history |
+  | `keepa` | Keepa answers, one per ASIN, 7 days |
   | `ai_reads` / `ai_usage` | AI reads and usage |
   | `uploaded_files` | file list with progress and the last save position |
   | `offer_images` | photos from offer sheets |
@@ -282,7 +291,7 @@ Last updated 28 Dec 2026 (login, new database, photos at once, two tabs hidden, 
 
 - **Left panel:**
   - supplier file box, Columns, Search options (From–to, fresh, refresh), Start/Stop
-  - "Matches in every product" (Profitable | All)
+  - "Matches in every product" (Profitable | All | Sold by Amazon)
   - Shortlist, Google Sheet, Download ticked
   - More (search one product, results files)
   - at the end, one-line status: AI is paused / AI reading · n of N, product pages reading, AI today
@@ -294,7 +303,7 @@ Last updated 28 Dec 2026 (login, new database, photos at once, two tabs hidden, 
   - **Left:** supplier photo, title, size, pack, pack price, unit cost, weight, brand, EAN; cost source; Regal / Amazon search links.
   - **Right:** the listings.
 - **Listing row:**
-  - **Left:** title with matched words highlighted; chips Size ✎ / Pack ✎ / Price / Fee / Sales; then ASIN + Copy + Product page + Price history (Keepa), Brand, title-word chips.
+  - **Left:** title with matched words highlighted; chips Size ✎ / Pack ✎ / Price / Fee / Sales; then ASIN + Copy + Product page + Price history (Keepa), Brand, Seller, title-word chips.
   - **Right:** "Move to…" dropdown level with the title, then the profit with its label on one line, then "per unit/pack · margin · ROI".
   - Click a row for the side-by-side comparison, the cost breakdown and editable price / pieces / fee.
 
