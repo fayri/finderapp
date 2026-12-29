@@ -48,6 +48,8 @@ export interface ProfitSettings {
   targetRoi: number;
   preset: FeePreset;
   costIs?: "pack" | "unit";
+  bestFrom?: number; // rules (owner, 29 Dec 2026): sales a month for BEST (300) and GOOD (50); side bar
+  goodFrom?: number;
   minProfit?: number; // a listing is "Profitable" from this gross profit (owner, 7 Dec 2026: £0.50); below it and above £0 is "Low profit"
   checkFrom?: number; // a gross profit from here is suspicious: "check the price" (owner, 27 Dec 2026: was fixed at £3); 0 = never
   dsfOn?: boolean; // digital services fee charged (default true; sellerassistant.app leaves it out) // what the file's cost column holds (default: the supplier pack / sterling price)

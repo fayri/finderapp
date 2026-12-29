@@ -14,11 +14,11 @@ export function SalesStatus({ asins }: { asins: { total: number; labelled: numbe
   const [paused, setPaused] = useState(() => { try { return localStorage.getItem("finder.salesPaused") === "1"; } catch { return false; } });
   const [note, setNote] = useState<SalesNote | null>(null);
   useEffect(() => fillSales(asins.ask, paused, setNote), [asins, paused]);
-  if (!asins.total) return null;
+  if (!asins.total) return <p className="side-muted">No listing passes the product and profit rules yet, so Keepa is not asked.</p>;
   const known = asins.labelled + (note?.known ?? 0), left = note?.left ?? 0;
   return (
     <p className="side-muted" role="status">
-      <b>Monthly sales:</b> {known} of {asins.total} matches.{" "}
+      <b>Monthly sales:</b> {known} of {asins.total} listings that are surely your product with enough profit.{" "}
       {!note ? "" : left && note.error ? <span className="warn-text">{note.error}</span> : left ? paused ? "Keepa is paused." : `Keepa fills the other ${left}, about ${long(left / Math.max(1, note.rate))} (${note.rate} a minute) while this page is open.` : ""}
       {note && left && !note.error ? <> <button type="button" className="pc-linkbtn" onClick={() => { const v = !paused; setPaused(v); try { localStorage.setItem("finder.salesPaused", v ? "1" : "0"); } catch { /* per browser only */ } }}>{paused ? "Carry on" : "Pause"}</button></> : null}
     </p>

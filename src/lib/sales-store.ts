@@ -7,9 +7,21 @@ import { useSyncExternalStore } from "react";
 export type Sale = { sold: number | null; drops: number | null; rank: number | null; from: "amazon" | "keepa"; at: number };
 export type SalesNote = { total: number; known: number; left: number; rate: number; tokens: number | null; error: string; paused: boolean };
 const sales = new Map<string, Sale>(), listeners = new Set<() => void>();
-const tell = () => listeners.forEach((f) => f());
+let version = 0;
+const tell = () => { version++; listeners.forEach((f) => f()); };
 const subscribe = (f: () => void) => { listeners.add(f); return () => { listeners.delete(f); }; };
 export const useSale = (asin: string) => useSyncExternalStore(subscribe, () => sales.get(asin), () => undefined);
+
+/** Changes whenever a number comes in */
+export const useSalesVersion = () => useSyncExternalStore(subscribe, () => version, () => 0);
+/** The same for a few listings: a card is only drawn again for its own */
+export const useSalesOf = (asins: string[]) => useSyncExternalStore(subscribe, () => asins.map((a) => { const s = sales.get(a); return s ? `${s.sold}/${s.drops}/${s.from}` : ""; }).join("|"), () => "");
+/** n = Amazon's number a month (null: Amazon shows none); known = asked, so null means slow */
+export function saleNumber(asin: string, label: string | undefined): { n: number | null; known: boolean } {
+  const own = boughtNumber(label), s = sales.get(asin);
+  if (own !== null) return { n: /week/i.test(label || "") ? own * 4 : own, known: true };
+  return { n: s?.sold ?? null, known: !!s && (!!s.sold || s.from === "keepa") };
+}
 
 /** "1.5K+ bought in past month" -> 1500 */
 export function boughtNumber(label: string | undefined): number | null {

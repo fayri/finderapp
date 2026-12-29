@@ -1,6 +1,6 @@
 # FinderApp: full specification (rebuild guide)
 
-Last updated 29 Dec 2026 (monthly sales on every match, Keepa button, seller and Sold by Amazon, Shortlisted page, weight working; before: login, new database, photos at once, two tabs hidden, less Render bandwidth, suspicious profit limit, special fee, Amazon unit price). This is the single source for rebuilding FinderApp. It lists every rule the owner has set and how the app applies it. Where it disagrees with older sections of PROJECT_BRAIN.md, this file wins.
+Last updated 29 Dec 2026 (rules Best / Good, monthly sales on every match, Keepa button, seller and Sold by Amazon, Shortlisted page, weight working; before: login, new database, photos at once, two tabs hidden, less Render bandwidth, suspicious profit limit, special fee, Amazon unit price). This is the single source for rebuilding FinderApp. It lists every rule the owner has set and how the app applies it. Where it disagrees with older sections of PROJECT_BRAIN.md, this file wins.
 
 ## 1. What it is, where it lives
 
@@ -214,10 +214,17 @@ Last updated 29 Dec 2026 (monthly sales on every match, Keepa button, seller and
 - **Jump to a product (26 Dec 2026):** one box for product number, supplier code, EAN (from 6 digits), title words or ASIN (from 5 characters), with a list of up to 8. An ASIN opens its tab and marks the listing. The two "Jump to last ..." buttons stay.
 - **Colours:** stripe on the left of each listing plus a label (PROFIT green, LOW PROFIT yellow, NOT PROFITABLE red).
 
+- **Rules (29 Dec 2026, owner: "make rules for me"; `ruleOf` in amazon-workbench.tsx):** every match gets one label with its reason, checked in this order:
+  1. Surely the same product: brand read on the Amazon page, size in the title (or on the product page, or typed), all title words, pack clear. Else **CHECK BY EYE** and why. "Add as a match" by a user counts as sure.
+  2. Gross profit from the "Profit from £" limit (£0.50). Else no rule label (LOW PROFIT / NOT PROFITABLE says it). This is looked at first, so a loss is never "check by eye".
+  3. Sold by Amazon itself: **AMAZON SELLS · NOT TO ORDER**, never Best or Good. Kept only to see what the other sellers do (owner), with the number of other new offers. A profit of £3 or more without "Price is OK": **RISK**.
+  4. Sales a month: **BEST** from 300, **GOOD** from 50, **SLOW** below that or when Amazon shows no number, **WAITING FOR SALES** when not read yet.
+  - The limits (300, 50, £0.50) are in the side bar, kept per browser. "Best (N)" in the side bar lists only products with a BEST listing, highest sales first; while it is open no card moves, new ones come at the end, pressing Best sorts again. Also a "Best" tab per product and the last CSV column "Rule".
+  - The sales number is for the whole listing, shared by all its sellers.
 - **Monthly sales on every match (29 Dec 2026, owner: "without that there's no use"; `src/lib/sales-store.ts`, `src/components/sales-chip.tsx`):**
   - Order: 1. Amazon's own label on the search page ("200+ bought in past month"), free; 2. the same label on the product page, read with the brand (extension 1.8.10), free; 3. Keepa, by itself, 1 token a listing (no Buy Box), up to 100 listings a request.
   - Shown as "Sales 200+ a month" (Amazon's number, "at least"), "Sales about 12 a month" (an estimate: rank drops in 30 days, when Amazon shows no number, usually under 50), "no data", or "not read yet".
-  - Keepa is asked in this order: profitable matches of the page being looked at, profitable ones of the file, the other matches of the page, the rest. Other sizes, variants and private label only show what is known. 9 tokens are always left for the Keepa buttons. It runs while the page is open; the left panel shows how many are known, how long the rest takes, and "Pause".
+  - Keepa is asked only for listings that pass rules 1 and 2: those of the page being looked at, then of the file, then the ones Amazon itself sells. All other listings only show what is known; the Keepa button works on any. 9 tokens are always left for the Keepa buttons. It runs while the page is open; the left panel shows how many are known, how long the rest takes, and "Pause".
   - Kept 14 days for all users (table `sales`). Also on the Shortlisted page and in the CSV ("Sales a month").
 - **Keepa (29 Dec 2026, `src/app/api/keepa/route.ts`, `src/lib/keepa.ts`, `src/components/keepa-box.tsx`):** a "Keepa" button on every Amazon listing, in every tab, and on the Shortlisted page. The buy box data is asked only when it is pressed (owner).
   - Shows: bought in past month, sales rank (now, 90-day average), rank drops in 30 and 90 days, Buy Box price (now, 90-day average, lowest, highest), who has the Buy Box and Amazon's share of 90 days, Amazon's own offer and how often it was out of stock, new offers, this listing's price against the 90-day average, the gross profit if it sells at that average, and price and rank charts of 90 days. Information only: no tab, profit or label changes.
@@ -297,7 +304,7 @@ Last updated 29 Dec 2026 (monthly sales on every match, Keepa button, seller and
 
 - **Left panel:**
   - supplier file box, Columns, Search options (From–to, fresh, refresh), Start/Stop
-  - "Matches in every product" (Profitable | All | Sold by Amazon)
+  - "Matches in every product" (Best | Profitable | All | Sold by Amazon), Rules for Best and Good, monthly sales progress
   - Shortlist, Google Sheet, Download ticked
   - More (search one product, results files)
   - at the end, one-line status: AI is paused / AI reading · n of N, product pages reading, AI today
