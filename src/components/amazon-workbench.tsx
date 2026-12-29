@@ -1581,10 +1581,15 @@ function notSure(r: AmazonMatchRow, c: AmazonSearchCandidate): string[] {
   if (c.addedByYou) return []; // you said it is the same
   const o = overrideOf(r, c), out: string[] = [];
   if (!c.sellerChecked) out.push("brand not checked");
-  if (!o.sizeText && !c.sizeFrom && unitStatus(r, c) === "unknown" && unitOf(r)?.kind !== "sht") out.push("size not in the title");
+  if (!o.sizeText && !c.sizeFrom && ((unitStatus(r, c) === "unknown" && unitOf(r)?.kind !== "sht") || (measures(r.size || "").some((m) => m.kind !== "sht") && !titleHasSize(r.size || "", c.amazonTitle || c.title)))) out.push("size not in the title");
   if (aiSameProduct(c) !== true) {
-    const label = dictionaryReady() ? titleMatchOf(r, c).label : "";
-    if (label !== "all") out.push(!label ? "title not checked" : label === "missing" ? "title words missing" : "title names another variant");
+    const m = dictionaryReady() ? titleMatchOf(r, c) : null;
+    if (!m) out.push("title not checked");
+    else {
+      if (m.use) out.push(`another product: ${m.use}`);
+      if (m.nameMissing.length) out.push(`name not in the title: ${m.nameMissing.join(", ")}`);
+      else if (m.label !== "all") out.push(m.label === "missing" ? `title word missing: ${m.missing.join(", ")}` : "title names another variant");
+    }
   }
   if (!o.units && !c.countFrom && !aiUnitsOf(c) && !titleReadOf(r, c).sure) out.push("pack unclear");
   return out;
@@ -1599,13 +1604,20 @@ function ruleOf(r: AmazonMatchRow, c: AmazonSearchCandidate, k: ListingProfit, s
   return n !== null && n >= bestFromOf(s) ? { is: "best", why: `${n.toLocaleString("en-GB")}+ sold a month`, sales } : n !== null && n >= goodFromOf(s) ? { is: "good", why: `${n.toLocaleString("en-GB")}+ sold a month`, sales }
     : { is: "slow", why: n === null ? "Amazon shows no sales number" : `under ${goodFromOf(s)} sold a month`, sales };
 }
-// Which listings Keepa is asked about by itself, and in what order (owner, 29 Dec 2026): 0 = £1 profit or more, also when the title
-// must be checked by eye; 1 = Amazon says "bought in past month" and it makes a profit; 2 = passes the product and profit rules;
+// Which listings Keepa is asked about by itself, and in what order (owner, 29 Dec 2026), when close enough: 0 = £1 profit or more; 1 = Amazon says "bought in past month" and it makes a profit; 2 = passes the product and profit rules;
 // 3 = sold by Amazon itself, or an Amazon number without a profit. null = not asked
 const keepaFromOf = (s: ProfitSettings) => (Number.isFinite(s.keepaFrom) ? (s.keepaFrom as number) : 1);
-function keepaTurn(c: AmazonSearchCandidate, k: ListingProfit, rule: Rule, s: ProfitSettings): 0 | 1 | 2 | 3 | null {
+// Close enough to spend a token on (owner, 29 Dec 2026: "different products that are not even close but Keepa used tokens"): brand, size
+// and pack are sure and the product's own name is in the title. An everyday word may be missing (liquid, spray, women)
+function closeEnough(r: AmazonMatchRow, c: AmazonSearchCandidate): boolean {
+  if (c.addedByYou) return true;
+  return notSure(r, c).every((x) => x.startsWith("title word missing") || x === "title names another variant");
+}
+function keepaTurn(r: AmazonMatchRow, c: AmazonSearchCandidate, k: ListingProfit, rule: Rule, s: ProfitSettings): 0 | 1 | 2 | 3 | null {
+  if (!closeEnough(r, c)) return null;
   const net = k.calc?.net ?? -Infinity, label = hasAmazonNumber(c.asin, c.bought);
   if (soldByAmazon(c)) return label || net >= minProfitOf(s) - 1e-9 ? 3 : null;
+  if (aiSameProduct(c) !== true && !c.addedByYou && titleMatchOf(r, c).label === "mixed") return net >= minProfitOf(s) - 1e-9 ? 3 : null; // also names another product of the brand: last
   if (net >= keepaFromOf(s) - 1e-9) return 0;
   if (label) return net >= minProfitOf(s) - 1e-9 ? 1 : 3;
   return rule.is === "skip" || rule.is === "eye" ? null : 2;
@@ -2327,7 +2339,7 @@ function ProductCardView({
                       ) : null}
                       <span className="pc-chip"><b>Price</b> {Number.isFinite(k.listingPrice) ? gbp(k.listingPrice) : "—"}{k.amazonPack !== 1 && Number.isFinite(k.listingPrice) ? <small> {gbp(amazonUnit(k))} {k.per > 1 ? `per ${k.per}` : "each"}</small> : null}{candidate.buyBox && candidate.buyBox !== candidate.price ? <small> Buy Box {candidate.buyBox}</small> : null}</span>
                       <span className="pc-chip"><b>Fee</b> {k.feePct ? `${k.feePct}% · set by you` : feeShort(k.preset)}</span>
-                      <SalesChip asin={candidate.asin} label={candidate.bought} match={keepaTurn(candidate, k, rule, profit) !== null} />
+                      <SalesChip asin={candidate.asin} label={candidate.bought} match={keepaTurn(result, candidate, k, rule, profit) !== null} />
                       {candidate.addedByYou ? <span className="pc-chip warn" title="You moved this listing from Other sizes">Added by you
                         {onRemoveAdded ? <> · <button type="button" className="pc-linkbtn" onClick={(e) => { e.stopPropagation(); onRemoveAdded(candidate.asin); }}>move back</button></> : null}</span> : null}
                     </div>
@@ -4926,7 +4938,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
           if (!c.asin) continue;
           const k = listingProfit(r, c, sup, profitSettings), rule = ruleOf(r, c, k, profitSettings);
           if (rule.is === "best" && (!top || rule.sales > top[1])) top = [r.rowNumber, rule.sales, k.calc?.net ?? 0];
-          const turn = keepaTurn(c, k, rule, profitSettings);
+          const turn = keepaTurn(r, c, k, rule, profitSettings);
           if (turn !== null) groups[turn * 2 + (here.has(r) ? 0 : 1)].push(c.asin);
         }
         if (top) best.push(top);

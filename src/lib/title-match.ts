@@ -23,6 +23,8 @@ export interface TitleMatch {
   found: string[]; // supplier words seen in the Amazon title (lower case, as in the supplier title)
   hits: string[]; // the Amazon title words they matched (for highlighting)
   missing: string[];
+  nameMissing: string[]; // of those, the words that give the product its own name (see nameWords): FLEECE NAVIDAD, LAVENDER
+  use: string; // another use: "hand wash · yours is bath", or ""
   otherVariant: string[]; // words of the brand's other products found in the Amazon title
   // Another model (owner, 21 Dec 2026): the supplier's model name (TWISTER) is not in the listing and the listing names
   // its own (ZigZag, Max White) right after the brand: another product. yours = the missing words, theirs = the listing's.
@@ -129,6 +131,42 @@ function findWord(w: string, kind: Kind, amazonWords: string[], amazonCompact: s
 
 export type VariantIndex = Map<string, string[][]>;
 
+// Words for the same thing (owner, 29 Dec 2026: BODYWASH is "Shower Gel" on Amazon). A word counts as found when both titles
+// name the same thing in their own way.
+const SAME_THING: RegExp[] = [
+  /\bbody\s*-?\s*wash\b|\bshower\s*(?:gel|wash)?\b(?!\s*cream)/gi,
+  /\bkitchen\s+(?:towels?|rolls?)\b/gi,
+  /\b(?:tabs?|tablets?)\b/gi,
+  /\b(?:deo|deodorants?|anti\s*-?\s*perspirants?|apa)\b/gi,
+];
+/** Supplier words said another way in the listing, with the listing's words for them */
+function saidOtherwise(supplierTitle: string, amazonTitle: string): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const re of SAME_THING) {
+    const mine = supplierTitle.match(re), theirs = amazonTitle.match(re);
+    if (mine && theirs) for (const w of words(mine.join(" "))) out.set(w, words(theirs[0])[0] ?? w);
+  }
+  return out;
+}
+// What it is used for: a hand wash is not a bath soak of the same name. Only when both titles say it and share none.
+const USES: Array<[string, RegExp]> = [
+  ["hand wash", /\bhand\s*-?\s*(?:wash|soap)\b/i], ["shower / body wash", /\bbody\s*-?\s*wash\b|\bshower\b/i], ["bath", /\bbath\b/i],
+  ["deodorant / body spray", /\bdeo(?:dorant)?s?\b|\banti\s*-?\s*perspirant\b|\bbody\s*-?\s*(?:spray|mist)\b/i], ["shampoo", /\bshampoo\b/i], ["conditioner", /\bconditioner\b/i],
+];
+function otherUse(supplierTitle: string, amazonTitle: string): string {
+  const of = (t: string) => USES.filter(([, re]) => re.test(t)).map(([u]) => u), mine = of(supplierTitle), theirs = of(amazonTitle);
+  return mine.length && theirs.length && !theirs.some((u) => mine.includes(u)) ? `${theirs.join(" + ")} · yours is ${mine.join(" / ")}` : "";
+}
+// The product's own name: words that are not everyday product words. A soft word alone after the last dash is the name too
+// ("COUGH DROPS - ORIGINAL", "POLISH - NATURAL").
+const TYPES = new Set(["bodywash", "handwash", "bodyspray", "toothpaste", "toothbrush", "mouthwash", "polish", "bleach", "detergent", "shaving", "washingup"]);
+function isNameWord(w: string, supplierTitle: string): boolean {
+  if (GENERIC.has(w) || GENERIC.has(stem(w)) || TYPES.has(w)) return false;
+  if (!SOFT.has(w) && !SOFT.has(stem(w))) return true;
+  const last = (supplierTitle || "").split(/\s[-–]\s*/).slice(1).pop();
+  return !!last && words(last).filter((x) => !CODES.has(x) && x.length > 2).join(" ") === w;
+}
+
 /** The supplier list's products by brand (first word of the title): each product's words. */
 export function buildVariantIndex(titles: string[]): VariantIndex {
   const byBrand: VariantIndex = new Map();
@@ -190,11 +228,11 @@ export function matchTitle(supplierTitle: string, brand: string, amazonTitle: st
   const supplierWords = [...new Set(words(supplierTitle))];
   const amazonWords = words(amazonTitle);
   const amazonCompact = lettersOnly(amazonTitle);
-  const found: string[] = [], hits: string[] = [], missing: string[] = [];
+  const found: string[] = [], hits: string[] = [], missing: string[] = [], otherwise = saidOtherwise(supplierTitle || "", amazonTitle || "");
   for (const w of supplierWords) {
     const kind = kindOf(w, brandWords);
     if (kind === "skip") continue;
-    const hit = findWord(w, kind, amazonWords, amazonCompact);
+    const hit = findWord(w, kind, amazonWords, amazonCompact) ?? otherwise.get(w);
     if (hit) { found.push(w); hits.push(hit); }
     else if (kind !== "short") missing.push(w); // an unmatched short code (wsl, bpr) is not a missing word
   }
@@ -253,7 +291,7 @@ export function matchTitle(supplierTitle: string, brand: string, amazonTitle: st
   if (otherModel) label = "variant";
   const kind = kindConflict(kinds, amazonTitle);
   if (kind) label = "variant";
-  return { kind, label, found, hits, missing, otherVariant, important, missingImportant, giftSet, specs, otherModel };
+  return { nameMissing: missing.filter((w) => isNameWord(w, supplierTitle || "")), use: otherUse(supplierTitle || "", amazonTitle || ""), kind, label, found, hits, missing, otherVariant, important, missingImportant, giftSet, specs, otherModel };
 }
 
 /** Split an Amazon title into parts, marking the words that matched the supplier's title (for bold highlighting). */
