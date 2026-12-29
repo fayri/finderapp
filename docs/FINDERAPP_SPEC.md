@@ -33,6 +33,15 @@ Last updated 28 Dec 2026 (login, new database, photos at once, two tabs hidden, 
 
 ## 2. Pages
 
+- **Shortlisted (`/shortlist`, 29 Dec 2026):** every user sees every product that was shortlisted, and all have the same rights:
+  - Waiting, Accepted or Rejected. Any user except the one who shortlisted it accepts or rejects it; a reason can be given when rejecting. The one who decided can undo it.
+  - Only the one who shortlisted it can remove it, only while it waits and no other user has seen it (its card was on his screen for a second).
+  - A rejected product can be shortlisted again: a new line, with "Rejected before by …". The old decision stays. A product that waits or is accepted can't be shortlisted twice: the message says who did it.
+  - A product is one EAN + ASIN. Saved as it was that day: every column of the supplier's sheet, the Amazon details, both photo links and the full calculation. Later price or settings changes don't change it.
+  - Filters: status, user (shortlisted or decided by), supplier, dates, search in title, code, EAN, ASIN and brand. 30 a page; it refreshes every minute.
+  - The offers page marks such a listing Listed, Accepted or Rejected.
+  - The rules are kept by the server (`src/app/api/shortlist/route.ts`), tables `shortlist`, `shortlist_views`, `shortlist_events`. Sending products to the other application: on hold (owner).
+
 | Page | What |
 |---|---|
 | `/regal` (hidden from the header since 28 Dec 2026; `/` opens `/offers`) | Regal image lookup by EAN: any file size, batches of 50, 10 s pace, "not found" rows left out of downloads. |
@@ -169,6 +178,7 @@ Last updated 28 Dec 2026 (login, new database, photos at once, two tabs hidden, 
   - Example: Amazon 3 at £7.99, supplier 12 at £8.15, 0.47 kg each: pack of 3, cost £2.04, referral £0.64, VAT £1.33, shipping £2.07, packaging £0.12, gross profit £1.79.
   - Example: Amazon 12 at £24.00, supplier 6 at £4.08: pack of 6, selling price £12.00.
   - This replaced "per unit" costing, which charged full shipping on one single unit.
+- **Parcel weight and slab (29 Dec 2026):** the working shows the total weight and how it was made ("1.72 kg ÷ 6 = 0.2867 kg each, × 6" = 1.72 kg; from the file, the Regal list, typed, or estimated from the size), then the slab it falls in and the price of every slab: "Shipping: 1.72 kg → under 2 kg slab (under 2 kg £2.07 · 2–15 kg £2.70 · over 15 kg £4.59)". Packaging the same. The amounts did not change.
 - **Labels:** every line of the working says Amazon, Supplier or Settings. Each figure shows how it was worked out (28 Dec 2026): "Referral fee (£18.00 × 15%)", "VAT 20% inside the price (£18.0000 ÷ 120 × 20)", the sum of the total cost, the gross profit, margin and ROI. The result is called **Gross profit** (the Google Sheet column stays "Net Profit", the script looks for that name).
 - **Rounding (owner, 28-29 Dec 2026: "use ceil", "4 decimal places"):** every amount is worked out to 4 decimals, the 4th rounded up: unit cost (£3.62 ÷ 10 = £0.3620, × 4 = £1.4480, never more than the pack price), selling price of the part sold, referral fee, VAT. They are added up with 4 decimals and shown like that in the working; the gross profit is shown in pennies (£21.7200 − £10.5160 = £11.2040, shown £11.20).
 - **Referral:** price × rate, minimum £0.25. Fee category per listing comes from the Amazon category, else the default.
@@ -222,15 +232,15 @@ Last updated 28 Dec 2026 (login, new database, photos at once, two tabs hidden, 
 
 ## 9. Saving and records
 
-- **Google Sheet:** three buttons work on the ticked listings, each doing only its own job:
-  - **Add:** ticked listings not on the sheet yet. A duplicate of an existing EAN+ASIN asks first, then highlights yellow.
-  - **Update:** ticked listings already on the sheet. It writes only Net Profit, Selling Price (per unit), Sterling Price, Sterling Unit and Pack, and in Notes only the Finder's own text. Formulas, everything typed by hand (also inside Notes or in Description) and all other columns are never touched. The button is off until the sheet's script reports version 2.
-  - **Remove:** ticked listings already on the sheet; the rows are deleted after a red confirm box, and the listings can be added again.
+- **Shortlist (29 Dec 2026):** the button on the offers page puts the ticked listings on the Shortlisted page (section 2). They are saved in Neon first, then added to the Google Sheet as a backup. A row already on the sheet is not added twice. When the sheet fails, nothing is lost: "Send again" on the page.
+- **Google Sheet:** two more buttons work on ticked listings that are on the sheet:
+  - **Update sheet:** writes only Net Profit, Selling Price (per unit), Sterling Price, Sterling Unit and Pack, and in Notes only the Finder's own text. Formulas, everything typed by hand (also inside Notes or in Description) and all other columns are never touched. The button is off until the sheet's script reports version 2.
+  - **Remove:** only for sheet rows that are not on the shortlist; the rows are deleted after a red confirm box. A shortlisted product is removed on the Shortlisted page, which also deletes the sheet row it added.
   - **Updating the sheet script:** paste the new code but keep the `SHARED_PIN` line, which must equal Render `SHEET_PIN`. Then Deploy → Manage deployments → Edit (pencil) → Version "New version" → Deploy, which keeps the same link. "New deployment" makes a new link that must then go into `DEFAULT_SHEET_URL` or Render `SHEET_URL`. Full steps are in `sheets/README.md`.
-  - Sheet web app (25 Dec script): `https://script.google.com/macros/s/AKfycbx2JNvN5J13jVlMxDg2YaG_zNXaII9XgI4243hvqJqM-kBMgtRKGHKBSLtRo8bwUE-KPw/exec`, the default in `src/app/api/sheet/route.ts`. Render env `SHEET_URL` overrides it.
+  - Sheet web app (25 Dec script): `https://script.google.com/macros/s/AKfycbx2JNvN5J13jVlMxDg2YaG_zNXaII9XgI4243hvqJqM-kBMgtRKGHKBSLtRo8bwUE-KPw/exec`, the default in `src/lib/sheet.ts`. Render env `SHEET_URL` overrides it.
   - `/api/sheet` relays the actions check / append / update / remove / keys to the Apps Script (`sheets/finder-sheet-writer.gs`, 25 Dec version); the server adds the PIN.
   - "Saved" marks come from the sheet itself (action `keys`); an old script keeps the browser's own marks.
-  - **A tick is used once (26 Dec 2026):** after a successful Add, Update or Remove those listings are unticked, so an added listing never waits under Update or Remove. To update or remove, the owner ticks listings and presses the button. When the sheet gives an error the ticks stay.
+  - **A tick is used once (26 Dec 2026):** after a successful Shortlist, Update or Remove those listings are unticked, so an added listing never waits under Update or Remove. To update or remove, the owner ticks listings and presses the button. When the sheet gives an error the ticks stay.
   - **Clear ticks (26 Dec 2026):** next to the ticked count; unticks every listing of the file, on all pages, with Undo. The sheet is not changed. Listings added as a match on an earlier day come back unticked when the file is loaded; only adding one ticks it.
   - A listing can be ticked only once its brand is confirmed. "Download ticked" makes a CSV.
 - **Database for 100,000+ products (28 Dec 2026, `src/lib/db.ts`, schema `finder`):**
@@ -244,6 +254,7 @@ Last updated 28 Dec 2026 (login, new database, photos at once, two tabs hidden, 
   |---|---|
   | `products` | search register and results |
   | `listings` | product-page reads, 30 days |
+  | `shortlist` / `shortlist_views` / `shortlist_events` | shortlisted products, who has seen them, their history |
   | `ai_reads` / `ai_usage` | AI reads and usage |
   | `uploaded_files` | file list with progress and the last save position |
   | `offer_images` | photos from offer sheets |
@@ -272,7 +283,7 @@ Last updated 28 Dec 2026 (login, new database, photos at once, two tabs hidden, 
 - **Left panel:**
   - supplier file box, Columns, Search options (From–to, fresh, refresh), Start/Stop
   - "Matches in every product" (Profitable | All)
-  - Google Sheet, Download ticked
+  - Shortlist, Google Sheet, Download ticked
   - More (search one product, results files)
   - at the end, one-line status: AI is paused / AI reading · n of N, product pages reading, AI today
 - **Top bar:** Hide panel, nav (Regal lookup, Amazon matching, Supplier offers), BUILD, Settings (sheet link and PIN, profit settings, Regal check).

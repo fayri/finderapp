@@ -13,7 +13,7 @@ import { neon } from "@neondatabase/serverless";
 
 export const dbUrl = () => (process.env.DATABASE_URL || "").trim();
 
-const VERSION = "3"; // raise it when TABLES changes: every statement must be safe to run again
+const VERSION = "4"; // raise it when TABLES changes: every statement must be safe to run again
 const TABLES = [
   `create table if not exists finder.products (
     id bigint generated always as identity primary key, key bytea not null unique, ean text not null default '', title text not null default '',
@@ -57,6 +57,22 @@ const TABLES = [
     id integer generated always as identity primary key, login text not null unique, name text not null default '', pass_hash text not null, role text not null default 'member',
     active boolean not null default true, must_change boolean not null default true, created_at timestamptz not null default now(), last_login_at timestamptz)`,
   `create table if not exists finder.sessions (token bytea primary key, user_id integer not null references finder.users (id) on delete cascade, expires_at timestamptz not null)`,
+  // Shortlisted products (owner, 28-29 Dec 2026), see api/shortlist. One line per time a product was shortlisted; data = everything
+  // as it was that day (supplier's sheet row, Amazon listing, calculation). Only one open or accepted line per product and ASIN.
+  `create table if not exists finder.shortlist (
+    id bigint generated always as identity primary key, item_key text not null, asin text not null, ean text not null default '', title text not null default '',
+    supplier text not null default '', search text not null default '', net numeric(12, 4), status text not null default 'shortlisted',
+    added_by integer not null references finder.users (id), added_at timestamptz not null default now(),
+    decided_by integer references finder.users (id), decided_at timestamptz, reason text not null default '',
+    sheet_state text not null default '', sheet_row jsonb, data jsonb not null)`,
+  `create unique index if not exists shortlist_open on finder.shortlist (item_key) where status in ('shortlisted', 'accepted')`,
+  `create index if not exists shortlist_list on finder.shortlist (status, added_at desc)`,
+  `create index if not exists shortlist_item on finder.shortlist (item_key)`,
+  `create table if not exists finder.shortlist_views (item_id bigint not null references finder.shortlist (id) on delete cascade, user_id integer not null, seen_at timestamptz not null default now(), primary key (item_id, user_id))`,
+  `create table if not exists finder.shortlist_events (
+    id bigint generated always as identity primary key, item_id bigint not null references finder.shortlist (id) on delete cascade, user_id integer not null,
+    action text not null, reason text not null default '', at timestamptz not null default now())`,
+  `create index if not exists shortlist_events_item on finder.shortlist_events (item_id, id)`,
   `create table if not exists finder.regal_lookups (ean text primary key, status text not null, result jsonb not null, checked_at timestamptz not null default now())`,
 ];
 
