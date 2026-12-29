@@ -2304,7 +2304,6 @@ function ProductCardView({
                     </div>
                     <div className="pc-asin-line" onClick={(e) => e.stopPropagation()}>
                       <AsinChip asin={candidate.asin} url={url} />
-                      <KeepaButton asin={candidate.asin} open={keepaOpen.has(candidate.asin)} onToggle={() => toggleKeepa(candidate.asin)} />
                       {candidate.sellerChecked ? <span className="pc-chip ok" title={`Brand on the Amazon page${candidate.soldBy ? ` · sold by ${candidate.soldBy}` : ""}`}><b>Brand</b> {candidate.brandOnPage || "—"}</span>
                         : <span className="pc-chip warn" title="The brand under the title on the Amazon page is read automatically after the search. Until then this listing is not counted or sent to the sheet.">
                           {fetching.has(candidate.asin) ? "Reading brand from the Amazon page…" : candidate.sellerError ? `Brand not read: ${candidate.sellerError}` : "Brand not checked yet"}
@@ -2356,6 +2355,7 @@ function ProductCardView({
                         ) : null}
                       </div>
                     )}
+                    <KeepaButton asin={candidate.asin} open={keepaOpen.has(candidate.asin)} onToggle={() => toggleKeepa(candidate.asin)} />
                   </div>
                 </div>
                 {keepaOpen.has(candidate.asin) ? <KeepaPanel asin={candidate.asin} price={k.listingPrice} netAt={(x) => listingProfit(result, candidate, sup, profit, x).calc?.net} /> : null}

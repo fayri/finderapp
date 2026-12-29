@@ -3076,3 +3076,4 @@ a.row-note { display: inline-flex; align-items: center; gap: 2px; font-size: 11p
 .rule-limits label { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .rule-limits label span { display: flex; align-items: center; gap: 6px; width: 172px; font-size: 12px; color: #64748b; }
 .rule-limits input { width: 72px; padding: 4px 8px; font: inherit; font-size: 13px; color: #0f172a; background: #fff; border: 1px solid #cbd5e1; border-radius: 6px; }
+.pc-profit .kp-btn { margin-top: 6px; }
