@@ -13,7 +13,7 @@ import { neon } from "@neondatabase/serverless";
 
 export const dbUrl = () => (process.env.DATABASE_URL || "").trim();
 
-const VERSION = "6"; // raise it when TABLES changes: every statement must be safe to run again
+const VERSION = "7"; // raise it when TABLES changes: every statement must be safe to run again
 const TABLES = [
   `create table if not exists finder.products (
     id bigint generated always as identity primary key, key bytea not null unique, ean text not null default '', title text not null default '',
@@ -77,6 +77,8 @@ const TABLES = [
   `create table if not exists finder.keepa (asin text primary key, data jsonb not null, fetched_at timestamptz not null default now())`,
   // Monthly sales per listing (owner, 29 Dec 2026): Amazon's label (sold) and Keepa's rank drops; keepa_at = when Keepa was asked
   `create table if not exists finder.sales (asin text primary key, sold integer, drops30 integer, rank integer, sold_at timestamptz, keepa_at timestamptz)`,
+  `alter table finder.sales add column if not exists sold_from text`, // where the sold number was read: amazon or keepa (shown next to it)
+  `update finder.sales set sold_from = case when keepa_at is null then 'amazon' else 'keepa' end where sold is not null and sold_from is null`,
   `create table if not exists finder.regal_lookups (ean text primary key, status text not null, result jsonb not null, checked_at timestamptz not null default now())`,
 ];
 
