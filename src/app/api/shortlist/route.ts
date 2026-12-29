@@ -3,7 +3,7 @@
 //   - only the one who shortlisted can remove it, while it waits and no other user has seen it;
 //   - the one who decided can undo it; a rejected product can be shortlisted again (a new line, the old one stays);
 //   - everything is saved here first, then in the Google Sheet as a backup. A sheet that fails loses nothing: "Send again".
-//   GET ?keys=1                                              -> {ok, me, items:[{key, status, by, mine, reason, at}]}  (marks for the offer page)
+//   GET ?keys=1                                              -> {ok, me, items:[{id, seen, key, status, by, mine, reason, at}]}  (marks for the offer page)
 //   GET ?id=                                                 -> {ok, row, lines, amazon, events}  (one product in full)
 //   GET ?status=&user=&supplier=&from=&to=&q=&by=&page=      -> {ok, me, items, counts, total, users, suppliers}
 //   POST {action:"add", items:[{key, sheetRow, data}], pin?} -> {ok, added, already:[{key, status, by}], sheet}
@@ -31,9 +31,9 @@ export async function GET(req: Request) {
     const p = new URL(req.url).searchParams;
     if (p.get("keys")) {
       // the last line of every product: what the offer page says next to a listing
-      const rows = (await q`select distinct on (s.item_key) s.item_key, s.status, s.reason, s.added_at, a.name as by, s.added_by, d.name as decided from finder.shortlist s
-        join finder.users a on a.id = s.added_by left join finder.users d on d.id = s.decided_by where s.status <> 'removed' order by s.item_key, s.id desc`) as Array<{ item_key: string; status: string; reason: string; added_at: string | Date; by: string; added_by: number; decided: string | null }>;
-      return Response.json({ ok: true, me: me.id, items: rows.map((r) => ({ key: r.item_key, status: r.status, by: r.by, mine: Number(r.added_by) === me.id, decided: r.decided || "", reason: r.reason, at: ms(r.added_at) })) });
+      const rows = (await q`select distinct on (s.item_key) s.id, exists (select 1 from finder.shortlist_views v where v.item_id = s.id and v.user_id <> s.added_by) as seen, s.item_key, s.status, s.reason, s.added_at, a.name as by, s.added_by, d.name as decided from finder.shortlist s
+        join finder.users a on a.id = s.added_by left join finder.users d on d.id = s.decided_by where s.status <> 'removed' order by s.item_key, s.id desc`) as Array<{ id: number; seen: boolean; item_key: string; status: string; reason: string; added_at: string | Date; by: string; added_by: number; decided: string | null }>;
+      return Response.json({ ok: true, me: me.id, items: rows.map((r) => ({ id: Number(r.id), seen: r.seen, key: r.item_key, status: r.status, by: r.by, mine: Number(r.added_by) === me.id, decided: r.decided || "", reason: r.reason, at: ms(r.added_at) })) });
     }
     const id = Math.floor(Number(p.get("id"))) || 0;
     if (id) {
@@ -164,7 +164,7 @@ export async function POST(req: Request) {
           : now.status !== "shortlisted" ? `It is already ${now.status}: it can't be removed any more.` : "Another user has seen it: it can only be accepted or rejected now.", 409);
       }
       const sheet = gone.sheet_state === "saved" ? await callSheet("remove", [gone.sheet_row], pin) : { ok: true };
-      return Response.json({ ok: true, key: gone.item_key, sheet: sheet.ok ? "" : sheet.error || "The sheet did not answer." });
+      return Response.json({ ok: true, key: gone.item_key, offSheet: gone.sheet_state === "saved" && !!sheet.ok, sheet: sheet.ok ? "" : sheet.error || "The sheet did not answer." });
     }
     if (b.action === "sheet") {
       const row = ((await q`select id, sheet_row from finder.shortlist where id = ${id} and status <> 'removed' and sheet_state in ('', 'failed')`) as Array<{ id: number; sheet_row: Record<string, unknown> }>)[0];

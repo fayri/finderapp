@@ -40,7 +40,7 @@ Last updated 29 Dec 2026 (rules Best / Good, monthly sales on every match, Keepa
   - A rejected product can be shortlisted again: a new line, with "Rejected before by …". The old decision stays. A product that waits or is accepted can't be shortlisted twice: the message says who did it.
   - A product is one EAN + ASIN. Saved as it was that day: every column of the supplier's sheet, the Amazon details, both photo links and the full calculation. Later price or settings changes don't change it.
   - Filters: status, user (shortlisted or decided by), supplier, dates, search box with "Search in": everything, product title, ASIN, EAN, supplier code or number in sheet. The number in sheet is the product number of the offers page, or the sheet's own serial column (S.No, Sr, Serial, #). A number of 1 to 5 digits typed under "everything" is looked for as sheet number, code or a number in the title, never inside EANs. 30 a page; it refreshes every minute.
-  - The offers page marks such a listing Listed, Accepted or Rejected.
+  - The offers page marks such a listing Listed, Accepted or Rejected and says by whom. **Remove** is there too (asks first; the same rules: your own, waiting, not seen by another user), so nobody has to leave the search (owner, 29 Dec 2026). The Shortlisted page opens in a new tab from there; the marks are read again when you come back.
   - The rules are kept by the server (`src/app/api/shortlist/route.ts`), tables `shortlist`, `shortlist_views`, `shortlist_events`. Sending products to the other application: on hold (owner).
 
 | Page | What |
@@ -223,7 +223,7 @@ Last updated 29 Dec 2026 (rules Best / Good, monthly sales on every match, Keepa
   - The sales number is for the whole listing, shared by all its sellers.
 - **Monthly sales on every match (29 Dec 2026, owner: "without that there's no use"; `src/lib/sales-store.ts`, `src/components/sales-chip.tsx`):**
   - Order: 1. Amazon's own label on the search page ("200+ bought in past month"), free; 2. the same label on the product page, read with the brand (extension 1.8.10), free; 3. Keepa, by itself, 1 token a listing (no Buy Box), up to 100 listings a request.
-  - Shown as "Sales 200+ a month" (Amazon's number, "at least"), "Sales about 12 a month" (an estimate: rank drops in 30 days, when Amazon shows no number, usually under 50), "no data", or "not read yet".
+  - Always shown with its source: "Sales 200+ a month · Amazon" or "· Keepa" (Amazon's number, "at least", read on Amazon or through Keepa), "Sales about 12 a month · Keepa estimate" (an estimate: rank drops in 30 days, when Amazon shows no number, usually under 50), "no data · Keepa", or "not read yet".
   - Keepa is asked only for listings that pass rules 1 and 2: those of the page being looked at, then of the file, then the ones Amazon itself sells. All other listings only show what is known; the Keepa button works on any. 9 tokens are always left for the Keepa buttons. It runs while the page is open; the left panel shows how many are known, how long the rest takes, and "Pause".
   - Kept 14 days for all users (table `sales`). Also on the Shortlisted page and in the CSV ("Sales a month").
 - **Keepa (29 Dec 2026, `src/app/api/keepa/route.ts`, `src/lib/keepa.ts`, `src/components/keepa-box.tsx`):** a "Keepa" button on every Amazon listing, in every tab (in the matches under the £ figure at the right), and on the Shortlisted page. The buy box data is asked only when it is pressed (owner).

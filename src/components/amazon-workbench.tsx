@@ -1007,7 +1007,7 @@ function sheetRowsFor(results: AmazonMatchRow[], source: ParsedSource | null, s:
 
 // A ticked listing for the Shortlisted page (owner, 28-29 Dec 2026): the supplier's whole row, the Amazon listing and the working,
 // as they are now. The key is the sheet's (EAN + ASIN); without a real EAN the title and size stand in for it.
-type ShortlistMark = { status: string; by: string; mine: boolean; decided: string; reason: string; at: number };
+type ShortlistMark = { id: number; seen: boolean; status: string; by: string; mine: boolean; decided: string; reason: string; at: number };
 type ShortlistEntry = { key: string; title: string; sheetRow: SheetRow; data: Record<string, unknown> };
 const shortlistKey = (r: AmazonMatchRow, asin: string) => `${eanDigits(realEan(r.ean)) || `${r.title}|${r.size || ""}`.toUpperCase().replace(/\s+/g, " ").trim()}|${asin}`;
 function shortlistEntries(results: AmazonMatchRow[], source: ParsedSource | null, s: ProfitSettings, regal: RegalCosts, regalSheet: RegalSheet | null, fileName: string, offers: boolean, host: string, codeOf: (row: number) => string, noOf: (row: number) => number): ShortlistEntry[] {
@@ -1115,7 +1115,7 @@ function SheetSaver({ entries, marks, savedKeys, onSaved, onShortlisted, onRemov
         title="Puts the ticked listings on the Shortlisted page, with everything as it is now, and in the Google Sheet as a backup">
         {busy ? "Working…" : `Shortlist ${pending.length || ""}`}
       </button>
-      <Link href="/shortlist" className="pc-link">Open the Shortlisted page</Link>
+      <a href="/shortlist" target="_blank" rel="noreferrer" className="pc-link">Open the Shortlisted page (new tab)</a>
       <div className="sheet-btns">
         <button type="button" className="secondary-button" disabled={!ready || busy || !onSheet.length || !updateReady} onClick={() => void update()}
           title={!updateReady ? "Needs the new sheet script (note below)" : "On the Google Sheet, for the ticked listings: selling price, profit, supplier cost, pack and the Finder's own note. Your notes, formulas and other columns are not touched"}>Update sheet {onSheet.length || ""}</button>
@@ -1374,6 +1374,22 @@ function SellerChip({ c }: { c: { sellerChecked?: boolean; soldBy?: string; offe
 // Cards are drawn again only when their own data changes (owner, 23 Dec 2026: 1,600+ products made the page so slow that
 // buttons did not react). Callbacks are left out of the comparison: the page passes ones that always call its latest code.
 // "globals" changes when the shared lookups the cards read (dictionary, variants, brand and price checks) change.
+// Shortlisted from here: said on the listing, and taken off again without leaving the search (owner, 29 Dec 2026)
+function ShortLine({ mark, onRemove }: { mark: ShortlistMark; onRemove?: (id: number) => Promise<string> }) {
+  const [step, setStep] = useState<"" | "ask" | "busy">(""), [error, setError] = useState("");
+  const who = mark.mine ? "you" : mark.by;
+  return (
+    <div className={`short-line is-${mark.status}`} onClick={(e) => e.stopPropagation()}>
+      <span>{mark.status === "shortlisted" ? <>Shortlisted by <b>{who}</b></> : <>{mark.status === "accepted" ? "Accepted" : "Rejected"} by <b>{mark.decided}</b>{mark.reason ? <> “{mark.reason}”</> : null}</>}</span>
+      {mark.status === "shortlisted" && mark.mine && onRemove ? (mark.seen ? <small>Another user has seen it: it can&apos;t be removed any more</small>
+        : step === "ask" ? <span role="alertdialog" aria-label="Remove from Shortlisted?">Remove from Shortlisted?{" "}
+          <button type="button" className="pc-small-btn is-red" onClick={() => { setStep("busy"); setError(""); void onRemove(mark.id).then((e) => { setError(e); setStep(""); }); }}>Yes, remove</button>{" "}
+          <button type="button" className="pc-small-btn" onClick={() => setStep("")}>No</button></span>
+        : <button type="button" className="pc-small-btn" disabled={step === "busy"} onClick={() => setStep("ask")}>{step === "busy" ? "Removing…" : "Remove"}</button>) : null}
+      {error ? <small role="alert" className="pc-bad">{error}</small> : null}
+    </div>
+  );
+}
 type ProductOrder = "file" | "profitable" | "highest";
 type ProductCardProps = React.ComponentProps<typeof ProductCardView> & { globals?: unknown };
 const CARD_DATA: Array<keyof ProductCardProps> = ["result", "earlyPhoto", "shortMarks", "profit", "defaultFilter", "extensionReady", "savedKeys", "busy", "position", "total", "activity", "queueAhead", "queued", "listingSort", "globals", "info", "supplierSearch", "supplierCode", "focusAt"];
@@ -1986,7 +2002,7 @@ function PackEdit({ k, supPack, supSize, byYou, from, onSave, onOtherSize }: { k
 function ProductCardView({
   result, profit, sup, onToggle, onToggleAll, onOverride, onFetchDetails, extensionReady, savedKeys, defaultFilter, onSetImage, onSearchAgain, busy,
   position, total, activity, queueAhead, queued, onPriceOk, onReadPages, onAddOther, onRemoveAdded, listingSort = "profit", onListingSort, onConfirmBrand, onKeepListing,
-  onCheckPack, onPhotoNow, onMove, onCheckBrands, info, supplierSearch, supplierCode, focusAsin, focusAt, onWeight, shortMarks,
+  onCheckPack, onPhotoNow, onMove, onCheckBrands, info, supplierSearch, supplierCode, focusAsin, focusAt, onWeight, shortMarks, onRemoveShort,
 }: {
   focusAsin?: string; focusAt?: number; // jumped to by ASIN: its tab is opened and the listing shown
   onWeight?: (kg: number | null) => void; // the weight of one piece, typed
@@ -2002,7 +2018,7 @@ function ProductCardView({
   position?: number; total?: number; // "57 of 848" on every product (owner, 7 Dec 2026)
   activity?: { text: string; waitUntil: number; step?: number }; // this product is being searched: what is happening now
   queued?: boolean; // "Search again" pressed while another search runs: searched as soon as it ends
-  shortMarks?: Map<string, ShortlistMark>;
+  shortMarks?: Map<string, ShortlistMark>; onRemoveShort?: (id: number) => Promise<string>; // "" or why not
   earlyPhoto?: ReadyPhoto; // read through photoOf(); here so that the card is drawn again when it comes in
   onPriceOk?: (asin: string, ok: boolean) => void; // £3+ profit: the owner checked the price
   onCheckBrands?: (asins: string[]) => Promise<Record<string, string>>; // Other sizes / variants: brand first; gives back what could not be read
@@ -2251,6 +2267,7 @@ function ProductCardView({
                   </div>
                   <div className="pc-info">
                     <RuleBadge rule={rule} />
+                    {mark ? <ShortLine key={`${mark.id}-${mark.status}`} mark={mark} onRemove={onRemoveShort} /> : null}
                     <div className="pc-row-title">{dictionaryReady() ? <HighlightedTitle title={title} m={titleMatchOf(result, candidate)} /> : title}</div>
                     <div className="pc-chips">
                       <SizeEdit typed={o.sizeText} supplierSize={result.size || ""} onSave={(sizeText, units) => units === "other" ? onMove?.(candidate.asin, "size", sizeText) : onOverride(key, units === "keep" ? { sizeText } : { sizeText, units })}>
@@ -3122,7 +3139,21 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
   const loadShortMarks = React.useCallback(() => {
     void fetch("/api/shortlist?keys=1").then((r) => r.json()).then((d) => { if (d?.ok) setShortMarks(new Map((d.items as Array<ShortlistMark & { key: string }>).map((x) => [x.key, x]))); }).catch(() => {});
   }, []);
-  useEffect(() => { loadShortMarks(); }, [loadShortMarks]);
+  useEffect(() => {
+    loadShortMarks();
+    const again = () => { if (document.visibilityState === "visible") loadShortMarks(); }; // back from the Shortlisted tab
+    document.addEventListener("visibilitychange", again);
+    return () => document.removeEventListener("visibilitychange", again);
+  }, [loadShortMarks]);
+  async function removeShort(id: number): Promise<string> {
+    let pin = ""; try { pin = String(JSON.parse(localStorage.getItem("finder.sheet") || "{}").pin || ""); } catch { /* the server may have it */ }
+    const d = await fetch("/api/shortlist", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "remove", id, pin }) }).then((r) => r.json()).catch(() => ({ ok: false, error: "No connection. Try again." }));
+    if (!d.ok) { loadShortMarks(); return d.error || "That did not work. Try again."; }
+    if (d.offSheet) for (const [k, m] of shortMarks) if (m.id === id) unmarkSaved([k]);
+    if (d.sheet) { window.setTimeout(loadShortMarks, 8000); return `Removed here, but the Google Sheet did not follow: ${d.sheet} Delete the row there by hand.`; }
+    loadShortMarks();
+    return "";
+  }
   function markSaved(keys: string[]) {
     setSavedKeys((cur) => {
       const next = new Set([...cur, ...keys]);
@@ -4984,7 +5015,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
   const posIndex = useRef(new Map<number, number>());
   useLayoutEffect(() => { posIndex.current = new Map(ordered.map((r, i) => [filePosition.get(r.rowNumber) ?? i + 1, i])); });
   const handlers = { fetchListingDetails, toggleSelected, setSelected, setListingOverride, addOtherAsMatch, changeSort, reviewBrand, saveSellerInfo,
-    removeAddedMatch, searchAgain, markPrice, readOtherPages, checkBrands, checkPacks, photoNow, typeWeight, setResults, moveListing };
+    removeAddedMatch, searchAgain, markPrice, readOtherPages, checkBrands, checkPacks, photoNow, typeWeight, setResults, moveListing, removeShort };
   const live = useRef(handlers);
   useLayoutEffect(() => { live.current = handlers; });
   const goPage = (n: number, scroll = true) => {
@@ -5418,6 +5449,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
                   queueAhead={queueAheadOf.get(result.rowNumber)}
                   queued={againQueue.includes(result.rowNumber)}
                   onPriceOk={(asin, ok) => live.current.markPrice(result, asin, ok)}
+                  onRemoveShort={(id) => live.current.removeShort(id)}
                   onCheckBrands={(a) => live.current.checkBrands(a)}
                   onReadPages={(a) => live.current.readOtherPages(a)} onCheckPack={(a) => live.current.checkPacks(a)}
                   onPhotoNow={offers && supplierSite.trim() ? () => live.current.photoNow(result) : undefined}
