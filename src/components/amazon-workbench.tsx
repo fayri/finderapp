@@ -58,7 +58,7 @@ import { MAX_INFO, NOT_CHOSEN, NOT_IN_FILE, fromChoice, infoName, infoValues, lo
 import { lengthCount, lengthPair, missedByOldReader, nTimesWord, packCountOf, packsOfSupplierCount, timesToX } from "@/lib/pack-count";
 import { KeepaButton, KeepaPanel } from "@/components/keepa-box";
 import { SalesChip, SalesStatus } from "@/components/sales-chip";
-import { boughtNumber, knownSales, saleNumber, saleTextOf, seenOnAmazon, useSalesOf, useSalesVersion } from "@/lib/sales-store";
+import { hasAmazonNumber, knownSales, saleNumber, saleTextOf, seenOnAmazon, useSalesOf, useSalesVersion } from "@/lib/sales-store";
 import { AMAZON_BRAND, brandReason, isAmazonSeller, privateLabelReason, sellerName, setBrandVerdicts, setKnownBrands, soldByAmazon } from "@/lib/private-label";
 import { buildAmazonProductSearchQuery, buildAmazonSearchUrl } from "@/lib/amazon-search-url";
 import Image from "next/image";
@@ -1599,6 +1599,17 @@ function ruleOf(r: AmazonMatchRow, c: AmazonSearchCandidate, k: ListingProfit, s
   return n !== null && n >= bestFromOf(s) ? { is: "best", why: `${n.toLocaleString("en-GB")}+ sold a month`, sales } : n !== null && n >= goodFromOf(s) ? { is: "good", why: `${n.toLocaleString("en-GB")}+ sold a month`, sales }
     : { is: "slow", why: n === null ? "Amazon shows no sales number" : `under ${goodFromOf(s)} sold a month`, sales };
 }
+// Which listings Keepa is asked about by itself, and in what order (owner, 29 Dec 2026): 0 = £1 profit or more, also when the title
+// must be checked by eye; 1 = Amazon says "bought in past month" and it makes a profit; 2 = passes the product and profit rules;
+// 3 = sold by Amazon itself, or an Amazon number without a profit. null = not asked
+const keepaFromOf = (s: ProfitSettings) => (Number.isFinite(s.keepaFrom) ? (s.keepaFrom as number) : 1);
+function keepaTurn(c: AmazonSearchCandidate, k: ListingProfit, rule: Rule, s: ProfitSettings): 0 | 1 | 2 | 3 | null {
+  const net = k.calc?.net ?? -Infinity, label = hasAmazonNumber(c.asin, c.bought);
+  if (soldByAmazon(c)) return label || net >= minProfitOf(s) - 1e-9 ? 3 : null;
+  if (net >= keepaFromOf(s) - 1e-9) return 0;
+  if (label) return net >= minProfitOf(s) - 1e-9 ? 1 : 3;
+  return rule.is === "skip" || rule.is === "eye" ? null : 2;
+}
 const RULE_TEXT: Record<Rule["is"], string> = { best: "Best", good: "Good", slow: "Slow", waiting: "Waiting for sales", risk: "Risk", amazon: "Amazon sells · not to order", eye: "Check by eye", skip: "Skip" };
 function RuleBadge({ rule }: { rule: Rule }) {
   if (rule.is === "skip") return null; // "low profit" and "not profitable" say it already
@@ -1615,6 +1626,7 @@ function RuleLimits({ s, onChange }: { s: ProfitSettings; onChange: (patch: Part
       {box("Best from", "sales a month", bestFromOf(s), "50", (v) => onChange({ bestFrom: v }))}
       {box("Good from", "sales a month", goodFromOf(s), "10", (v) => onChange({ goodFrom: v }))}
       {box("Profit from £", "gross", minProfitOf(s), "0.05", (v) => onChange({ minProfit: v }))}
+      {box("Ask Keepa from £", "gross", keepaFromOf(s), "0.25", (v) => onChange({ keepaFrom: v }))}
     </div>
   );
 }
@@ -2315,7 +2327,7 @@ function ProductCardView({
                       ) : null}
                       <span className="pc-chip"><b>Price</b> {Number.isFinite(k.listingPrice) ? gbp(k.listingPrice) : "—"}{k.amazonPack !== 1 && Number.isFinite(k.listingPrice) ? <small> {gbp(amazonUnit(k))} {k.per > 1 ? `per ${k.per}` : "each"}</small> : null}{candidate.buyBox && candidate.buyBox !== candidate.price ? <small> Buy Box {candidate.buyBox}</small> : null}</span>
                       <span className="pc-chip"><b>Fee</b> {k.feePct ? `${k.feePct}% · set by you` : feeShort(k.preset)}</span>
-                      <SalesChip asin={candidate.asin} label={candidate.bought} match={rule.is === "waiting" || rule.is === "amazon" || rule.is === "risk"} />
+                      <SalesChip asin={candidate.asin} label={candidate.bought} match={keepaTurn(candidate, k, rule, profit) !== null} />
                       {candidate.addedByYou ? <span className="pc-chip warn" title="You moved this listing from Other sizes">Added by you
                         {onRemoveAdded ? <> · <button type="button" className="pc-linkbtn" onClick={(e) => { e.stopPropagation(); onRemoveAdded(candidate.asin); }}>move back</button></> : null}</span> : null}
                     </div>
@@ -4899,13 +4911,12 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
   const profitableFlags = React.useMemo(() => results.map((r) => r.status === "pending" || profitCache.get(r)?.group === 0),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [results, profitCache, profitTick]);
-  // Monthly sales (owner, 29 Dec 2026). Keepa is asked only for listings that are surely the same product and have enough profit
-  // (rules 1 and 2): first those of the page you look at, then of the file; the ones Amazon itself sells last (analysis only)
-  const [salesList, setSalesList] = useState<{ total: number; labelled: number; ask: string[] }>({ total: 0, labelled: 0, ask: [] });
+  // Monthly sales from Keepa (owner, 29 Dec 2026), in the order of keepaTurn; in each group the page you look at comes first
+  const [salesList, setSalesList] = useState<string[]>([]);
   useEffect(() => {
     if (bgLoading) return;
     const t = window.setTimeout(() => {
-      const here = new Set(ordered.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE)), all = new Set<string>(), labelled = new Set<string>(), groups: string[][] = [[], [], [], []], every: string[] = [], best: Array<[number, number, number]> = [];
+      const here = new Set(ordered.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE)), groups: string[][] = Array.from({ length: 8 }, () => []), every: string[] = [], best: Array<[number, number, number]> = [];
       for (const r of results) {
         if (r.status === "pending") continue;
         for (const o of [...(r.otherSizes ?? []), ...r.candidates]) if (o.asin) every.push(o.asin);
@@ -4915,15 +4926,13 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
           if (!c.asin) continue;
           const k = listingProfit(r, c, sup, profitSettings), rule = ruleOf(r, c, k, profitSettings);
           if (rule.is === "best" && (!top || rule.sales > top[1])) top = [r.rowNumber, rule.sales, k.calc?.net ?? 0];
-          if (rule.is === "skip" || rule.is === "eye") continue;
-          all.add(c.asin);
-          if (boughtNumber(c.bought) !== null) labelled.add(c.asin);
-          else groups[(rule.is === "amazon" ? 2 : 0) + (here.has(r) ? 0 : 1)].push(c.asin);
+          const turn = keepaTurn(c, k, rule, profitSettings);
+          if (turn !== null) groups[turn * 2 + (here.has(r) ? 0 : 1)].push(c.asin);
         }
         if (top) best.push(top);
       }
-      const ask = [...new Set(groups.flat())].filter((a) => !labelled.has(a)), rows = best.sort((a, b) => b[1] - a[1] || b[2] - a[2]).map(([x]) => x);
-      setSalesList((cur) => (cur.total === all.size && cur.labelled === labelled.size && cur.ask.length === ask.length && ask.every((a, i) => cur.ask[i] === a) ? cur : { total: all.size, labelled: labelled.size, ask }));
+      const ask = [...new Set(groups.flat())], rows = best.sort((a, b) => b[1] - a[1] || b[2] - a[2]).map(([x]) => x);
+      setSalesList((cur) => (cur.length === ask.length && ask.every((a, i) => cur[i] === a) ? cur : ask));
       // while the Best list is on the screen no card moves or leaves: new ones come at the end, sorted again when you press Best
       bestSorted.current = rows;
       setBestRows((cur) => { const next = bestShown.current && cur.length ? [...cur, ...rows.filter((x) => !cur.includes(x))] : rows; return next.length === cur.length && next.every((x, i) => cur[i] === x) ? cur : next; });

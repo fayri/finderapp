@@ -48,7 +48,7 @@ export function compactKeepa(product: unknown): KeepaData {
 }
 
 /** Monthly sales only (asked for many listings at once) */
-export function salesOf(product: unknown): { sold: number | null; drops: number | null; rank: number | null } {
+export function salesOf(product: unknown): { sold: number | null; drops: number | null; rank: number | null; price90: number | null } {
   const p = (product ?? {}) as Raw, s = (p.stats ?? {}) as Raw, rank = num((s.current as number[] | undefined)?.[SALES]), drops = num(s.salesRankDrops30);
-  return { sold: num(p.monthlySold) || null, rank, drops: drops || (rank !== null || num((s.avg30 as number[] | undefined)?.[SALES]) !== null) ? drops : null }; // 0 drops without any rank = nothing known
+  return { sold: num(p.monthlySold) || null, rank, drops: drops || (rank !== null || num((s.avg30 as number[] | undefined)?.[SALES]) !== null) ? drops : null, price90: num((s.avg90 as number[] | undefined)?.[NEW]) ?? num((s.avg90 as number[] | undefined)?.[AMAZON]) }; // 0 drops without any rank = nothing known
 }
