@@ -57,6 +57,8 @@ import { OFFER_FIELDS, TYPED, costBasis, isRegalLayout, offerMissing, prepareOff
 import { MAX_INFO, NOT_CHOSEN, NOT_IN_FILE, fromChoice, infoName, infoValues, loadChoice, saveChoice, type InfoColumn } from "@/lib/column-choice";
 import { lengthCount, lengthPair, missedByOldReader, nTimesWord, packCountOf, packsOfSupplierCount, timesToX } from "@/lib/pack-count";
 import { KeepaButton, KeepaPanel } from "@/components/keepa-box";
+import { SalesChip, SalesStatus } from "@/components/sales-chip";
+import { boughtNumber, knownSales, saleTextOf, seenOnAmazon } from "@/lib/sales-store";
 import { AMAZON_BRAND, brandReason, isAmazonSeller, privateLabelReason, sellerName, setBrandVerdicts, setKnownBrands, soldByAmazon } from "@/lib/private-label";
 import { buildAmazonProductSearchQuery, buildAmazonSearchUrl } from "@/lib/amazon-search-url";
 import Image from "next/image";
@@ -890,7 +892,7 @@ function downloadSelected(results: AmazonMatchRow[], fileName: string, s: Profit
     "Row", "EAN", "Brand", "Supplier title", "Size", "Supplier pack", "Supplier pack price", "Supplier unit cost", "Cost source", "Supplier image", "Supplier image from",
     "Amazon ASIN", "Amazon URL", "Amazon title", "Amazon price", "Amazon pack", "Costed as", "Selling price used", "Product cost used",
     "Fee category", "Category from", "Referral %", "Amazon fee", "VAT", "Shipping", "Packaging", "Parcel weight", "Gross profit", "Margin %", "ROI %", "Break-even",
-    "Amazon image", "Found by", "From more results", "Sold by", "New offers",
+    "Amazon image", "Found by", "From more results", "Sold by", "New offers", "Sales a month",
   ];
   const rows = results.flatMap((result) => {
     const sup = supplierCostFor(result, regal, s);
@@ -904,7 +906,7 @@ function downloadSelected(results: AmazonMatchRow[], fileName: string, s: Profit
         candidate.asin, candidate.asin ? `https://www.amazon.co.uk/dp/${candidate.asin}` : candidate.productUrl, candidate.amazonTitle || candidate.title,
         Number.isFinite(k.listingPrice) ? k.listingPrice.toFixed(2) : candidate.price, piecesText(k.amazonPack, k.per), k.modeText, f(c?.price), f(c?.cog),
         feeName(k), k.presetFrom, c ? String(c.refPct) : "", f(c?.fees), f(c?.vat), f(c?.ship), f(c?.misc), k.weight.kg != null ? `${k.weight.kg} kg (${k.weight.slot})` : "assumed small", f(c?.net), c ? c.margin.toFixed(1) : "", c ? c.roi.toFixed(1) : "", f(c?.breakEven),
-        largeAmazonImage(candidate), optionLabels[candidate.searchedBy] ?? candidate.searchedBy, candidate.fromMoreResults ? "yes" : "", sellerName(candidate.soldBy), candidate.offers ? String(candidate.offers) : "",
+        largeAmazonImage(candidate), optionLabels[candidate.searchedBy] ?? candidate.searchedBy, candidate.fromMoreResults ? "yes" : "", sellerName(candidate.soldBy), candidate.offers ? String(candidate.offers) : "", saleTextOf(candidate.asin, candidate.bought),
       ].map((value) => formulaSafe(String(value ?? "")));
     });
   });
@@ -1023,7 +1025,7 @@ function shortlistEntries(results: AmazonMatchRow[], source: ParsedSource | null
         supplier: { name: host || fileName, file: fileName, code: codeOf(r.rowNumber), no: noOf(r.rowNumber), serial: serialAt >= 0 ? String(fileRow?.[serialAt] ?? "").trim() : "", ean: r.ean, title: r.title, size: r.size, pack: sup.pack, packPrice: sup.packPrice, unit: sup.unit, kg: sup.unitKg ?? null, brand: brandOf(r),
           photo: photoOf(r), photoPage: r.supplierPage || early?.page || "" },
         amazon: { asin: c.asin, title, url: `https://www.amazon.co.uk/dp/${c.asin}`, image: largeAmazonImage(c) || c.imageUrl, brand: c.brandOnPage || "", soldBy: sellerName(c.soldBy), offers: c.offers ?? null, category: c.category || "", price: k.listingPrice,
-          buyBox: c.buyBox || "", bought: c.bought || "", size: o.sizeText || c.sizeFrom || (k.per > 1 ? measureText(title) || "single" : k.amazonPack > 1 && packsOfSupplierCount(title, supplierCount(r.size || "")) > 0 ? r.size : amazonSizeText(title) !== "—" ? amazonSizeText(title) : multipackOf(r.size || "") ? `${k.amazonPack} × your ${r.size}` : isSingleSize(r.size) ? "single item" : "not in title"), pack: piecesText(k.amazonPack, k.per) },
+          buyBox: c.buyBox || "", bought: saleTextOf(c.asin, c.bought), size: o.sizeText || c.sizeFrom || (k.per > 1 ? measureText(title) || "single" : k.amazonPack > 1 && packsOfSupplierCount(title, supplierCount(r.size || "")) > 0 ? r.size : amazonSizeText(title) !== "—" ? amazonSizeText(title) : multipackOf(r.size || "") ? `${k.amazonPack} × your ${r.size}` : isSingleSize(r.size) ? "single item" : "not in title"), pack: piecesText(k.amazonPack, k.per) },
         calc: x ? { pack: piecesText(k.packUsed, k.per), price: x.price, cost: x.cog, fee: x.referral, feePct: x.refPct, feeName: feeName(k), vat: x.vat, vatPct: s.vatPct, shipping: x.ship, packaging: x.misc, total: x.totalCost, net: x.net, margin: x.margin, roi: x.roi, breakEven: x.breakEven } : {},
         row: (source?.headers ?? []).map((h, i) => [h.trim() || `Column ${i + 1}`, String(fileRow?.[i] ?? "").trim()] as const).filter(([, v]) => v), // pairs: a jsonb object would lose the sheet's order
         lines: breakdownOf(r, k, sup, s),
@@ -1264,7 +1266,7 @@ function AsinChip({ asin, url }: { asin: string; url: string }) {
 
 
 type ListingDetails = { priceFrom?: string; price?: string; category?: string; image?: string; error?: string;
-  brand?: string; soldBy?: string; offers?: number; sellerChecked?: boolean; sizeText?: string; units?: number; bullets?: string };
+  brand?: string; soldBy?: string; offers?: number; sellerChecked?: boolean; sizeText?: string; units?: number; bullets?: string; bought?: string };
 // hasSize: the product page's size details were read too (extension 1.8.0+)
 type SellerInfo = { brand: string; soldBy: string; offers: number; hasSize?: boolean; sizeText?: string; units?: number; price?: string; bullets?: string };
 
@@ -1479,7 +1481,7 @@ function OtherSizeRow({ o, result, sup, profit, onAdd, match, packCount, onZoom,
           {o.pageSize ? <span className="pc-chip" title="Read on the Amazon product page"><b>Product page</b> {o.pageSize}</span> : null}
           <span className="pc-chip"><b>Price</b> {o.price || "—"}</span>
           <span className="pc-chip"><b>Title words</b> {Math.round((o.titleHit || 0) * 100)}%</span>
-          {o.bought ? <span className="pc-chip ok" title="Amazon's own label on the search page"><b>Sales</b> {o.bought}</span> : null}
+          <SalesChip asin={o.asin} label={o.bought} />
         </div>
         <div className="pc-asin-line" onClick={(e) => e.stopPropagation()}>
           <AsinChip asin={o.asin} url={o.url || `https://www.amazon.co.uk/dp/${o.asin}`} />
@@ -2244,7 +2246,7 @@ function ProductCardView({
                       ) : null}
                       <span className="pc-chip"><b>Price</b> {Number.isFinite(k.listingPrice) ? gbp(k.listingPrice) : "—"}{k.amazonPack !== 1 && Number.isFinite(k.listingPrice) ? <small> {gbp(amazonUnit(k))} {k.per > 1 ? `per ${k.per}` : "each"}</small> : null}{candidate.buyBox && candidate.buyBox !== candidate.price ? <small> Buy Box {candidate.buyBox}</small> : null}</span>
                       <span className="pc-chip"><b>Fee</b> {k.feePct ? `${k.feePct}% · set by you` : feeShort(k.preset)}</span>
-                      {candidate.bought ? <span className="pc-chip ok" title="Amazon's own label on the search page"><b>Sales</b> {candidate.bought}</span> : null}
+                      <SalesChip asin={candidate.asin} label={candidate.bought} match />
                       {candidate.addedByYou ? <span className="pc-chip warn" title="You moved this listing from Other sizes">Added by you
                         {onRemoveAdded ? <> · <button type="button" className="pc-linkbtn" onClick={(e) => { e.stopPropagation(); onRemoveAdded(candidate.asin); }}>move back</button></> : null}</span> : null}
                     </div>
@@ -4404,6 +4406,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
       .map(([asin, d]) => ({ asin, brand: d.brand || "", soldBy: d.soldBy || "", offers: d.offers || 0,
         ...(typeof d.sizeText === "string" ? { hasSize: true, sizeText: d.sizeText, units: d.units || 0, price: /^£/.test(d.price || "") ? d.price : "" } : {}),
         ...(typeof d.bullets === "string" ? { bullets: d.bullets } : {}) }));
+    seenOnAmazon(Object.fromEntries(Object.entries(details).filter(([, d]) => d?.sellerChecked && typeof d.bought === "string").map(([a, d]) => [a, d.bought!])));
     if (!items.length) return;
     applySellerInfo(Object.fromEntries(items.map(({ asin, ...i }) => [asin, i])));
     void dropResults(items.map((i) => `seller:${i.asin}`)); // asked for again next time, joined with what was known
@@ -4809,6 +4812,32 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
   const profitableFlags = React.useMemo(() => results.map((r) => r.status === "pending" || profitCache.get(r)?.group === 0),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [results, profitCache, profitTick]);
+  // Monthly sales (owner, 29 Dec 2026): every match without Amazon's label, in the order Keepa is asked: the profitable ones of the
+  // page you look at, the profitable ones of the file, then the others of the page and of the file
+  const [salesList, setSalesList] = useState<{ total: number; labelled: number; ask: string[] }>({ total: 0, labelled: 0, ask: [] });
+  useEffect(() => {
+    if (bgLoading) return;
+    const t = window.setTimeout(() => {
+      const here = new Set(ordered.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE)), all = new Set<string>(), labelled = new Set<string>(), groups: string[][] = [[], [], [], []], rest: string[] = [];
+      for (const r of ordered) {
+        if (r.status === "pending") continue;
+        const sup = supplierCostFor(r, regalCosts, profitSettings);
+        for (const c of brandAndSizeMatches(r)) {
+          if (!c.asin) continue;
+          all.add(c.asin);
+          if (boughtNumber(c.bought) !== null) { labelled.add(c.asin); continue; }
+          const good = (listingProfit(r, c, sup, profitSettings).calc?.net ?? 0) > 0;
+          groups[(good ? 0 : 2) + (here.has(r) ? 0 : 1)].push(c.asin);
+        }
+        for (const o of [...(r.otherSizes ?? []), ...r.candidates]) if (o.asin) rest.push(o.asin);
+      }
+      const ask = [...new Set(groups.flat())].filter((a) => !labelled.has(a));
+      setSalesList((cur) => (cur.total === all.size && cur.labelled === labelled.size && cur.ask.length === ask.length && ask.every((a, i) => cur.ask[i] === a) ? cur : { total: all.size, labelled: labelled.size, ask }));
+      void knownSales([...new Set(rest)]);
+    }, 1200);
+    return () => window.clearTimeout(t);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ordered, page, bgLoading, profitSettings, regalCosts, brandsTick, profitTick]);
   // The same matches as in the cards' "Sold by Amazon" tab
   useEffect(() => {
     const t = window.setTimeout(() => {
@@ -5124,8 +5153,9 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
             {!serverSearch && !isRunning && extStatus ? <p className="side-muted" role="status"><b>{extStatus}</b></p> : null}
             {!serverSearch && skippedBefore ? <p className="side-muted">{skippedBefore} product(s) searched before with the same EAN, title, size, pack and brand: saved results shown, not searched again. Use Search again on a product for fresh prices.</p> : null}
             {checkedNote ? <p className="side-muted warn-text">{checkedNote}</p> : null}
-            {extVersion && versionAtLeast(extVersion, "1.8.8") && !versionAtLeast(extVersion, "1.8.9") ? <p className="side-muted warn-text" role="alert">Update the Chrome extension to 1.8.9: Start now stops a search still running in the Amazon tab from before (it was mixing its products into the new search: &quot;147 of 101&quot;). Unzip the new Product Finder over the old folder, press Reload in chrome://extensions, then reload this page.</p> : null}
-            {extVersion && versionAtLeast(extVersion, "1.6.8") && !versionAtLeast(extVersion, "1.8.8") ? <p className="side-muted warn-text" role="alert">Update the Chrome extension to 1.8.9: it reads the pack count from the product page (Number of items and “About this item”) when a title doesn’t make it clear, restarts a stuck search by itself and reads sizes from product pages when a title has none. Install the new Product Finder zip, press Reload in chrome://extensions, then reload this page.</p> : null}
+            {extVersion && versionAtLeast(extVersion, "1.8.9") && !versionAtLeast(extVersion, "1.8.10") ? <p className="side-muted warn-text">New Chrome extension 1.8.10: it also reads the monthly sales on Amazon&apos;s product pages, free, so Keepa has fewer listings to fill. Unzip it over the old folder, press Reload in chrome://extensions, then reload this page.</p> : null}
+            {extVersion && versionAtLeast(extVersion, "1.8.8") && !versionAtLeast(extVersion, "1.8.9") ? <p className="side-muted warn-text" role="alert">Update the Chrome extension to 1.8.10: Start now stops a search still running in the Amazon tab from before (it was mixing its products into the new search: &quot;147 of 101&quot;). Unzip the new Product Finder over the old folder, press Reload in chrome://extensions, then reload this page.</p> : null}
+            {extVersion && versionAtLeast(extVersion, "1.6.8") && !versionAtLeast(extVersion, "1.8.8") ? <p className="side-muted warn-text" role="alert">Update the Chrome extension to 1.8.10: it reads the pack count from the product page (Number of items and “About this item”) when a title doesn’t make it clear, restarts a stuck search by itself and reads sizes from product pages when a title has none. Install the new Product Finder zip, press Reload in chrome://extensions, then reload this page.</p> : null}
             {extVersion && !versionAtLeast(extVersion, "1.6.8") ? <p className="side-muted warn-text" role="alert">Brands can&apos;t be checked: the Chrome extension is v{extVersion}. Install the latest Product Finder extension (1.8.0), reload it in chrome://extensions, then reload this page. Until then no listing is counted as profitable.</p> : null}
           </section>
 
@@ -5138,6 +5168,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
                 <button type="button" aria-pressed={amazonOnly} onClick={() => changeListingFilter("amazon")} title="Lists only the products with a match that Amazon itself sells">Sold by Amazon ({amazonRows.size})</button>
               </div>
               <span className="side-muted">{results.filter((r, i) => r.status !== "pending" && profitableFlags[i]).length} of {results.length} products have a profitable match ({gbp(minProfitOf(profitSettings))}+ gross profit)</span>
+              <SalesStatus asins={salesList} />
               <strong className="side-label">Shortlist</strong>
               <SheetSaver entries={() => shortlistEntries(results, source, profitSettings, regalCosts, regalSheet, uploadedFile?.name || source?.fileName || "", offers, offers ? siteHost(supplierSite) : "", supplierCodeOf, (row) => filePosition.get(row) ?? row)}
                 marks={shortMarks} onShortlisted={loadShortMarks} savedKeys={savedKeys} onSaved={(keys) => { markSaved(keys); noteReviewed(keys); }}

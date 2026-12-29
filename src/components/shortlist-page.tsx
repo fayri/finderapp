@@ -91,7 +91,7 @@ function Card({ item, onDone, onSeen }: { item: Item; onDone: (text: string, war
           <a href={a.url || `https://www.amazon.co.uk/dp/${item.asin}`} target="_blank" rel="noreferrer">{a.title || item.asin} ↗</a>
           <dl>
             <div><dt>Supplier</dt><dd>{s.serial || s.no ? `No ${s.serial || s.no} · ` : ""}Size {s.size || "—"} · Pack {s.pack ?? "—"} · {gbp(s.packPrice)}{s.code ? ` · Code ${s.code}` : ""}{item.ean ? ` · EAN ${item.ean}` : ""}</dd></div>
-            <div><dt>Amazon</dt><dd>Size {a.size || "—"} · Pack {a.pack || "—"} · {gbp(a.price)} · {item.asin}{a.brand ? ` · ${a.brand}` : ""}{a.soldBy ? <> · Seller <b className={isAmazonSeller(a.soldBy) ? "sl-amazon" : ""}>{a.soldBy}</b></> : null}</dd></div>
+            <div><dt>Amazon</dt><dd>Size {a.size || "—"} · Pack {a.pack || "—"} · {gbp(a.price)} · {item.asin}{a.brand ? ` · ${a.brand}` : ""}{a.bought ? <> · Sales <b>{a.bought.replace(/ bought in past month/, " a month")}</b></> : null}{a.soldBy ? <> · Seller <b className={isAmazonSeller(a.soldBy) ? "sl-amazon" : ""}>{a.soldBy}</b></> : null}</dd></div>
           </dl>
         </div>
         <div className="sl-profit">

@@ -71,7 +71,11 @@ function finderRun(PRODUCTS, BRANDS, OPTS) {
     // "About this item" bullets (owner, 15 Dec 2026: the pack count is sometimes only there, e.g. "Contains 6 x 500ml bottles")
     const bullets = [...new Set([...doc.querySelectorAll("#feature-bullets li, #featurebullets_feature_div li")]
       .map((li) => li.textContent.replace(/\s+/g, " ").trim()).filter((x) => x && !/^see more/i.test(x)))].slice(0, 6).join(" | ").slice(0, 600);
-    return { price, category, breadcrumb, image, brand: brand.slice(0, 80), soldBy, offers, sellerChecked: true, sizeText: sizeParts.join(" · ").slice(0, 200), units, bullets };
+    // Amazon's sales label is on the product page too, also when the search page left it out (owner, 29 Dec 2026)
+    const soldEl2 = doc.querySelector("#social-proofing-faceout-title-tk_bought, #socialProofingAsinFaceout_feature_div") || doc.querySelector("#centerCol") || doc.querySelector("#ppd");
+    const soldText = soldEl2 ? soldEl2.textContent.replace(/\s+/g, " ").match(/(\d[\d,.]*\s*[KkMm]?\+?)\s*bought in (?:the )?past (month|week)/i) : null;
+    const bought = soldText ? `${soldText[1].replace(/\s/g, "")} bought in past ${soldText[2].toLowerCase()}` : "";
+    return { bought, price, category, breadcrumb, image, brand: brand.slice(0, 80), soldBy, offers, sellerChecked: true, sizeText: sizeParts.join(" · ").slice(0, 200), units, bullets };
   }
   if (window.__finder && window.__finder.state === "running") return "already running";
 
@@ -509,6 +513,7 @@ function finderRun(PRODUCTS, BRANDS, OPTS) {
       if (!c.price) { c.price = d.price; c.priceSource = d.price ? (d.priceFrom || "product page") : "no £ price on the product page or other buying options"; }
       if (d.category) { c.category = d.category; c.categorySource = d.category === d.breadcrumb ? "product page breadcrumb" : "Best Sellers Rank"; c.breadcrumb = d.breadcrumb; }
       if (d.image) c.imageLarge = d.image;
+      if (!c.bought && d.bought) c.bought = d.bought;
       if (d.sellerChecked) { c.brandOnPage = d.brand; c.soldBy = d.soldBy; c.offers = d.offers; c.sellerChecked = true; }
     }
     // Listings of one product share its category: the closest match's category is used for the others.
@@ -632,7 +637,11 @@ async function finderDetails(asins) {
     // "About this item" bullets (owner, 15 Dec 2026: the pack count is sometimes only there, e.g. "Contains 6 x 500ml bottles")
     const bullets = [...new Set([...doc.querySelectorAll("#feature-bullets li, #featurebullets_feature_div li")]
       .map((li) => li.textContent.replace(/\s+/g, " ").trim()).filter((x) => x && !/^see more/i.test(x)))].slice(0, 6).join(" | ").slice(0, 600);
-    return { price, category, breadcrumb, image, brand: brand.slice(0, 80), soldBy, offers, sellerChecked: true, sizeText: sizeParts.join(" · ").slice(0, 200), units, bullets };
+    // Amazon's sales label is on the product page too, also when the search page left it out (owner, 29 Dec 2026)
+    const soldEl2 = doc.querySelector("#social-proofing-faceout-title-tk_bought, #socialProofingAsinFaceout_feature_div") || doc.querySelector("#centerCol") || doc.querySelector("#ppd");
+    const soldText = soldEl2 ? soldEl2.textContent.replace(/\s+/g, " ").match(/(\d[\d,.]*\s*[KkMm]?\+?)\s*bought in (?:the )?past (month|week)/i) : null;
+    const bought = soldText ? `${soldText[1].replace(/\s/g, "")} bought in past ${soldText[2].toLowerCase()}` : "";
+    return { bought, price, category, breadcrumb, image, brand: brand.slice(0, 80), soldBy, offers, sellerChecked: true, sizeText: sizeParts.join(" · ").slice(0, 200), units, bullets };
   }
   const out = {};
   for (const [i, asin] of asins.entries()) {

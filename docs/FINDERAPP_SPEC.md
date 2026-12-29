@@ -1,6 +1,6 @@
 # FinderApp: full specification (rebuild guide)
 
-Last updated 29 Dec 2026 (Keepa button, seller and Sold by Amazon, Shortlisted page, weight working; before: login, new database, photos at once, two tabs hidden, less Render bandwidth, suspicious profit limit, special fee, Amazon unit price). This is the single source for rebuilding FinderApp. It lists every rule the owner has set and how the app applies it. Where it disagrees with older sections of PROJECT_BRAIN.md, this file wins.
+Last updated 29 Dec 2026 (monthly sales on every match, Keepa button, seller and Sold by Amazon, Shortlisted page, weight working; before: login, new database, photos at once, two tabs hidden, less Render bandwidth, suspicious profit limit, special fee, Amazon unit price). This is the single source for rebuilding FinderApp. It lists every rule the owner has set and how the app applies it. Where it disagrees with older sections of PROJECT_BRAIN.md, this file wins.
 
 ## 1. What it is, where it lives
 
@@ -85,7 +85,7 @@ Last updated 29 Dec 2026 (Keepa button, seller and Sold by Amazon, Shortlisted p
   - After an upload, Size values it can't read are listed in the panel.
 - **Brand:** the Brand column; else read from the title (brand finder with multi-word brands).
 
-## 4. Searching Amazon UK (Chrome extension, current 1.8.9)
+## 4. Searching Amazon UK (Chrome extension, current 1.8.10)
 
 - The search runs in the owner's own Chrome through the extension (bridge.js on the page; background.js; runner.js injected into a pinned amazon.co.uk tab). Delivery postcode EC1A 1BB, £ prices only, 3 s between Amazon requests.
 - **Never click, solve or get around an Amazon check page or CAPTCHA:** the search stops and says so. Never enter credentials.
@@ -214,7 +214,12 @@ Last updated 29 Dec 2026 (Keepa button, seller and Sold by Amazon, Shortlisted p
 - **Jump to a product (26 Dec 2026):** one box for product number, supplier code, EAN (from 6 digits), title words or ASIN (from 5 characters), with a list of up to 8. An ASIN opens its tab and marks the listing. The two "Jump to last ..." buttons stay.
 - **Colours:** stripe on the left of each listing plus a label (PROFIT green, LOW PROFIT yellow, NOT PROFITABLE red).
 
-- **Keepa (29 Dec 2026, `src/app/api/keepa/route.ts`, `src/lib/keepa.ts`, `src/components/keepa-box.tsx`):** a "Keepa" button on every Amazon listing, in every tab, and on the Shortlisted page. Nothing is asked from Keepa until it is pressed (owner).
+- **Monthly sales on every match (29 Dec 2026, owner: "without that there's no use"; `src/lib/sales-store.ts`, `src/components/sales-chip.tsx`):**
+  - Order: 1. Amazon's own label on the search page ("200+ bought in past month"), free; 2. the same label on the product page, read with the brand (extension 1.8.10), free; 3. Keepa, by itself, 1 token a listing (no Buy Box), up to 100 listings a request.
+  - Shown as "Sales 200+ a month" (Amazon's number, "at least"), "Sales about 12 a month" (an estimate: rank drops in 30 days, when Amazon shows no number, usually under 50), "no data", or "not read yet".
+  - Keepa is asked in this order: profitable matches of the page being looked at, profitable ones of the file, the other matches of the page, the rest. Other sizes, variants and private label only show what is known. 9 tokens are always left for the Keepa buttons. It runs while the page is open; the left panel shows how many are known, how long the rest takes, and "Pause".
+  - Kept 14 days for all users (table `sales`). Also on the Shortlisted page and in the CSV ("Sales a month").
+- **Keepa (29 Dec 2026, `src/app/api/keepa/route.ts`, `src/lib/keepa.ts`, `src/components/keepa-box.tsx`):** a "Keepa" button on every Amazon listing, in every tab, and on the Shortlisted page. The buy box data is asked only when it is pressed (owner).
   - Shows: bought in past month, sales rank (now, 90-day average), rank drops in 30 and 90 days, Buy Box price (now, 90-day average, lowest, highest), who has the Buy Box and Amazon's share of 90 days, Amazon's own offer and how often it was out of stock, new offers, this listing's price against the 90-day average, the gross profit if it sells at that average, and price and rank charts of 90 days. Information only: no tab, profit or label changes.
   - The owner's plan is Keepa Pro: 1 token a minute, 60 at most. One listing costs 3 (1 + 2 for the Buy Box). An answer is kept 7 days for all users (table `keepa`) and opens without tokens ("Keepa ✓"); "Refresh" asks again.
   - No tokens left: the button and the panel count down ("Shows in 2 min 05 s") and open by themselves. Several wait in the order they were pressed; "Cancel" gives up the place.
@@ -263,6 +268,7 @@ Last updated 29 Dec 2026 (Keepa button, seller and Sold by Amazon, Shortlisted p
   | `products` | search register and results |
   | `listings` | product-page reads, 30 days |
   | `shortlist` / `shortlist_views` / `shortlist_events` | shortlisted products, who has seen them, their history |
+  | `sales` | monthly sales per listing: Amazon's label, Keepa's rank drops, 14 days |
   | `keepa` | Keepa answers, one per ASIN, 7 days |
   | `ai_reads` / `ai_usage` | AI reads and usage |
   | `uploaded_files` | file list with progress and the last save position |
