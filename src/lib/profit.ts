@@ -60,9 +60,10 @@ export const DEFAULT_PROFIT_SETTINGS: ProfitSettings = { ship: 2.07, shipMed: 2.
 // noise (2.0000000001) from adding a penny.
 export const ceil2 = (x: number) => (Number.isFinite(x) ? Math.ceil(x * 100 - 1e-7) / 100 : x);
 export const ceil1 = (x: number) => (Number.isFinite(x) ? Math.ceil(x * 10 - 1e-7) / 10 : x);
-// Owner, 28 Dec 2026: "use ceil for calculations": every amount (selling price of the part sold, product, referral fee, VAT) is
-// rounded UP to the penny before it is added up, so the lines on the screen give the total exactly. This replaced the
-// sellerassistant.app rounding of 3 Dec (differences of a penny or two).
+// Owner, 28-29 Dec 2026: "use ceil for calculations", "4 decimal places, so the calculation will be correct up to 2". Every amount
+// is worked out to 4 decimals (the 4th rounded up) and added up like that; only the result is shown in pennies.
+export const ceil4 = (x: number) => (Number.isFinite(x) ? Math.ceil(x * 1e4 - 1e-6) / 1e4 : x);
+const round4 = (x: number) => Math.round(x * 1e4) / 1e4; // clears float noise of sums and differences
 const round2 = (x: number) => Math.round((x + Number.EPSILON) * 100) / 100;
 
 function rateFor(tiers: string, fallback: number, price: number): number {
@@ -99,24 +100,24 @@ export interface ProfitResult {
 }
 
 export function calculateProfit(price0: number, cog0: number, s: ProfitSettings, preset: FeePreset = s.preset, ownPct?: number): ProfitResult {
-  const p = PRESETS[preset] ?? PRESETS.flat, price = ceil2(price0), cog = ceil2(cog0);
+  const p = PRESETS[preset] ?? PRESETS.flat, price = ceil4(price0), cog = ceil4(cog0);
   const refPct = ownPct && ownPct > 0 ? ownPct : rateFor(p.tiers, p.pct, price); // ownPct: the fee typed for this one listing
   const r = refPct / 100;
-  const referralRaw = ceil2(price * r);
+  const referralRaw = ceil4(price * r);
   const referral = price > 0 ? Math.max(referralRaw, p.min) : 0;
   const dsfPct = s.dsfOn === false ? 0 : s.dsfPct;
-  const dsf = ceil2(referral * (dsfPct / 100));
+  const dsf = ceil4(referral * (dsfPct / 100));
   const fees = referral + dsf;
   const v = s.vatPct / 100;
-  const vat = ceil2(price * (v / (1 + v)));
-  const totalCost = round2(s.ship + fees + vat + s.misc + cog); // whole pennies already: round2 only clears float noise
-  const net = round2(price - totalCost);
+  const vat = ceil4(price * (v / (1 + v)));
+  const totalCost = round4(s.ship + fees + vat + s.misc + cog);
+  const net = round4(price - totalCost);
   const capital = cog + s.ship + s.misc;
   const k = 1 + dsfPct / 100;
   const denom = 1 - k * r - v / (1 + v);
   const t = s.targetRoi / 100;
   return {
-    price, refPct, referral, referralMin: referral > referralRaw, dsf, fees: round2(fees), vat, ship: s.ship, misc: s.misc, cog, totalCost, net,
+    price, refPct, referral, referralMin: referral > referralRaw, dsf, fees: round4(fees), vat, ship: s.ship, misc: s.misc, cog, totalCost, net,
     margin: price > 0 ? (net / price) * 100 : NaN,
     roi: capital > 0 ? (net / capital) * 100 : NaN,
     breakEven: denom > 0 ? ceil2((s.ship + s.misc + cog) / denom) : Infinity,
