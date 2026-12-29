@@ -56,6 +56,7 @@ import { expectedKinds } from "@/lib/specs";
 import { OFFER_FIELDS, TYPED, costBasis, isRegalLayout, offerMissing, prepareOffer, readOfferFile, storeOfferPhotos, typeColumn, type OfferField } from "@/lib/offer-file";
 import { MAX_INFO, NOT_CHOSEN, NOT_IN_FILE, fromChoice, infoName, infoValues, loadChoice, saveChoice, type InfoColumn } from "@/lib/column-choice";
 import { lengthCount, lengthPair, missedByOldReader, nTimesWord, packCountOf, packsOfSupplierCount, timesToX } from "@/lib/pack-count";
+import { KeepaButton, KeepaPanel } from "@/components/keepa-box";
 import { AMAZON_BRAND, brandReason, isAmazonSeller, privateLabelReason, sellerName, setBrandVerdicts, setKnownBrands, soldByAmazon } from "@/lib/private-label";
 import { buildAmazonProductSearchQuery, buildAmazonSearchUrl } from "@/lib/amazon-search-url";
 import Image from "next/image";
@@ -823,14 +824,14 @@ const MOVED_TEXT: Record<Moved, string> = { size: "Moved to Other sizes by you",
 const overrideOf = (result: AmazonMatchRow, c: AmazonSearchCandidate) => ({ ...(savedOverrideOf(result, c) ?? {}), ...(result.overrides?.[candidateKeyOf(c)] ?? {}) });
 const isPriceOk = (result: AmazonMatchRow, c: AmazonSearchCandidate) => priceOk.has(priceOkKey(result, c));
 
-function listingProfit(result: AmazonMatchRow, candidate: AmazonSearchCandidate, sup: SupplierCost, s: ProfitSettings): ListingProfit {
+function listingProfit(result: AmazonMatchRow, candidate: AmazonSearchCandidate, sup: SupplierCost, s: ProfitSettings, atPrice?: number): ListingProfit { // atPrice: "what if it sells at" (Keepa's average)
   const o = overrideOf(result, candidate);
   // Units: yours (typed) > the AI title reader (high/medium confidence) > the rules / product page
   const amazonPack = o.units && o.units > 0 ? o.units : unitsOf(result, candidate);
   const preset = (o.preset as FeePreset | undefined) ?? (candidate.category ? presetFor(candidate.category) : s.preset);
   const feePct = o.feePct && o.feePct > 0 ? o.feePct : undefined; // your own % for this listing (owner, 27 Dec 2026)
   const presetFrom = feePct ? "your own fee for this listing" : o.preset ? "chosen by you" : candidate.category ? `Amazon category: ${candidate.category}` : "default (no category read yet)";
-  const listingPrice = o.price && o.price > 0 ? o.price : parsePounds(candidate.price);
+  const listingPrice = atPrice ?? (o.price && o.price > 0 ? o.price : parsePounds(candidate.price));
   // The SMALLER pack is costed (owner, 26 Dec 2026: "supplier will give me the packing they have and I'll sell what I want to
   // sell; the calculation goes with the smaller one using unit cost"). Amazon 3, supplier 12: a pack of 3 at the full Amazon
   // price. Amazon 12, supplier 6: a pack of 6 at half the Amazon price. It is one sale and one parcel: fees and VAT on
@@ -1453,6 +1454,7 @@ function OtherSizeRow({ o, result, sup, profit, onAdd, match, packCount, onZoom,
   const [preset, setPreset] = useState<FeePreset | undefined>(() => savedOverrides.get(`${eanDigits(result.ean)}|${o.asin}`)?.preset as FeePreset | undefined);
   const [feePct, setFeePct] = useState<number | undefined>(() => savedOverrides.get(`${eanDigits(result.ean)}|${o.asin}`)?.feePct);
   const [open, setOpen] = useState(false);
+  const [keepa, setKeepa] = useState(false);
   const [reading, setReading] = useState(false);
   const amazonSize = otherSizeText(o.title) || (amazonSizeText(o.title) !== "—" ? amazonSizeText(o.title) : "");
   const trial: AmazonSearchCandidate = { asin: o.asin, title: o.title, amazonTitle: o.title, imageUrl: o.image, productUrl: o.url, price: o.price,
@@ -1481,6 +1483,7 @@ function OtherSizeRow({ o, result, sup, profit, onAdd, match, packCount, onZoom,
         </div>
         <div className="pc-asin-line" onClick={(e) => e.stopPropagation()}>
           <AsinChip asin={o.asin} url={o.url || `https://www.amazon.co.uk/dp/${o.asin}`} />
+          <KeepaButton asin={o.asin} open={keepa} onToggle={() => setKeepa(!keepa)} />
           <SellerChip c={o} />
           {o.sellerChecked ? (
             <span className={`pc-chip ${o.brandOnPage && brandInTitle(brandOf(result), o.brandOnPage) ? "ok" : "warn"}`} title={`Brand on the Amazon page${o.soldBy ? ` · sold by ${o.soldBy}` : ""}`}><b>Brand</b> {o.brandOnPage || "—"}</span>
@@ -1512,6 +1515,7 @@ function OtherSizeRow({ o, result, sup, profit, onAdd, match, packCount, onZoom,
         ) : null}
       </div>
     </div>
+    {keepa ? <KeepaPanel asin={o.asin} price={k.listingPrice} netAt={(x) => listingProfit(trialResult, trial, sup, profit, x).calc?.net} /> : null}
     {open ? (
       <ComparisonDetail result={trialResult} candidate={trial} k={k} sup={sup} profit={profit}
         onOverride={(p) => { if ("units" in p) setUnits(p.units || 0); if ("price" in p) setPrice(p.price ?? NaN); if ("preset" in p) setPreset(p.preset); if ("feePct" in p) setFeePct(p.feePct); }}
@@ -1998,6 +2002,8 @@ function ProductCardView({
     .sort((a, b) => (listingSort === "profit" ? netOf(b[1]) - netOf(a[1]) : 0) || a[2] - b[2])
     .map(([c, k]) => [c, k] as const);
   const [zoom, setZoom] = useState<AmazonSearchCandidate | null>(null);
+  const [keepaOpen, setKeepaOpen] = useState<Set<string>>(new Set());
+  const toggleKeepa = (asin: string) => setKeepaOpen((cur) => { const n = new Set(cur); if (!n.delete(asin)) n.add(asin); return n; });
   const [readingPages, setReadingPages] = useState(false);
   const [brandBusy, setBrandBusy] = useState<Set<string>>(new Set());
   const [brandErrors, setBrandErrors] = useState<Record<string, string>>({});
@@ -2144,6 +2150,7 @@ function ProductCardView({
                       </div>
                       <div className="pc-asin-line">
                         <AsinChip asin={c.asin} url={`https://www.amazon.co.uk/dp/${c.asin}`} />
+                        <KeepaButton asin={c.asin} open={keepaOpen.has(c.asin)} onToggle={() => toggleKeepa(c.asin)} />
                         <SellerChip c={c} />
                         {onKeepListing ? (
                           <button type="button" className="pc-small-btn" onClick={() => onKeepListing(byBrand ? c.brandOnPage! : `asin ${c.asin}`)}
@@ -2152,6 +2159,7 @@ function ProductCardView({
                           </button>
                         ) : null}
                       </div>
+                      {keepaOpen.has(c.asin) ? <KeepaPanel asin={c.asin} price={k.listingPrice} /> : null}
                     </div>
                   </div>
                 );
@@ -2242,6 +2250,7 @@ function ProductCardView({
                     </div>
                     <div className="pc-asin-line" onClick={(e) => e.stopPropagation()}>
                       <AsinChip asin={candidate.asin} url={url} />
+                      <KeepaButton asin={candidate.asin} open={keepaOpen.has(candidate.asin)} onToggle={() => toggleKeepa(candidate.asin)} />
                       {candidate.sellerChecked ? <span className="pc-chip ok" title={`Brand on the Amazon page${candidate.soldBy ? ` · sold by ${candidate.soldBy}` : ""}`}><b>Brand</b> {candidate.brandOnPage || "—"}</span>
                         : <span className="pc-chip warn" title="The brand under the title on the Amazon page is read automatically after the search. Until then this listing is not counted or sent to the sheet.">
                           {fetching.has(candidate.asin) ? "Reading brand from the Amazon page…" : candidate.sellerError ? `Brand not read: ${candidate.sellerError}` : "Brand not checked yet"}
@@ -2295,6 +2304,7 @@ function ProductCardView({
                     )}
                   </div>
                 </div>
+                {keepaOpen.has(candidate.asin) ? <KeepaPanel asin={candidate.asin} price={k.listingPrice} netAt={(x) => listingProfit(result, candidate, sup, profit, x).calc?.net} /> : null}
                 {isOpen ? (
                   <ComparisonDetail result={result} candidate={candidate} k={k} sup={sup} profit={profit}
                     onOverride={(patch) => onOverride(key, patch)} onFetch={() => fetchDetails([candidate.asin])}

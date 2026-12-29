@@ -1,6 +1,6 @@
 # FinderApp: full specification (rebuild guide)
 
-Last updated 29 Dec 2026 (seller and Sold by Amazon, Shortlisted page, weight working; before: login, new database, photos at once, two tabs hidden, less Render bandwidth, suspicious profit limit, special fee, Amazon unit price). This is the single source for rebuilding FinderApp. It lists every rule the owner has set and how the app applies it. Where it disagrees with older sections of PROJECT_BRAIN.md, this file wins.
+Last updated 29 Dec 2026 (Keepa button, seller and Sold by Amazon, Shortlisted page, weight working; before: login, new database, photos at once, two tabs hidden, less Render bandwidth, suspicious profit limit, special fee, Amazon unit price). This is the single source for rebuilding FinderApp. It lists every rule the owner has set and how the app applies it. Where it disagrees with older sections of PROJECT_BRAIN.md, this file wins.
 
 ## 1. What it is, where it lives
 
@@ -15,6 +15,7 @@ Last updated 29 Dec 2026 (seller and Sold by Amazon, Shortlisted page, weight wo
   - `DATABASE_URL`, `SHEET_URL` (Apps Script web app), `SHEET_PIN`
   - `GEMINI_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` (optional)
   - `GEMINI_MODEL` (default gemini-3.5-flash-lite), `OPENAI_MODEL` (default gpt-6-luna), `CLAUDE_MODEL` (default claude-haiku-5-5), `AI_ORDER`
+  - `KEEPA_API_KEY` (Keepa button)
   - Keys are never pasted in chat.
 - **Working rules with the owner:**
   - Ask or suggest before building anything big.
@@ -213,6 +214,12 @@ Last updated 29 Dec 2026 (seller and Sold by Amazon, Shortlisted page, weight wo
 - **Jump to a product (26 Dec 2026):** one box for product number, supplier code, EAN (from 6 digits), title words or ASIN (from 5 characters), with a list of up to 8. An ASIN opens its tab and marks the listing. The two "Jump to last ..." buttons stay.
 - **Colours:** stripe on the left of each listing plus a label (PROFIT green, LOW PROFIT yellow, NOT PROFITABLE red).
 
+- **Keepa (29 Dec 2026, `src/app/api/keepa/route.ts`, `src/lib/keepa.ts`, `src/components/keepa-box.tsx`):** a "Keepa" button on every Amazon listing, in every tab, and on the Shortlisted page. Nothing is asked from Keepa until it is pressed (owner).
+  - Shows: bought in past month, sales rank (now, 90-day average), rank drops in 30 and 90 days, Buy Box price (now, 90-day average, lowest, highest), who has the Buy Box and Amazon's share of 90 days, Amazon's own offer and how often it was out of stock, new offers, this listing's price against the 90-day average, the gross profit if it sells at that average, and price and rank charts of 90 days. Information only: no tab, profit or label changes.
+  - The owner's plan is Keepa Pro: 1 token a minute, 60 at most. One listing costs 3 (1 + 2 for the Buy Box). An answer is kept 7 days for all users (table `keepa`) and opens without tokens ("Keepa ✓"); "Refresh" asks again.
+  - No tokens left: the button and the panel count down ("Shows in 2 min 05 s") and open by themselves. Several wait in the order they were pressed; "Cancel" gives up the place.
+  - Render env `KEEPA_API_KEY`. The key never reaches the browser or the log.
+
 ## 8. Supplier cost and photos
 
 - **Cost:** the file's cost column (pack or unit), else the Regal price list by EAN (`public/regal_costs.json`); the built-in Regal sheet is `public/regal_sheet.json`.
@@ -256,6 +263,7 @@ Last updated 29 Dec 2026 (seller and Sold by Amazon, Shortlisted page, weight wo
   | `products` | search register and results |
   | `listings` | product-page reads, 30 days |
   | `shortlist` / `shortlist_views` / `shortlist_events` | shortlisted products, who has seen them, their history |
+  | `keepa` | Keepa answers, one per ASIN, 7 days |
   | `ai_reads` / `ai_usage` | AI reads and usage |
   | `uploaded_files` | file list with progress and the last save position |
   | `offer_images` | photos from offer sheets |

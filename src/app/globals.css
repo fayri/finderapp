@@ -3035,3 +3035,30 @@ a.row-note { display: inline-flex; align-items: center; gap: 2px; font-size: 11p
 .sl-info .sl-amazon { color: #9a3412; }
 .pc-only-note { margin: 0 0 10px; font-size: 13px; color: #475569; }
 .side-static .pc-seg-full button { flex: 1 1 auto; padding: 6px 8px; white-space: nowrap; }
+
+/* Keepa (owner, 29 Dec 2026) */
+.kp-btn { padding: 4px 10px; font: inherit; font-size: 12px; font-weight: 700; color: #4338ca; background: #fff; border: 1px solid #a5b4fc; border-radius: 8px; cursor: pointer; font-variant-numeric: tabular-nums; }
+.kp-btn.is-kept { color: #166534; border-color: #86efac; }
+.kp-panel { flex-basis: 100%; padding: 12px 16px; font-size: 13px; background: #f8fafc; border-top: 1px solid #e2e8f0; cursor: default; }
+.kp-panel p { margin: 0 0 8px; }
+.kp-wait { padding: 9px 12px; background: #fef3c7; border-radius: 8px; font-variant-numeric: tabular-nums; }
+.kp-panel .pc-linkbtn { font-size: inherit; }
+.kp-error { padding: 9px 12px; font-weight: 600; color: #991b1b; background: #fee2e2; border-radius: 8px; }
+.kp-muted, .kp-panel .kp-foot { color: #64748b; }
+.kp-panel .kp-foot { margin: 8px 0 0; font-size: 12px; }
+.kp-facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 10px 16px; margin: 0; }
+.kp-facts div { min-width: 0; }
+.kp-facts dt { font-size: 12px; color: #64748b; }
+.kp-facts dd { margin: 0; font-size: 15px; font-weight: 700; overflow-wrap: anywhere; }
+.kp-facts small { display: block; font-size: 12px; font-weight: 400; color: #475569; }
+.kp-facts .kp-amazon { color: #9a3412; }
+.kp-facts .kp-good { color: #15803d; }
+.kp-facts .kp-bad { color: #b91c1c; }
+.kp-charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(270px, 1fr)); gap: 14px 24px; margin-top: 12px; }
+.kp-chart { min-width: 0; margin: 0; }
+.kp-chart figcaption { display: flex; flex-wrap: wrap; gap: 2px 12px; font-size: 12px; }
+.kp-chart figcaption i { display: inline-block; width: 12px; height: 3px; margin-right: 5px; vertical-align: middle; }
+.kp-plot { display: flex; gap: 6px; margin-top: 4px; }
+.kp-plot svg { flex: 1; min-width: 0; height: 110px; background: #fff; border: 1px solid #e2e8f0; border-radius: 6px; }
+.kp-scale { display: flex; flex-direction: column; justify-content: space-between; width: 58px; font-size: 11px; text-align: right; color: #64748b; font-variant-numeric: tabular-nums; }
+.kp-days { display: flex; justify-content: space-between; padding-left: 64px; font-size: 11px; color: #64748b; }

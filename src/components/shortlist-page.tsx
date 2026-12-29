@@ -3,6 +3,7 @@
 // the server (api/shortlist); the page only hides what a user can't do anyway.
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { KeepaButton, KeepaPanel } from "@/components/keepa-box";
 import { ToolNavigation } from "@/components/tool-navigation";
 import { isAmazonSeller } from "@/lib/private-label";
 
@@ -60,7 +61,7 @@ function Details({ id }: { id: number }) {
 }
 
 function Card({ item, onDone, onSeen }: { item: Item; onDone: (text: string, warn?: string) => void; onSeen: (id: number) => void }) {
-  const [open, setOpen] = useState(false), [ask, setAsk] = useState<"" | "reject" | "remove">(""), [reason, setReason] = useState("");
+  const [open, setOpen] = useState(false), [keepa, setKeepa] = useState(false), [ask, setAsk] = useState<"" | "reject" | "remove">(""), [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false), [error, setError] = useState("");
   const ref = useRef<HTMLElement>(null);
   const s = item.data.supplier ?? {}, a = item.data.amazon ?? {}, c = item.data.calc ?? {}, name = s.title || a.title || item.asin;
@@ -107,6 +108,7 @@ function Card({ item, onDone, onSeen }: { item: Item; onDone: (text: string, war
           {item.sheet === "failed" || item.sheet === "" ? <span className="sl-before"> Not in the Google Sheet. <button type="button" className="sl-link" disabled={busy} onClick={() => void run({ action: "sheet" }, "Saved in the Google Sheet.")}>Send again</button></span> : null}
         </p>
         <div className="sl-actions">
+          <KeepaButton asin={item.asin} open={keepa} onToggle={() => setKeepa(!keepa)} />
           <button type="button" className="sl-btn" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? "Hide details" : "Details"}</button>
           {item.status === "shortlisted" && !item.mine ? (
             <>
@@ -131,6 +133,7 @@ function Card({ item, onDone, onSeen }: { item: Item; onDone: (text: string, war
         </div>
       ) : null}
       {error ? <p className="sl-error" role="alert">{error}</p> : null}
+      {keepa ? <KeepaPanel asin={item.asin} price={a.price} /> : null}
       {open ? <Details id={item.id} /> : null}
     </article>
   );
