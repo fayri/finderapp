@@ -1,6 +1,6 @@
 # FinderApp: full specification (rebuild guide)
 
-Last updated 28 Dec 2026 (login, new database, photos at once, two tabs hidden, less Render bandwidth, suspicious profit limit, special fee, Amazon unit price). This is the single source for rebuilding FinderApp. It lists every rule the owner has set and how the app applies it. Where it disagrees with older sections of PROJECT_BRAIN.md, this file wins.
+Last updated 29 Dec 2026 (seller and Sold by Amazon, Shortlisted page, weight working; before: login, new database, photos at once, two tabs hidden, less Render bandwidth, suspicious profit limit, special fee, Amazon unit price). This is the single source for rebuilding FinderApp. It lists every rule the owner has set and how the app applies it. Where it disagrees with older sections of PROJECT_BRAIN.md, this file wins.
 
 ## 1. What it is, where it lives
 
@@ -206,7 +206,8 @@ Last updated 28 Dec 2026 (login, new database, photos at once, two tabs hidden, 
   - **Rule for every tab:** its number is counted with the same test that fills the list.
   - **Low profit:** £0 to £0.50, yellow.
   - **Not profitable:** red.
-  - **All**, **Private label**, **Other variants**, **Other sizes**.
+  - **All**, **Sold by Amazon**, **Private label**, **Other variants**, **Other sizes**.
+  - **Seller and Sold by Amazon (29 Dec 2026):** every listing whose Amazon page was read shows "Seller <name>" (the main offer's seller, with the number of offers), orange when it is Amazon itself; also in the side-by-side table, on the Shortlisted page and in the CSV ("Sold by", "New offers", last columns). The tab "Sold by Amazon" lists the matches Amazon itself sells; they stay in Profitable, All and the others too, and profit does not change. In the left panel "Sold by Amazon (N)" lists only the products that have such a match; jumping to another product goes back to All. A shop with Amazon inside its name is not Amazon.
   - **Suspicious profit, price not marked OK (`price_checks`):** from the "Suspicious from £" amount in Settings (27 Dec 2026; default £3, 0 = never; kept in the browser like the other profit settings); listed in the Profitable tab (26 Dec 2026; before, under Not profitable) with the same amber amount, red stripe, "CHECK THE PRICE" label and "Price is OK" button. Counted in "+ N to check", never as profitable until the price is marked OK.
 - **Order of the products (26 Dec 2026):** "As in the file", "Profitable first, then the others" or "Highest profit first". Groups: profitable, to check (price or brand), low profit, the rest, not searched. Product numbers stay the file's. The order is taken when chosen, when a file has finished loading and with "Sort again", never while working, so no card moves away. Remembered per browser. On a big file every product's profit is worked out first ("Sorting…" shows meanwhile, about 10 seconds for 1,663 products with 14 listings each); photos, weights and prices that arrive never start that work again, and only the order picked last is applied.
 - **Jump to a product (26 Dec 2026):** one box for product number, supplier code, EAN (from 6 digits), title words or ASIN (from 5 characters), with a list of up to 8. An ASIN opens its tab and marks the listing. The two "Jump to last ..." buttons stay.
@@ -282,7 +283,7 @@ Last updated 28 Dec 2026 (login, new database, photos at once, two tabs hidden, 
 
 - **Left panel:**
   - supplier file box, Columns, Search options (From–to, fresh, refresh), Start/Stop
-  - "Matches in every product" (Profitable | All)
+  - "Matches in every product" (Profitable | All | Sold by Amazon)
   - Shortlist, Google Sheet, Download ticked
   - More (search one product, results files)
   - at the end, one-line status: AI is paused / AI reading · n of N, product pages reading, AI today
@@ -294,7 +295,7 @@ Last updated 28 Dec 2026 (login, new database, photos at once, two tabs hidden, 
   - **Left:** supplier photo, title, size, pack, pack price, unit cost, weight, brand, EAN; cost source; Regal / Amazon search links.
   - **Right:** the listings.
 - **Listing row:**
-  - **Left:** title with matched words highlighted; chips Size ✎ / Pack ✎ / Price / Fee / Sales; then ASIN + Copy + Product page + Price history (Keepa), Brand, title-word chips.
+  - **Left:** title with matched words highlighted; chips Size ✎ / Pack ✎ / Price / Fee / Sales; then ASIN + Copy + Product page + Price history (Keepa), Brand, Seller, title-word chips.
   - **Right:** "Move to…" dropdown level with the title, then the profit with its label on one line, then "per unit/pack · margin · ROI".
   - Click a row for the side-by-side comparison, the cost breakdown and editable price / pieces / fee.
 

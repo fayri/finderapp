@@ -3031,3 +3031,7 @@ a.row-note { display: inline-flex; align-items: center; gap: 2px; font-size: 11p
   .sl-photo img { max-height: 56px; }
   .sl-info { grid-column: 1 / -1; grid-row: 2; }
 }
+.pc-chip.pc-amazon-sells { background: #ffedd5; color: #9a3412; font-weight: 700; }
+.sl-info .sl-amazon { color: #9a3412; }
+.pc-only-note { margin: 0 0 10px; font-size: 13px; color: #475569; }
+.side-static .pc-seg-full button { flex: 1 1 auto; padding: 6px 8px; white-space: nowrap; }

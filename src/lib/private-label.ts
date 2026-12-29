@@ -77,3 +77,9 @@ export function privateLabelReason(c: AmazonSearchCandidate, supplierBrand: stri
   if (c.offers === 1 && sb && !sb.includes("amazon") && b && (sameBrand(c.soldBy, supplierBrand) || sameBrand(supplierBrand, c.soldBy) || sb.startsWith(b))) return `Only the brand owner sells it (${c.soldBy})`;
   return "";
 }
+
+// The seller's name as the Amazon page gives it: "Dispatched from and sold by Amazon." -> "Amazon"
+export const sellerName = (soldBy: string | undefined) => (soldBy || "").replace(/^(?:(?:dispatche[ds]|ships|shipped) from and )?(?:sold|dispatched) by\s*/i, "").replace(/\s+and (?:fulfilled|dispatched) by.*$/i, "").replace(/\.$/, "").trim();
+// Amazon itself: "Amazon", "Amazon.co.uk", "Amazon EU S.a.r.L.", "Amazon Resale"; not a shop that has Amazon in its name
+export const isAmazonSeller = (soldBy: string | undefined) => /^amazon(?:\.co\.uk|\.com|\.de)?(?:\s+(?:eu|uk|us|global|export|resale|warehouse)\b.*)?$/i.test(sellerName(soldBy));
+export const soldByAmazon = (c: { sellerChecked?: boolean; soldBy?: string }) => !!c.sellerChecked && isAmazonSeller(c.soldBy);
