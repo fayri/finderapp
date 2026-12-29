@@ -1007,7 +1007,8 @@ function sheetRowsFor(results: AmazonMatchRow[], source: ParsedSource | null, s:
 type ShortlistMark = { status: string; by: string; mine: boolean; decided: string; reason: string; at: number };
 type ShortlistEntry = { key: string; title: string; sheetRow: SheetRow; data: Record<string, unknown> };
 const shortlistKey = (r: AmazonMatchRow, asin: string) => `${eanDigits(realEan(r.ean)) || `${r.title}|${r.size || ""}`.toUpperCase().replace(/\s+/g, " ").trim()}|${asin}`;
-function shortlistEntries(results: AmazonMatchRow[], source: ParsedSource | null, s: ProfitSettings, regal: RegalCosts, regalSheet: RegalSheet | null, fileName: string, offers: boolean, host: string, codeOf: (row: number) => string): ShortlistEntry[] {
+function shortlistEntries(results: AmazonMatchRow[], source: ParsedSource | null, s: ProfitSettings, regal: RegalCosts, regalSheet: RegalSheet | null, fileName: string, offers: boolean, host: string, codeOf: (row: number) => string, noOf: (row: number) => number): ShortlistEntry[] {
+  const serialAt = (source?.headers ?? []).findIndex((h) => /^(?:#|index|(?:s|sr|sl|serial)\.?\s*(?:no|num|number|#)?\.?)$/i.test(h.trim())); // the sheet's own serial number column
   const seen = new Set<string>();
   return results.flatMap((r) => {
     if (!r.selectedCandidateKeys?.length) return [];
@@ -1018,7 +1019,7 @@ function shortlistEntries(results: AmazonMatchRow[], source: ParsedSource | null
       seen.add(key);
       const k = listingProfit(r, c, sup, s), title = c.amazonTitle || c.title, early = readyPhotos.get(r.key), o = overrideOf(r, c), x = k.calc;
       return [{ key, title: r.title, sheetRow, data: {
-        supplier: { name: host || fileName, file: fileName, code: codeOf(r.rowNumber), ean: r.ean, title: r.title, size: r.size, pack: sup.pack, packPrice: sup.packPrice, unit: sup.unit, kg: sup.unitKg ?? null, brand: brandOf(r),
+        supplier: { name: host || fileName, file: fileName, code: codeOf(r.rowNumber), no: noOf(r.rowNumber), serial: serialAt >= 0 ? String(fileRow?.[serialAt] ?? "").trim() : "", ean: r.ean, title: r.title, size: r.size, pack: sup.pack, packPrice: sup.packPrice, unit: sup.unit, kg: sup.unitKg ?? null, brand: brandOf(r),
           photo: photoOf(r), photoPage: r.supplierPage || early?.page || "" },
         amazon: { asin: c.asin, title, url: `https://www.amazon.co.uk/dp/${c.asin}`, image: largeAmazonImage(c) || c.imageUrl, brand: c.brandOnPage || "", soldBy: c.soldBy || "", offers: c.offers ?? null, category: c.category || "", price: k.listingPrice,
           buyBox: c.buyBox || "", bought: c.bought || "", size: o.sizeText || c.sizeFrom || (k.per > 1 ? measureText(title) || "single" : k.amazonPack > 1 && packsOfSupplierCount(title, supplierCount(r.size || "")) > 0 ? r.size : amazonSizeText(title) !== "—" ? amazonSizeText(title) : multipackOf(r.size || "") ? `${k.amazonPack} × your ${r.size}` : isSingleSize(r.size) ? "single item" : "not in title"), pack: piecesText(k.amazonPack, k.per) },
@@ -5099,7 +5100,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
               </div>
               <span className="side-muted">{results.filter((r, i) => r.status !== "pending" && profitableFlags[i]).length} of {results.length} products have a profitable match ({gbp(minProfitOf(profitSettings))}+ gross profit)</span>
               <strong className="side-label">Shortlist</strong>
-              <SheetSaver entries={() => shortlistEntries(results, source, profitSettings, regalCosts, regalSheet, uploadedFile?.name || source?.fileName || "", offers, offers ? siteHost(supplierSite) : "", supplierCodeOf)}
+              <SheetSaver entries={() => shortlistEntries(results, source, profitSettings, regalCosts, regalSheet, uploadedFile?.name || source?.fileName || "", offers, offers ? siteHost(supplierSite) : "", supplierCodeOf, (row) => filePosition.get(row) ?? row)}
                 marks={shortMarks} onShortlisted={loadShortMarks} savedKeys={savedKeys} onSaved={(keys) => { markSaved(keys); noteReviewed(keys); }}
                 anyTicked={results.some((r) => !!r.selectedCandidateKeys?.length)} onClearTicks={clearTicks} onDone={untick}
                 onRemoved={unmarkSaved} scriptOld={sheetScriptOld} updateReady={sheetUpdateReady}

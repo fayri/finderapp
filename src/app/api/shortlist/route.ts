@@ -5,7 +5,7 @@
 //   - everything is saved here first, then in the Google Sheet as a backup. A sheet that fails loses nothing: "Send again".
 //   GET ?keys=1                                              -> {ok, me, items:[{key, status, by, mine, reason, at}]}  (marks for the offer page)
 //   GET ?id=                                                 -> {ok, row, lines, amazon, events}  (one product in full)
-//   GET ?status=&user=&supplier=&from=&to=&q=&page=          -> {ok, me, items, counts, total, users, suppliers}
+//   GET ?status=&user=&supplier=&from=&to=&q=&by=&page=      -> {ok, me, items, counts, total, users, suppliers}
 //   POST {action:"add", items:[{key, sheetRow, data}], pin?} -> {ok, added, already:[{key, status, by}], sheet}
 //   POST {action:"decide", id, decision:"accepted"|"rejected", reason?} / {action:"undo", id} / {action:"remove", id, pin?}
 //   POST {action:"seen", ids} / {action:"sheet", id, pin?}
@@ -46,11 +46,19 @@ export async function GET(req: Request) {
     const status = ["shortlisted", "accepted", "rejected"].includes(p.get("status") || "") ? p.get("status")! : "";
     const user = Math.floor(Number(p.get("user"))) || 0, supplier = str(p.get("supplier"), 200), page = Math.max(0, Math.floor(Number(p.get("page"))) || 0);
     const day = (v: string | null) => (/^\d{4}-\d{2}-\d{2}$/.test(v || "") ? v! : null), from = day(p.get("from")), to = day(p.get("to"));
-    const words = str(p.get("q"), 200).toLowerCase().split(/\s+/).filter(Boolean).map((w) => `%${w.replace(/[\\%_]/g, "\\$&")}%`);
+    // Search (owner, 29 Dec 2026): everywhere, or in one thing only: title, ASIN, EAN, supplier code, number in the sheet
+    const text = str(p.get("q"), 200).trim().toLowerCase(), tight = text.replace(/\s+/g, ""), like = (w: string) => `%${w.replace(/[\\%_]/g, "\\$&")}%`;
+    // a short number typed alone is a number in the sheet, a code or a number in the title: every EAN would contain it
+    const by = !text ? "" : ["title", "asin", "ean", "code", "no"].includes(p.get("by") || "") ? p.get("by")! : /^\d{1,5}$/.test(text) ? "number" : "all";
+    const words = text.split(/\s+/).filter(Boolean).map(like), num = tight.replace(/^#/, ""), part = like(tight), ean = like(tight.replace(/^0+(?=\d)/, "")), whole = `(^|[^0-9.])${/^\d{1,5}$/.test(text) ? text : "x"}([^0-9.]|$)`;
     const rows = (await q`with hit as (
         select s.* from finder.shortlist s where s.status <> 'removed' and (${user} = 0 or s.added_by = ${user} or s.decided_by = ${user}) and (${supplier} = '' or s.supplier = ${supplier})
           and (${from}::date is null or (s.added_at at time zone 'Europe/London')::date >= ${from}::date) and (${to}::date is null or (s.added_at at time zone 'Europe/London')::date <= ${to}::date)
-          and s.search like all (${words}::text[])),
+          and case ${by}::text when '' then true when 'all' then s.search like all (${words}::text[])
+            when 'title' then lower(s.title || ' ' || coalesce(s.data->'amazon'->>'title', '')) like all (${words}::text[])
+            when 'asin' then lower(s.asin) like ${part} when 'ean' then s.ean like ${ean} when 'code' then lower(coalesce(s.data->'supplier'->>'code', '')) like ${part}
+            when 'no' then ${num} in (s.data->'supplier'->>'no', lower(s.data->'supplier'->>'serial'))
+            else ${num} in (s.data->'supplier'->>'no', lower(s.data->'supplier'->>'serial'), lower(s.data->'supplier'->>'code')) or lower(s.title || ' ' || coalesce(s.data->'amazon'->>'title', '')) ~ ${whole} end),
       n as (select count(*) filter (where status = 'shortlisted')::int as waiting, count(*) filter (where status = 'accepted')::int as accepted, count(*) filter (where status = 'rejected')::int as rejected from hit),
       show as (select * from hit where ${status} = '' or status = ${status} order by added_at desc, id desc limit ${PAGE} offset ${page * PAGE})
       select n.*, s.id, s.item_key, s.asin, s.ean, s.status, s.added_by, s.added_at, s.decided_by, s.decided_at, s.reason, s.sheet_state, s.data - 'row' - 'lines' as data, a.name as by, d.name as decided,

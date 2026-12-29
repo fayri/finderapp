@@ -38,7 +38,7 @@ Last updated 28 Dec 2026 (login, new database, photos at once, two tabs hidden, 
   - Only the one who shortlisted it can remove it, only while it waits and no other user has seen it (its card was on his screen for a second).
   - A rejected product can be shortlisted again: a new line, with "Rejected before by …". The old decision stays. A product that waits or is accepted can't be shortlisted twice: the message says who did it.
   - A product is one EAN + ASIN. Saved as it was that day: every column of the supplier's sheet, the Amazon details, both photo links and the full calculation. Later price or settings changes don't change it.
-  - Filters: status, user (shortlisted or decided by), supplier, dates, search in title, code, EAN, ASIN and brand. 30 a page; it refreshes every minute.
+  - Filters: status, user (shortlisted or decided by), supplier, dates, search box with "Search in": everything, product title, ASIN, EAN, supplier code or number in sheet. The number in sheet is the product number of the offers page, or the sheet's own serial column (S.No, Sr, Serial, #). A number of 1 to 5 digits typed under "everything" is looked for as sheet number, code or a number in the title, never inside EANs. 30 a page; it refreshes every minute.
   - The offers page marks such a listing Listed, Accepted or Rejected.
   - The rules are kept by the server (`src/app/api/shortlist/route.ts`), tables `shortlist`, `shortlist_views`, `shortlist_events`. Sending products to the other application: on hold (owner).
 

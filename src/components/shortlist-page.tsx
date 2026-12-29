@@ -11,7 +11,7 @@ type Item = {
   id: number; asin: string; ean: string; status: Status; by: string; mine: boolean; at: number; decided: string; decidedByMe: boolean; decidedAt: number; reason: string; seen: boolean; sheet: string;
   before: { by: string; reason: string; at: string } | null;
   data: {
-    supplier?: { name?: string; file?: string; code?: string; ean?: string; title?: string; size?: string; pack?: number; packPrice?: number; unit?: number; kg?: Num; photo?: string; photoPage?: string };
+    supplier?: { name?: string; file?: string; code?: string; no?: number; serial?: string; ean?: string; title?: string; size?: string; pack?: number; packPrice?: number; unit?: number; kg?: Num; photo?: string; photoPage?: string };
     amazon?: { title?: string; url?: string; image?: string; brand?: string; category?: string; price?: number; size?: string; pack?: string; soldBy?: string; offers?: Num; bought?: string };
     calc?: { pack?: string; net?: number; margin?: number; roi?: number };
   };
@@ -88,7 +88,7 @@ function Card({ item, onDone, onSeen }: { item: Item; onDone: (text: string, war
           <h2>{name}</h2>
           <a href={a.url || `https://www.amazon.co.uk/dp/${item.asin}`} target="_blank" rel="noreferrer">{a.title || item.asin} ↗</a>
           <dl>
-            <div><dt>Supplier</dt><dd>Size {s.size || "—"} · Pack {s.pack ?? "—"} · {gbp(s.packPrice)}{s.code ? ` · Code ${s.code}` : ""}{item.ean ? ` · EAN ${item.ean}` : ""}</dd></div>
+            <div><dt>Supplier</dt><dd>{s.serial || s.no ? `No ${s.serial || s.no} · ` : ""}Size {s.size || "—"} · Pack {s.pack ?? "—"} · {gbp(s.packPrice)}{s.code ? ` · Code ${s.code}` : ""}{item.ean ? ` · EAN ${item.ean}` : ""}</dd></div>
             <div><dt>Amazon</dt><dd>Size {a.size || "—"} · Pack {a.pack || "—"} · {gbp(a.price)} · {item.asin}{a.brand ? ` · ${a.brand}` : ""}</dd></div>
           </dl>
         </div>
@@ -135,9 +135,11 @@ function Card({ item, onDone, onSeen }: { item: Item; onDone: (text: string, war
   );
 }
 
+const SEARCH_IN: Array<[string, string, string]> = [["", "Everything", "title, EAN, ASIN, code, number in sheet"], ["title", "Product title", "words of the title"], ["asin", "ASIN", "B0…"], ["ean", "EAN", "all or part of the EAN"],
+  ["code", "Supplier code", "all or part of the code"], ["no", "Number in sheet", "e.g. 25"]];
 const TABS: Array<[Status | "", string]> = [["shortlisted", "Waiting"], ["accepted", "Accepted"], ["rejected", "Rejected"], ["", "All"]];
 export function ShortlistPage({ buildVersion }: { buildVersion: string }) {
-  const [filter, setFilter] = useState({ status: "shortlisted" as Status | "", user: "", supplier: "", from: "", to: "", q: "" });
+  const [filter, setFilter] = useState({ status: "shortlisted" as Status | "", user: "", supplier: "", from: "", to: "", q: "", by: "" });
   const [typed, setTyped] = useState(""), [page, setPage] = useState(0);
   const [list, setList] = useState<List | null>(null), [error, setError] = useState(""), [note, setNote] = useState<{ text: string; warn?: string } | null>(null);
   const asked = useRef(0);
@@ -172,12 +174,13 @@ export function ShortlistPage({ buildVersion }: { buildVersion: string }) {
         <h1>Shortlisted products</h1>
         <div className="sl-tabs" role="group" aria-label="Status">{TABS.map(([s, label]) => <button key={label} type="button" aria-pressed={filter.status === s} onClick={() => set({ status: s })}>{label} ({count(s)})</button>)}</div>
         <div className="sl-filters">
-          <label className="is-wide">Search<input type="search" value={typed} onChange={(e) => setTyped(e.target.value)} placeholder="title, code, EAN, ASIN or brand" /></label>
+          <label>Search in<select value={filter.by} onChange={(e) => set({ by: e.target.value })}>{SEARCH_IN.map(([v, label]) => <option key={v} value={v}>{label}</option>)}</select></label>
+          <label className="is-wide">Search<input type="search" value={typed} onChange={(e) => setTyped(e.target.value)} placeholder={SEARCH_IN.find(([v]) => v === filter.by)?.[2]} /></label>
           <label>User<select value={filter.user} onChange={(e) => set({ user: e.target.value })}><option value="">Everyone</option>{list?.users.map((u) => <option key={u.id} value={u.id}>{u.id === list.me.id ? `${u.name} (you)` : u.name}</option>)}</select></label>
           <label>Supplier<select value={filter.supplier} onChange={(e) => set({ supplier: e.target.value })}><option value="">All</option>{list?.suppliers.map((x) => <option key={x}>{x}</option>)}</select></label>
           <label>From<input type="date" value={filter.from} max={filter.to || undefined} onChange={(e) => set({ from: e.target.value })} /></label>
           <label>To<input type="date" value={filter.to} min={filter.from || undefined} onChange={(e) => set({ to: e.target.value })} /></label>
-          {filtered ? <button type="button" className="sl-btn" onClick={() => { setTyped(""); set({ user: "", supplier: "", from: "", to: "", q: "" }); }}>Clear filters</button> : null}
+          {filtered ? <button type="button" className="sl-btn" onClick={() => { setTyped(""); set({ user: "", supplier: "", from: "", to: "", q: "", by: "" }); }}>Clear filters</button> : null}
         </div>
         {note ? <p className="sl-note" role="status">{note.text}{note.warn ? <b> {note.warn}</b> : null}</p> : null}
         {error ? <p className="sl-error" role="alert">{error}</p> : null}
