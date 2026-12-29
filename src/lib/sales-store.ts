@@ -4,7 +4,7 @@
 // (1 token a listing). Amazon shows no label on slow sellers: then the rank drops of 30 days are the estimate.
 import { useSyncExternalStore } from "react";
 
-export type Sale = { sold: number | null; drops: number | null; rank: number | null; from: "amazon" | "keepa"; soldFrom: "amazon" | "keepa"; at: number };
+export type Sale = { amazon: number | null; keepa: { sold: number | null; drops: number | null; rank: number | null } | null; at: number }; // amazon = product page; keepa null = not asked
 export type SalesNote = { total: number; known: number; left: number; rate: number; tokens: number | null; error: string; paused: boolean };
 const sales = new Map<string, Sale>(), listeners = new Set<() => void>();
 let version = 0;
@@ -15,12 +15,13 @@ export const useSale = (asin: string) => useSyncExternalStore(subscribe, () => s
 /** Changes whenever a number comes in */
 export const useSalesVersion = () => useSyncExternalStore(subscribe, () => version, () => 0);
 /** The same for a few listings: a card is only drawn again for its own */
-export const useSalesOf = (asins: string[]) => useSyncExternalStore(subscribe, () => asins.map((a) => { const s = sales.get(a); return s ? `${s.sold}/${s.drops}/${s.from}` : ""; }).join("|"), () => "");
+export const useSalesOf = (asins: string[]) => useSyncExternalStore(subscribe, () => asins.map((a) => { const s = sales.get(a); return s ? `${s.amazon}/${s.keepa ? `${s.keepa.sold}/${s.keepa.drops}` : ""}` : ""; }).join("|"), () => "");
 /** n = Amazon's number a month (null: Amazon shows none); known = asked, so null means slow */
 export function saleNumber(asin: string, label: string | undefined): { n: number | null; known: boolean } {
   const own = boughtNumber(label), s = sales.get(asin);
   if (own !== null) return { n: /week/i.test(label || "") ? own * 4 : own, known: true };
-  return { n: s?.sold ?? null, known: !!s && (!!s.sold || s.from === "keepa") };
+  const n = s?.amazon ?? s?.keepa?.sold ?? null;
+  return { n, known: n !== null || !!s?.keepa };
 }
 
 /** "1.5K+ bought in past month" -> 1500 */
@@ -31,22 +32,35 @@ export function boughtNumber(label: string | undefined): number | null {
   return Number.isFinite(n) ? Math.round(n) : null;
 }
 const int = (n: number) => n.toLocaleString("en-GB");
-/** What the listing shows, always with where it is from (owner, 29 Dec 2026). sure = Amazon's number; else an estimate, or nothing known */
-export function saleText(label: string | undefined, s: Sale | undefined): { text: string; sure: boolean; why: string } | null {
+export const hasAmazonNumber = (asin: string, label: string | undefined) => boughtNumber(label) !== null || !!sales.get(asin)?.amazon;
+export type SaleText = { text: string; sure: boolean; why: string };
+/** Amazon's own number, read on Amazon by us */
+export function amazonText(label: string | undefined, s: Sale | undefined): SaleText | null {
   const own = boughtNumber(label);
-  if (own !== null) return /week/i.test(label || "") ? { text: `${int(own)}+ a week · Amazon`, sure: true, why: "Amazon's own label on the search page" } : { text: `${int(own)}+ a month · Amazon`, sure: true, why: "Amazon's own label on the search page" };
-  if (s?.sold) return { text: `${int(s.sold)}+ a month · ${s.soldFrom === "keepa" ? "Keepa" : "Amazon"}`, sure: true, why: s.soldFrom === "keepa" ? "Amazon's “bought in past month”, from Keepa" : "Amazon's own label on the product page" };
-  if (typeof s?.drops === "number") return { text: `about ${int(s.drops)} a month · Keepa estimate`, sure: false, why: `An estimate: Amazon shows no number for this listing (usually under 50 a month). Its sales rank improved ${int(s.drops)} time${s.drops === 1 ? "" : "s"} in 30 days, usually one sale or more each` };
-  return s?.from === "keepa" ? { text: "no data · Keepa", sure: false, why: "Amazon shows no number and Keepa has no sales rank for this listing" } : null;
+  if (own !== null) return { text: `${int(own)}+ a ${/week/i.test(label || "") ? "week" : "month"}`, sure: true, why: "“Bought in past month” on Amazon's search page: at least this many" };
+  return s?.amazon ? { text: `${int(s.amazon)}+ a month`, sure: true, why: "“Bought in past month” on Amazon's product page: at least this many" } : null;
 }
-export const saleTextOf = (asin: string, label: string | undefined) => { const t = saleText(label, sales.get(asin)); return t && !t.text.startsWith("no data") ? t.text : ""; };
-const done = (a: string) => { const s = sales.get(a); return !!s && (s.from === "keepa" || !!s.sold); };
+/** What Keepa says; null = not asked yet */
+export function keepaText(s: Sale | undefined): SaleText | null {
+  const k = s?.keepa;
+  if (!k) return null;
+  const drops = typeof k.drops === "number" ? `Its sales rank improved ${int(k.drops)} time${k.drops === 1 ? "" : "s"} in 30 days` : "";
+  if (k.sold) return { text: `${int(k.sold)}+ a month${drops ? ` · ${int(k.drops!)} rank drop${k.drops === 1 ? "" : "s"}` : ""}`, sure: true, why: `From Keepa: at least ${int(k.sold)} bought in the past month. ${drops}${drops ? ", usually one sale or more each" : ""}` };
+  if (drops) return { text: `about ${int(k.drops!)} a month (estimate)`, sure: false, why: `From Keepa, an estimate: there is no “bought in past month” number (usually under 50 a month). ${drops}, usually one sale or more each` };
+  return { text: "no data", sure: false, why: "Keepa has no sales number and no sales rank for this listing" };
+}
+/** One line for the Shortlisted page and the CSV: "100+ a month · Amazon; 100+ a month · 9 rank drops · Keepa" */
+export const saleTextOf = (asin: string, label: string | undefined) => {
+  const s = sales.get(asin), a = amazonText(label, s), k = keepaText(s);
+  return [a ? `${a.text} · Amazon` : "", k && k.text !== "no data" ? `${k.text} · Keepa` : ""].filter(Boolean).join("; ");
+};
+const done = (a: string) => !!sales.get(a)?.keepa;
 
 const post = (body: Record<string, unknown>) => fetch("/api/keepa", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }).then((r) => r.json()).catch(() => ({ ok: false, error: "" }));
-type Row = [number | null, number | null, number | null, 0 | 1, number, 0 | 1];
+type Row = [number | null, number | null, number | null, 0 | 1, number, number | null];
 function take(rows: Record<string, Row> | undefined) {
   const list = Object.entries(rows ?? {});
-  for (const [a, [sold, drops, rank, keepa, at, amazon]] of list) sales.set(a, { sold, drops, rank, from: keepa ? "keepa" : "amazon", soldFrom: amazon ? "amazon" : "keepa", at });
+  for (const [a, [sold, drops, rank, asked, at, amazon]] of list) sales.set(a, { amazon, keepa: asked ? { sold, drops, rank } : null, at });
   if (list.length) tell();
 }
 const looked = new Set<string>();
@@ -63,7 +77,7 @@ export async function knownSales(asins: string[]) {
 export function seenOnAmazon(labels: Record<string, string>) {
   const items = Object.fromEntries(Object.entries(labels).map(([a, l]) => [a, boughtNumber(l)]));
   if (!Object.keys(items).length) return;
-  for (const [a, sold] of Object.entries(items)) { const old = sales.get(a); sales.set(a, { sold, drops: old?.drops ?? null, rank: old?.rank ?? null, from: old?.from === "keepa" && old.drops !== null ? "keepa" : "amazon", soldFrom: "amazon", at: Date.now() }); }
+  for (const [a, amazon] of Object.entries(items)) sales.set(a, { amazon, keepa: sales.get(a)?.keepa ?? null, at: Date.now() });
   tell();
   void post({ action: "seen", items });
 }

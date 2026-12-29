@@ -5,7 +5,7 @@
 //   POST {action:"get", asin, fresh?}  -> {ok, data, at, tokens} or {ok, wait: seconds, ahead, tokens}
 //   POST {action:"cancel", asin}       -> {ok}
 // Monthly sales of all matches (owner, 29 Dec 2026), 1 token each without the Buy Box, up to 100 in one request:
-//   POST {action:"sales", asins, fill?} -> {ok, sales:{ASIN:[sold, drops in 30 days, rank, 1 = asked Keepa, time, 1 = sold read on Amazon]}, tokens, rate}
+//   POST {action:"sales", asins, fill?} -> {ok, sales:{ASIN:[Keepa's number, rank drops in 30 days, rank, 1 = asked Keepa, time, the number on Amazon's product page]}, tokens, rate}
 //        fill = also ask Keepa for the first ones that are not known; RESERVE tokens stay for the Keepa buttons
 //   POST {action:"seen", items:{ASIN: number|null}} -> {ok}   Amazon's label read on the product page
 import { dbUrl, sql } from "@/lib/db";
@@ -56,7 +56,7 @@ async function ask(asin: string): Promise<Result> {
     await ready;
     await q`insert into finder.keepa (asin, data, fetched_at) values (${asin}, ${JSON.stringify(data)}::jsonb, now()) on conflict (asin) do update set data = excluded.data, fetched_at = now()`
       .catch((e) => console.error("keepa save", String((e as Error)?.message).slice(0, 200))); // paid for: shown even when it can't be kept
-    await saveSales([asin], [{ sold: data.sold, drops: data.drops30, rank: data.rank }]).catch(() => {}); // the listing's Sales too
+    await saveSales([asin], [{ sold: data.sold, drops: data.drops30, rank: data.rank, price90: data.low90 ?? data.buyBox90 }]).catch(() => {}); // the listing's Sales too
     return { data, at: Date.now() };
   } catch (e) {
     return { error: (e as Error)?.name === "TimeoutError" ? "Keepa took too long. Try again." : "Could not reach Keepa. Try again." }; // never the address: it holds the key
@@ -74,18 +74,16 @@ async function askSales(asins: string[]): Promise<string> {
     if (r.status === 429) { if (!balance || balance.left > 0) balance = { left: 0, rate: balance?.rate ?? 1, next: Date.now() + 60_000 }; return ""; }
     if ([401, 402, 403].includes(r.status)) return "Keepa did not accept the key. Check KEEPA_API_KEY in Render.";
     if (!r.ok) return `Keepa answered with an error (${r.status}).`;
-    const got = new Map((j.products ?? []).filter(Boolean).map((x) => [String((x as { asin?: string }).asin), salesOf(x)])), list = asins.map((a) => got.get(a) ?? { sold: null, drops: null, rank: null });
+    const got = new Map((j.products ?? []).filter(Boolean).map((x) => [String((x as { asin?: string }).asin), salesOf(x)])), list = asins.map((a) => got.get(a) ?? { sold: null, drops: null, rank: null, price90: null });
     await saveSales(asins, list);
     return "";
   } catch { return "Could not reach Keepa."; } finally { flying -= asins.length; }
 }
-/** A number Amazon showed on its page lately stays when Keepa has none */
-async function saveSales(asins: string[], list: Array<{ sold: number | null; drops: number | null; rank: number | null }>) {
+async function saveSales(asins: string[], list: Array<{ sold: number | null; drops: number | null; rank: number | null; price90?: number | null }>) {
   const { q } = sql();
-  await q`insert into finder.sales as s (asin, sold, sold_from, drops30, rank, sold_at, keepa_at)
-    select a, x, case when x is not null then 'keepa' end, d, r, now(), now() from unnest(${asins}::text[], ${list.map((x) => x.sold)}::int[], ${list.map((x) => x.drops)}::int[], ${list.map((x) => x.rank)}::int[]) as t(a, x, d, r)
-    on conflict (asin) do update set sold = coalesce(excluded.sold, case when s.sold_at > now() - make_interval(days => ${SALES_DAYS}) then s.sold end),
-      sold_from = case when excluded.sold is not null then 'keepa' else s.sold_from end, drops30 = excluded.drops30, rank = excluded.rank, sold_at = now(), keepa_at = now()`;
+  await q`insert into finder.sales (asin, sold, drops30, rank, price90, keepa_at)
+    select a, x, d, r, p, now() from unnest(${asins}::text[], ${list.map((x) => x.sold)}::int[], ${list.map((x) => x.drops)}::int[], ${list.map((x) => x.rank)}::int[], ${list.map((x) => x.price90 ?? null)}::int[]) as t(a, x, d, r, p)
+    on conflict (asin) do update set sold = excluded.sold, drops30 = excluded.drops30, rank = excluded.rank, price90 = excluded.price90, keepa_at = now()`;
 }
 
 export async function POST(req: Request) {
@@ -102,19 +100,19 @@ export async function POST(req: Request) {
     }
     if (b.action === "seen") {
       const items = Object.entries((b.items ?? {}) as Record<string, unknown>).filter(([a]) => isAsin(a)).slice(0, 500).map(([a, n]) => [a, typeof n === "number" && n > 0 && n < 1e8 ? Math.round(n) : null] as const);
-      if (items.length) await q`insert into finder.sales (asin, sold, sold_from, sold_at) select a, x, case when x is not null then 'amazon' end, now() from unnest(${items.map(([a]) => a)}::text[], ${items.map(([, n]) => n)}::int[]) as t(a, x)
-        on conflict (asin) do update set sold = excluded.sold, sold_from = excluded.sold_from, sold_at = now()`;
+      if (items.length) await q`insert into finder.sales (asin, amazon_sold, sold_at) select a, x, now() from unnest(${items.map(([a]) => a)}::text[], ${items.map(([, n]) => n)}::int[]) as t(a, x)
+        on conflict (asin) do update set amazon_sold = excluded.amazon_sold, sold_at = now()`;
       return Response.json({ ok: true });
     }
     if (b.action === "sales") {
       const asins = [...new Set((Array.isArray(b.asins) ? b.asins : []).filter(isAsin))].slice(0, 2000);
-      type Row = { asin: string; sold: number | null; drops30: number | null; rank: number | null; sold_from: string | null; keepa: boolean; at: string | Date };
-      const read = async (list: string[]) => (list.length ? (await q`select asin, sold, sold_from, drops30, rank, coalesce(keepa_at > now() - make_interval(days => ${SALES_DAYS}), false) as keepa, greatest(sold_at, keepa_at) as at from finder.sales
+      type Row = { asin: string; sold: number | null; drops30: number | null; rank: number | null; amazon: number | null; keepa: boolean; at: string | Date };
+      const read = async (list: string[]) => (list.length ? (await q`select asin, sold, drops30, rank, case when sold_at > now() - make_interval(days => ${SALES_DAYS}) then amazon_sold end as amazon, coalesce(keepa_at > now() - make_interval(days => ${SALES_DAYS}), false) as keepa, greatest(sold_at, keepa_at) as at from finder.sales
         where asin = any(${list}::text[]) and greatest(sold_at, keepa_at) > now() - make_interval(days => ${SALES_DAYS})`) as Row[] : []);
       let rows = await read(asins), error = "";
       if (b.fill && !key()) error = "Add KEEPA_API_KEY in Render.";
       else if (b.fill && !filling) {
-        const have = new Set(rows.filter((r) => r.keepa || r.sold).map((r) => r.asin)), missing = asins.filter((a) => !have.has(a));
+        const have = new Set(rows.filter((r) => r.keepa).map((r) => r.asin)), missing = asins.filter((a) => !have.has(a));
         filling = true;
         try {
           // after a restart the balance is not known: one listing first, its answer tells it, then the rest
@@ -127,7 +125,7 @@ export async function POST(req: Request) {
           }
         } finally { filling = false; }
       }
-      return Response.json({ ok: true, sales: Object.fromEntries(rows.map((r) => [r.asin, [r.sold, r.drops30, r.rank, r.keepa ? 1 : 0, new Date(r.at).getTime(), r.sold_from === "amazon" ? 1 : 0]])), tokens: balance ? Math.max(0, tokensNow()) : null, rate: balance?.rate ?? 1, ...(error ? { error } : {}) });
+      return Response.json({ ok: true, sales: Object.fromEntries(rows.map((r) => [r.asin, [r.keepa ? r.sold : null, r.keepa ? r.drops30 : null, r.keepa ? r.rank : null, r.keepa ? 1 : 0, new Date(r.at).getTime(), r.amazon]])), tokens: balance ? Math.max(0, tokensNow()) : null, rate: balance?.rate ?? 1, ...(error ? { error } : {}) });
     }
     if (!isAsin(b.asin)) return Response.json({ ok: false, error: "No ASIN." }, { status: 400 });
     const asin = b.asin;

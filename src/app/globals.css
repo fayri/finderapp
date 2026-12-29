@@ -3082,3 +3082,6 @@ a.row-note { display: inline-flex; align-items: center; gap: 2px; font-size: 11p
 .short-line.is-rejected { background: #fee2e2; }
 .short-line small { color: #475569; }
 .short-line .is-red { color: #b91c1c; border-color: #fca5a5; }
+.pc-chip.pc-keepa-sales { background: #e0e7ff; color: #312e81; }
+.pc-chip.pc-keepa-sales b { color: #4f46e5; }
+.pc-chip.pc-keepa-sales.is-estimate { background: #eef2ff; border: 1px dashed #a5b4fc; }
