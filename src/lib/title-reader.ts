@@ -7,7 +7,7 @@ import { lengthCount, timesToX } from "./pack-count";
 import { measures, type Measure } from "./unit-size";
 
 // counted: the text names a count (false = "one item" only because nothing was counted)
-export type TitleRead = { units: number; sure: boolean; why: string; counted: boolean };
+export type TitleRead = { units: number; sure: boolean; why: string; counted: boolean; atLeast?: number };
 
 const MEASURE = "ml|cl|l|ltr|litre|litres|liter|liters|g|gr|grams?|kg|oz|fl\\s?oz";
 const LENGTH = "cm|mm|m|in|inch|inches|metres?|meters?|\"";
@@ -209,6 +209,11 @@ export function readTitle(title: string, supplierSize: string): TitleRead {
   // "Sponge Scourers 10pk (Pack of 10)" for your 10pk (owner, 28 Dec 2026): one pack said twice, or ten packs of ten? Not sure:
   // the product page, the AI or your eye decides. Counted as one it could show ten times too little cost.
   if (packOfYours && saidYours) return { units: 1, sure: false, counted: true, why: `"${saidYours}" and "${packOfYours}": one pack said twice, or ${n} packs of ${n}?` };
+  // "Kitchen Towel 4-Pack Paper Rolls | Strong & Functional (48)" for your 4pk (owner's shortlist, 30 Dec 2026: £17.00 for 48 rolls was
+  // costed as one pack of 4, a profit of £8.54): a number alone in brackets at the end is probably the whole count. Not sure:
+  // the product page, the AI or your eye decides; until then the bigger count is costed, never the smaller
+  const end = +(/\((\d{1,3})\)\s*$/.exec(t)?.[1] ?? 0);
+  if (end > 1 && end <= 200 && (n ? end > n && end % n === 0 : !signals.length)) return { units: n ? end / n : end, atLeast: n ? end / n : end, sure: false, counted: true, why: `(${end}) at the end of the title${n ? ` = ${end / n} x your ${n}` : ""}: how many are in it?` };
   if (neutral) return { units: 1, sure: true, counted: true, why: `${neutral}: one of your units` };
   // nothing counted: one item. Sure for a size in ml/g or a single; for a count size (3pk, 15's) the title should say how
   // many pieces - without that it may be one piece or one pack

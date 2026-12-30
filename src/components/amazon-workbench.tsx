@@ -1291,7 +1291,7 @@ function unitsOf(result: AmazonMatchRow, c: AmazonSearchCandidate): number {
   const ai = aiUnitsOf(c);
   if (ai) return ai;
   const t = titleReadOf(result, c);
-  return t.sure ? t.units : ext;
+  return t.sure ? t.units : Math.max(ext, t.atLeast ?? 0);
 }
 // The AI reads a listing only when the title reader is not sure of its count, or the title words say it may be another
 // variant (owner, 15 Dec 2026: "AI will simply pick the data what we need" - not every listing of every product)
