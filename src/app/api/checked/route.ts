@@ -3,8 +3,10 @@
 //   POST {action:"lookup", keys:[...]}  -> {ok, saved:[{key, result, checkedAt}]} (products searched before, with their result)
 //   POST {action:"summary", keys:[...]} -> {ok, saved:[{key, checkedAt}]} (which were searched and when; up to 2,000 keys)
 //   POST {action:"mark", items:[{key, ean, title, size, pack, brand, status, result}]} -> {ok}
+//   POST {action:"forget", items:[{key, ean}]} -> {ok, keys}  (removes the saved Amazon results of products Regal itself says it does not have)
 // A product recorded without a result (before results were saved) is not returned, so it is searched again.
 import { dbUrl, keyHash, pack, sql, unpack } from "@/lib/db";
+import { sureNotListed } from "@/lib/regal-cache";
 
 export const maxDuration = 30;
 
@@ -39,6 +41,12 @@ export async function POST(req: Request) {
       const rows = (await q`select encode(p.key, 'hex') as h, encode(p.result, 'base64') as z, p.searched_at as checked_at
         from unnest(${[...byHash.keys()]}::text[]) x(h) join finder.products p on p.key = decode(x.h, 'hex') where p.result is not null`) as Array<{ h: string; z: string; checked_at: string | Date }>;
       return Response.json({ ok: true, saved: rows.map((r) => ({ key: byHash.get(r.h), result: unpack(r.z), checkedAt: new Date(r.checked_at).getTime() })) });
+    }
+    if (body.action === "forget") {
+      const items = ((Array.isArray(body.items) ? body.items : []) as Array<Record<string, unknown>>).slice(0, 500).map((i) => ({ key: str(i.key, 1000), ean: str(i.ean, 14) })).filter((i) => i.key && /^\d{8,14}$/.test(i.ean));
+      const sure = await sureNotListed([...new Set(items.map((i) => i.ean))]), gone = items.filter((i) => sure.has(i.ean) && i.key.replace(/^0+/, "").startsWith(i.ean.replace(/^0+/, "")));
+      if (gone.length) await q`delete from finder.products where key in (select decode(h, 'hex') from unnest(${gone.map((i) => keyHash(i.key))}::text[]) as x(h))`;
+      return Response.json({ ok: true, keys: gone.map((i) => i.key) });
     }
     if (body.action === "mark") {
       const items = (Array.isArray(body.items) ? body.items : []).slice(0, 500) as Array<Record<string, unknown>>;

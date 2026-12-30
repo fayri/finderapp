@@ -738,17 +738,18 @@ async function findSupplierImage(result: AmazonMatchRow, regal: RegalCosts): Pro
 // Supplier website gate (owner, 2 Dec 2026 15:01/15:29): a row without a photo in the file is checked on
 // regalsales.co.uk by EAN first. Found: its photo is used and the row is searched. Not on the site (EAN changed,
 // replaced, discontinued): the row is NOT searched on Amazon and says so with the search link.
+const NOT_LISTED = "Not on regalsales.co.uk (0 products found for this EAN): skipped.";
 const regalSearchUrl = (ean: string) => `https://regalsales.co.uk/search?q=${encodeURIComponent(ean)}`;
 
-async function checkSupplierSite(ean: string, stopped: () => boolean): Promise<{ status: "found" | "missing" | "failed"; imageUrl: string; note: string }> {
+async function checkSupplierSite(ean: string, stopped: () => boolean, fresh = false): Promise<{ status: "found" | "missing" | "failed"; imageUrl: string; note: string; sure?: boolean }> {
   let failures = 0;
   while (!stopped()) {
     try {
-      const r = await fetch("/api/lookup", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ean }) });
-      const d = (await r.json().catch(() => ({}))) as { result?: { status?: string; imageUrl?: string; title?: string }; error?: string; retryAfterSeconds?: number };
+      const r = await fetch("/api/lookup", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ean, ...(fresh ? { fresh } : {}) }) });
+      const d = (await r.json().catch(() => ({}))) as { result?: { status?: string; imageUrl?: string; title?: string; note?: string }; error?: string; retryAfterSeconds?: number };
       if (r.status === 429) { await new Promise((res) => setTimeout(res, Math.max(1, d.retryAfterSeconds ?? 10) * 1000)); continue; }
       if (r.ok && d.result?.status === "matched") return { status: "found", imageUrl: d.result.imageUrl ?? "", note: d.result.title ?? "" };
-      if (r.ok && d.result?.status === "not-found") return { status: "missing", imageUrl: "", note: "" };
+      if (r.ok && d.result?.status === "not-found") return { status: "missing", imageUrl: "", note: "", sure: !!d.result.note };
       throw new Error(d.error || `HTTP ${r.status}`);
     } catch (error) {
       if (++failures >= 3) return { status: "failed", imageUrl: "", note: error instanceof Error ? error.message : String(error) };
@@ -3132,9 +3133,10 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
   const [siteRead, setSiteRead] = useState(false); // what the database knows is in
   const siteAsked = useRef<Set<string>>(new Set()), siteOld = useRef<Set<string>>(new Set()), siteTurn = useRef<number[]>([]);
   const siteKnownRef = useRef<Map<string, "found" | "missing">>(new Map()), siteFailedRef = useRef<Set<string>>(new Set()), gateEansRef = useRef<Map<number, string>>(new Map());
-  const noteSite = (eans: string[], status: "found" | "missing") => {
+  const siteSure = useRef<Set<string>>(new Set()); // Regal itself said "0 product(s) found": their old Amazon results are removed
+  const noteSite = (eans: string[], status: "found" | "missing", sure = false) => {
     if (!eans.length) return;
-    eans.forEach((e) => siteKnownRef.current.set(e, status));
+    eans.forEach((e) => { siteKnownRef.current.set(e, status); if (sure) siteSure.current.add(e); });
     setSiteKnown(new Map(siteKnownRef.current));
   };
   const siteUnknown = (r: AmazonMatchRow) => { const e = gateEansRef.current.get(r.rowNumber); return !!e && siteKnown.get(e) !== "found"; };
@@ -4195,12 +4197,12 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
           const had = known.get(realEan(p.ean));
           const site = had ? { status: had.status === "matched" ? "found" as const : "missing" as const, imageUrl: had.imageUrl, note: had.title } : await checkSupplierSite(realEan(p.ean), over);
           if (over()) break;
-          if (site.status !== "failed") noteSite([realEan(p.ean)], site.status);
+          if (site.status !== "failed") noteSite([realEan(p.ean)], site.status, "sure" in site && !!site.sure);
           const url = regalSearchUrl(realEan(p.ean));
           if (site.status === "missing") {
             offset += 1;
             if (segRun.current) segRun.current.offset += 1;
-            setResults((cur) => cur.map((row) => (row.key !== p.key ? row : { ...row, status: "not-found", message: "REGALSALES.CO.UK has no data for this EAN: not searched on Amazon.", supplierSite: { status: "missing", url, note: site.note } })));
+            setResults((cur) => cur.map((row) => (row.key !== p.key ? row : { ...row, status: "not-found", message: NOT_LISTED, supplierSite: { status: "missing", url, note: site.note } })));
             continue;
           }
           // Regal's website not answering is not "not listed": the product is searched all the same
@@ -5044,7 +5046,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
         const d = await fetch("/api/lookup/cached", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "listed", eans: part }) }).then((r) => r.json()).catch(() => null);
         if (!d?.ok) { part.forEach((e) => siteAsked.current.delete(e)); continue; }
         for (const e of (d.old ?? []) as string[]) siteOld.current.add(e);
-        noteSite((d.found ?? []) as string[], "found"); noteSite([...(d.missing ?? []), ...(d.old ?? [])] as string[], "missing");
+        noteSite((d.found ?? []) as string[], "found"); noteSite((d.old ?? []) as string[], "missing"); noteSite((d.missing ?? []) as string[], "missing", true);
       }
       setSiteRead(true);
     })();
@@ -5054,6 +5056,24 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
     const t = window.setTimeout(() => setHiddenRows((cur) => (cur.size === next.size && [...next].every((x) => cur.has(x)) ? cur : next)), 0);
     return () => window.clearTimeout(t);
   }, [results, siteKnown, gateEans]);
+  // The Amazon results fetched for them earlier are removed (owner, 30 Dec 2026: "remove the results that have been fetched, it'll
+  // confuse further"): in the database, in this browser and on the page. The server checks that Regal really said so.
+  useEffect(() => {
+    if (bgLoading || !hiddenRows.size) return;
+    const byRow = new Map(fileProducts.map((p) => [p.rowNumber, p]));
+    const old = results.filter((r) => hiddenRows.has(r.rowNumber) && siteSure.current.has(gateEans.get(r.rowNumber) ?? "") && (r.candidates.length || r.otherSizes?.length) && byRow.has(r.rowNumber));
+    if (!old.length) return;
+    const items = old.slice(0, 500).map((r) => ({ key: checkedKey(byRow.get(r.rowNumber)!), ean: gateEans.get(r.rowNumber)! }));
+    let live = true;
+    const t = window.setTimeout(() => void (async () => {
+      const d = await fetch("/api/checked", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "forget", items }) }).then((r) => r.json()).catch(() => null);
+      if (!d?.ok || !d.keys?.length) return;
+      const gone = new Set(d.keys as string[]);
+      void dropResults([...gone]);
+      if (live) setResults((cur) => cur.map((r) => { const p = byRow.get(r.rowNumber); return p && hiddenRows.has(r.rowNumber) && gone.has(checkedKey(p)) ? { ...emptyRow(p, "not-found", NOT_LISTED), supplierSite: { status: "missing" as const, url: regalSearchUrl(realEan(p.ean)), note: "" } } : r; }));
+    })(), 500);
+    return () => { live = false; window.clearTimeout(t); };
+  }, [results, hiddenRows, gateEans, fileProducts, bgLoading]);
   const siteLeft = siteRead ? [...new Set(gateEans.values())].filter((e) => !siteKnown.has(e) && !siteFailed.has(e)).length : 0;
   const siteLoop = useRef({ ordered, page, results }); // what is on the screen now, for the loop below
   useLayoutEffect(() => { siteLoop.current = { ordered, page, results }; });
@@ -5070,13 +5090,13 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
         // at the end: the ones not found more than 14 days ago, in case Regal lists them again
         const again = row === undefined ? [...siteOld.current].find((e) => !siteFailedRef.current.has(e) && [...at.values()].includes(e)) : undefined;
         if (row === undefined && !again) return;
-        const ean = again ?? at.get(row!)!, got = await checkSupplierSite(ean, () => !live);
+        const ean = again ?? at.get(row!)!, got = await checkSupplierSite(ean, () => !live, !!again);
         if (!live) return;
         if (got.status === "failed") {
           // Regal's website not answering is not "not listed": left as it is, asked again when the page is loaded again
           siteFailedRef.current.add(ean); setSiteFailed(new Set(siteFailedRef.current));
           if (++bad >= 3) await new Promise((r) => window.setTimeout(r, 600_000));
-        } else { bad = 0; siteOld.current.delete(ean); noteSite([ean], got.status); }
+        } else { bad = 0; siteOld.current.delete(ean); noteSite([ean], got.status, !!got.sure); }
       }
     })();
     return () => { live = false; };
@@ -5318,7 +5338,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
               ) : null}
               <button type="button" className="primary-button start-button side-wide" onClick={() => { const resume = canResume; setCanResume(false); void startMatching(undefined, undefined, { resume }); }} disabled={!source || isParsing || !!savedLoading || (offers && !!mapping && toChoose(mapping).length > 0) || (queueSize === 0 && !offers)}
                 title={canResume ? "Carry on with the file: products already searched are shown from the saved results, only the rest are searched" : undefined}>
-                {canResume ? `Resume search (${results.filter((r) => r.status === "pending" || /not searched/i.test(r.message || "")).length} left)`
+                {canResume ? `Resume search (${results.filter((r) => !hiddenRows.has(r.rowNumber) && (r.status === "pending" || /not searched/i.test(r.message || ""))).length} left)`
                   : resumeAt?.next && !optStartRow && !optEndRow && !optForce && !optRefresh ? `Start search · carry on from product ${resumeAt.next}`
                   : `Start search${source && queueSize > 0 ? ` · products ${rangeStart}–${rangeEnd >= rangeStart ? rangeEnd : fileProducts.length}${optForce ? " · all fresh" : optRefresh ? ` · refresh > ${optRefreshDays || 0} days` : ""}` : ""}`} <ArrowRight size={17} />
               </button>
