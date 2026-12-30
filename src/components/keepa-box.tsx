@@ -3,6 +3,7 @@
 // needs to wait, a timer"). What was asked stays here while cards come and go, so a countdown carries on when you scroll away.
 import { useEffect, useState, useSyncExternalStore } from "react";
 import type { KeepaData, Point } from "@/lib/keepa";
+import { fromKeepaButton } from "@/lib/sales-store";
 
 type State = { step: "have" | "loading" | "waiting" | "ready" | "error"; at?: number; until?: number; ahead?: number; tokens?: number | null; data?: KeepaData; error?: string };
 const states = new Map<string, State>(), listeners = new Set<() => void>(), timers = new Map<string, number>();
@@ -20,7 +21,8 @@ async function load(asin: string, fresh = false) {
   if (d.wait > 0) {
     put(asin, { step: "waiting", until: Date.now() + d.wait * 1000, ahead: d.ahead, tokens: d.tokens, data: before?.data, at: before?.at });
     timers.set(asin, window.setTimeout(() => { if (states.get(asin)?.step === "waiting") void load(asin, fresh); }, d.wait * 1000));
-  } else put(asin, d.ok ? { step: "ready", data: d.data, at: d.at, tokens: d.tokens } : { step: "error", error: d.error || "Keepa did not answer. Try again.", data: before?.data, at: before?.at });
+  } else if (d.ok) fromKeepaButton(asin, d.data);
+  if (!(d.wait > 0)) put(asin, d.ok ? { step: "ready", data: d.data, at: d.at, tokens: d.tokens } : { step: "error", error: d.error || "Keepa did not answer. Try again.", data: before?.data, at: before?.at });
 }
 function cancel(asin: string) {
   window.clearTimeout(timers.get(asin));
@@ -118,6 +120,11 @@ export function KeepaPanel({ asin, price, netAt }: { asin: string; price?: numbe
             <div><dt>New offers</dt><dd>{int(d.offers)}<small>90-day average {int(d.offers90)}</small></dd></div>
             {diff !== null && price ? <div><dt>Price of this listing</dt><dd>£{price.toFixed(2)}<small>{diff === 0 ? "same as" : `${Math.abs(diff)}% ${diff > 0 ? "above" : "below"}`} the 90-day average {gbp(avg)}</small></dd></div> : null}
             {typeof net === "number" ? <div><dt>Gross profit at the average price</dt><dd className={net > 0 ? "kp-good" : "kp-bad"}>{net < 0 ? "-" : ""}£{Math.abs(net).toFixed(2)}<small>if it sells at {gbp(avg)}</small></dd></div> : null}
+            {d.fee ? <div><dt>Amazon&apos;s referral fee</dt><dd>{d.fee.pct}%<small>worked out by Keepa at {gbp(d.fee.at * 100)}</small></dd></div>
+              : d.fee === undefined ? <div><dt>Amazon&apos;s referral fee</dt><dd>—<small>press Refresh below to get it</small></dd></div> : <div><dt>Amazon&apos;s referral fee</dt><dd>not known</dd></div>}
+            {d.size || d.items ? <div><dt>Size and items</dt><dd>{d.size || "—"}{d.items ? <small>number of items: {d.items}</small> : null}</dd></div> : null}
+            {d.packWeight || d.itemWeight ? <div><dt>Weight with packing</dt><dd>{d.packWeight ? `${int(d.packWeight)} g` : "—"}{d.itemWeight ? <small>item only {int(d.itemWeight)} g</small> : null}</dd></div> : null}
+            {d.eans?.length ? <div><dt>EAN on Amazon</dt><dd>{d.eans[0]}{d.eans.length > 1 ? <small title={d.eans.join(", ")}>and {d.eans.length - 1} more</small> : null}</dd></div> : null}
           </dl>
           <div className="kp-charts">
             <Chart label="Price, 90 days" to={s?.at ?? 0} format={(v) => gbp(v)} lines={[{ name: "Buy Box / lowest new", color: "#db2777", points: d.chart.price }, { name: "Amazon", color: "#f59e0b", points: d.chart.amazon }]} />

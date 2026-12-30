@@ -6,6 +6,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { KeepaButton, KeepaPanel } from "@/components/keepa-box";
 import { ToolNavigation } from "@/components/tool-navigation";
 import { isAmazonSeller } from "@/lib/private-label";
+import { withKeepaFee, type SavedCalc } from "@/lib/profit";
+import { fillSales, useSale } from "@/lib/sales-store";
 
 type Status = "shortlisted" | "accepted" | "rejected";
 type Num = number | null | undefined;
@@ -15,7 +17,7 @@ type Item = {
   data: {
     supplier?: { name?: string; file?: string; code?: string; no?: number; serial?: string; ean?: string; title?: string; size?: string; pack?: number; packPrice?: number; unit?: number; kg?: Num; photo?: string; photoPage?: string };
     amazon?: { title?: string; url?: string; image?: string; brand?: string; category?: string; price?: number; size?: string; pack?: string; soldBy?: string; offers?: Num; bought?: string };
-    calc?: { pack?: string; net?: number; margin?: number; roi?: number };
+    calc?: SavedCalc & { pack?: string; roi?: number };
   };
 };
 type Full = { row: Array<[string, string]>; lines: Array<[string, string, string]>; amazon: Record<string, unknown>; events: Array<{ action: string; reason: string; at: number; by: string }> };
@@ -85,7 +87,7 @@ function Card({ item, onDone, onSeen }: { item: Item; onDone: (text: string, war
   const [open, setOpen] = useState(false), [keepa, setKeepa] = useState(false), [ask, setAsk] = useState<"" | "reject" | "remove">(""), [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false), [error, setError] = useState("");
   const ref = useRef<HTMLElement>(null);
-  const s = item.data.supplier ?? {}, a = item.data.amazon ?? {}, c = item.data.calc ?? {}, name = s.title || a.title || item.asin;
+  const s = item.data.supplier ?? {}, a = item.data.amazon ?? {}, c = item.data.calc ?? {}, fixed = withKeepaFee(c, a.category, useSale(item.asin)?.keepa?.fee ?? null), now = fixed ?? c, name = s.title || a.title || item.asin;
   // "seen" = the card was on another user's screen for a second; from then on it can't be removed
   useEffect(() => {
     const el = ref.current;
@@ -117,8 +119,9 @@ function Card({ item, onDone, onSeen }: { item: Item; onDone: (text: string, war
           <div className="sl-line"><Asin asin={item.asin} /><Sales text={a.bought} /></div>
         </div>
         <div className="sl-profit">
-          <strong className={(c.net ?? 0) > 0 ? "is-good" : "is-bad"}>{gbp(c.net)}</strong>
-          <small>pack of {c.pack ?? "—"} · margin {pct(c.margin)} · ROI {pct(c.roi)}</small>
+          <strong className={(now.net ?? 0) > 0 ? "is-good" : "is-bad"}>{gbp(now.net)}</strong>
+          <small>pack of {c.pack ?? "—"} · margin {pct(now.margin)} · ROI {pct(now.roi)}</small>
+          {fixed ? <small className="sl-fee" title="The calculation in Details and the row in the Google Sheet stay as they were that day">Fee {fixed.pct}% = {gbp(fixed.fee)}, from Keepa. That day: {c.feePct}% = {gbp(c.fee)}, profit {gbp(c.net)}</small> : null}
           <span className={`sl-status ${item.status}`}>{LABEL[item.status]}</span>
         </div>
       </div>
@@ -191,6 +194,9 @@ export function ShortlistPage({ buildVersion }: { buildVersion: string }) {
     timer.current = window.setTimeout(() => { const ids = [...seen.current]; seen.current.clear(); void post({ action: "seen", ids }); }, 400);
   }, []);
   const set = (patch: Partial<typeof filter>) => { setFilter((f) => ({ ...f, ...patch })); setPage(0); };
+  // The right fee of what is still to be decided (owner, 30 Dec 2026): Keepa is asked once per listing, 1 token; never for a loss or Amazon's own
+  const feeAsk = (list?.items ?? []).filter((x) => x.status === "shortlisted" && (x.data.calc?.net ?? 0) > 0 && !isAmazonSeller(x.data.amazon?.soldBy || "")).map((x) => x.asin).join(" ");
+  useEffect(() => (feeAsk ? fillSales([...new Set(feeAsk.split(" "))], false, () => {}) : undefined), [feeAsk]);
   const count = (s: Status | "") => (list ? (s ? list.counts[s] : list.counts.shortlisted + list.counts.accepted + list.counts.rejected) : 0);
   const total = count(filter.status), pages = Math.max(1, Math.ceil(total / (list?.pageSize || 30))), filtered = !!(filter.user || filter.supplier || filter.from || filter.to || filter.q);
   return (

@@ -13,7 +13,7 @@ import { neon } from "@neondatabase/serverless";
 
 export const dbUrl = () => (process.env.DATABASE_URL || "").trim();
 
-const VERSION = "9"; // raise it when TABLES changes: every statement must be safe to run again
+const VERSION = "10"; // raise it when TABLES changes: every statement must be safe to run again
 const TABLES = [
   `create table if not exists finder.products (
     id bigint generated always as identity primary key, key bytea not null unique, ean text not null default '', title text not null default '',
@@ -86,6 +86,8 @@ const TABLES = [
   // Keepa's average price of 90 days, in pence. The update moves what was kept in one column before; it changes nothing twice
   `alter table finder.sales add column if not exists amazon_sold integer`,
   `alter table finder.sales add column if not exists price90 integer`,
+  // Keepa's referral fee %, the price it is for (pence), and when it was asked: a number from before that is asked once more (30 Dec 2026)
+  `alter table finder.sales add column if not exists fee_pct numeric(5, 2), add column if not exists fee_at integer, add column if not exists fee_asked timestamptz`,
   `update finder.sales set amazon_sold = sold, sold = null, sold_from = null where sold is not null and (sold_from = 'amazon' or keepa_at is null)`,
   `create table if not exists finder.regal_lookups (ean text primary key, status text not null, result jsonb not null, checked_at timestamptz not null default now())`,
 ];

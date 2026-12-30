@@ -3,19 +3,25 @@
 // Amazon's own label ("200+ bought in past month": search page or product page, free), then Keepa, asked for by itself
 // (1 token a listing). Amazon shows no label on slow sellers: then the rank drops of 30 days are the estimate.
 import { useSyncExternalStore } from "react";
+import type { KeepaData } from "@/lib/keepa";
+import type { KeepaFee } from "@/lib/profit";
 
-export type Sale = { amazon: number | null; keepa: { sold: number | null; drops: number | null; rank: number | null } | null; at: number }; // amazon = product page; keepa null = not asked
+export type Sale = { amazon: number | null; keepa: { sold: number | null; drops: number | null; rank: number | null; fee: KeepaFee | null; feed: boolean } | null; at: number }; // amazon = product page; keepa null = not asked
 export type SalesNote = { total: number; known: number; left: number; rate: number; tokens: number | null; error: string; paused: boolean };
 const sales = new Map<string, Sale>(), listeners = new Set<() => void>();
-let version = 0;
+let version = 0, feeVersion = 0;
 const tell = () => { version++; listeners.forEach((f) => f()); };
 const subscribe = (f: () => void) => { listeners.add(f); return () => { listeners.delete(f); }; };
 export const useSale = (asin: string) => useSyncExternalStore(subscribe, () => sales.get(asin), () => undefined);
 
+/** Keepa's referral fee of a listing, once known (every profit is worked out with it) */
+export const keepaFeeOf = (asin: string | undefined): KeepaFee | null => (asin ? sales.get(asin)?.keepa?.fee ?? null : null);
+/** Changes only when a fee comes in */
+export const useFeeVersion = () => useSyncExternalStore(subscribe, () => feeVersion, () => 0);
 /** Changes whenever a number comes in */
 export const useSalesVersion = () => useSyncExternalStore(subscribe, () => version, () => 0);
 /** The same for a few listings: a card is only drawn again for its own */
-export const useSalesOf = (asins: string[]) => useSyncExternalStore(subscribe, () => asins.map((a) => { const s = sales.get(a); return s ? `${s.amazon}/${s.keepa ? `${s.keepa.sold}/${s.keepa.drops}` : ""}` : ""; }).join("|"), () => "");
+export const useSalesOf = (asins: string[]) => useSyncExternalStore(subscribe, () => asins.map((a) => { const s = sales.get(a); return s ? `${s.amazon}/${s.keepa ? `${s.keepa.sold}/${s.keepa.drops}/${s.keepa.fee?.pct}` : ""}` : ""; }).join("|"), () => "");
 /** n = Amazon's number a month (null: Amazon shows none); known = asked, so null means slow */
 export function saleNumber(asin: string, label: string | undefined): { n: number | null; known: boolean } {
   const own = boughtNumber(label), s = sales.get(asin);
@@ -54,13 +60,16 @@ export const saleTextOf = (asin: string, label: string | undefined) => {
   const s = sales.get(asin), a = amazonText(label, s), k = keepaText(s);
   return [a ? `${a.text} · Amazon` : "", k && k.text !== "no data" ? `${k.text} · Keepa` : ""].filter(Boolean).join("; ");
 };
-const done = (a: string) => !!sales.get(a)?.keepa;
+const done = (a: string) => !!sales.get(a)?.keepa?.feed; // a number from before 30 Dec 2026 has no fee yet: asked once more
 
 const post = (body: Record<string, unknown>) => fetch("/api/keepa", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }).then((r) => r.json()).catch(() => ({ ok: false, error: "" }));
-type Row = [number | null, number | null, number | null, 0 | 1, number, number | null];
+type Row = [number | null, number | null, number | null, 0 | 1, number, number | null, [number, number] | null, 0 | 1];
 function take(rows: Record<string, Row> | undefined) {
   const list = Object.entries(rows ?? {});
-  for (const [a, [sold, drops, rank, asked, at, amazon]] of list) sales.set(a, { amazon, keepa: asked ? { sold, drops, rank } : null, at });
+  for (const [a, [sold, drops, rank, asked, at, amazon, fee, feed]] of list) {
+    if (keepaFeeOf(a)?.pct !== fee?.[0]) feeVersion++;
+    sales.set(a, { amazon, keepa: asked ? { sold, drops, rank, fee: fee ? { pct: fee[0], at: fee[1] } : null, feed: !!feed } : null, at });
+  }
   if (list.length) tell();
 }
 const looked = new Set<string>();
@@ -72,6 +81,13 @@ export async function knownSales(asins: string[]) {
     const part = ask.slice(i, i + 2000), d = await post({ action: "sales", asins: part });
     if (d.ok) take(d.sales); else part.forEach((a) => looked.delete(a));
   }
+}
+/** What the Keepa button brought: its fee and sales count at once */
+export function fromKeepaButton(asin: string, d: KeepaData) {
+  if (d.fee === undefined) return; // kept from before the fee was read
+  if (keepaFeeOf(asin)?.pct !== d.fee?.pct) feeVersion++;
+  sales.set(asin, { amazon: sales.get(asin)?.amazon ?? null, keepa: { sold: d.sold || null, drops: d.drops30, rank: d.rank, fee: d.fee, feed: true }, at: Date.now() });
+  tell();
 }
 /** Read on Amazon product pages by the extension (1.8.10): the label, or "" when the page shows none */
 export function seenOnAmazon(labels: Record<string, string>) {
