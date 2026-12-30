@@ -1,5 +1,6 @@
 // What is kept of a Keepa answer (a few KB instead of up to 100): prices in pence, counts as they are, null = not known.
 // Field names and rules: keepa.com/api-docs (read 29 Dec 2026).
+import type { KeepaFee } from "@/lib/profit";
 export type Point = [number, number | null]; // time (ms), value
 export type KeepaData = {
   none?: true; // Keepa has nothing on this ASIN
@@ -10,8 +11,16 @@ export type KeepaData = {
   buyBoxAmazon: boolean | null; buyBoxFba: boolean | null; amazonShare: number | null; winners: number | null; // last 90 days
   low: number | null; low90: number | null; offers: number | null; offers90: number | null;
   amazon: number | null; amazonOut90: number | null; // Amazon's own price; % of the last 90 days it had none
+  fee?: KeepaFee | null; // Amazon's referral fee % (30 Dec 2026; answers kept from before do not have it)
+  eans?: string[]; size?: string; items?: number | null; packWeight?: number | null; itemWeight?: number | null; // as Amazon's catalogue has them; grams
   chart: { price: Point[]; amazon: Point[]; rank: Point[] };
 };
+/** The referral fee %, and the price it is worked out at: "the current offer price", else a made-up £100, so without a price it is not used */
+export function feeOf(product: unknown): KeepaFee | null {
+  const p = (product ?? {}) as Raw, s = (p.stats ?? {}) as Raw, now = (s.current ?? []) as number[];
+  const pct = num(p.referralFeePercentage) || num(p.referralFeePercent), at = num(s.buyBoxPrice) || num(now[BUY_BOX]) || num(now[NEW]) || num(now[AMAZON]);
+  return pct && pct <= 100 && at ? { pct: Math.round(pct * 100) / 100, at: at / 100, cat: (Array.isArray(p.categoryTree) ? (p.categoryTree as Array<{ name?: string }>) : []).map((c) => c?.name).filter(Boolean).join(" > ").slice(0, 300) } : null;
+}
 const AMAZON = 0, NEW = 1, SALES = 3, COUNT_NEW = 11, BUY_BOX = 18; // places in Keepa's csv and statistics lists
 const AMAZON_UK = "A3P5ROKL5A1OLE"; // Amazon's own seller number on amazon.co.uk
 const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : null);
@@ -36,6 +45,7 @@ export function compactKeepa(product: unknown): KeepaData {
   return {
     ...(!product || p.productType === 3 || p.productType === 4 || (!p.title && !csv.some(Boolean)) ? { none: true as const } : {}),
     title: String(p.title ?? "").slice(0, 300), category: String((root.find((c) => c.catId === p.salesRankReference) ?? root[0])?.name ?? "").slice(0, 80), updated: num(p.lastUpdate) ? time(p.lastUpdate as number) : undefined,
+    fee: feeOf(p), eans: (Array.isArray(p.eanList) ? p.eanList : []).map(String).slice(0, 12), size: String(p.size ?? "").slice(0, 80), items: num(p.numberOfItems) || null, packWeight: num(p.packageWeight) || null, itemWeight: num(p.itemWeight) || null,
     sold: num(p.monthlySold),
     rank: at("current", SALES), rank30: at("avg30", SALES), rank90: at("avg90", SALES), drops30: num(s.salesRankDrops30), drops90: num(s.salesRankDrops90),
     buyBox: bb !== null ? bb + (num(s.buyBoxShipping) ?? 0) : at("current", BUY_BOX), buyBox30: at("avg30", BUY_BOX), buyBox90: at("avg90", BUY_BOX), buyBoxMin: edge("minInInterval", BUY_BOX), buyBoxMax: edge("maxInInterval", BUY_BOX),
@@ -48,7 +58,7 @@ export function compactKeepa(product: unknown): KeepaData {
 }
 
 /** Monthly sales only (asked for many listings at once) */
-export function salesOf(product: unknown): { sold: number | null; drops: number | null; rank: number | null; price90: number | null } {
+export function salesOf(product: unknown): { sold: number | null; drops: number | null; rank: number | null; price90: number | null; fee: KeepaFee | null } {
   const p = (product ?? {}) as Raw, s = (p.stats ?? {}) as Raw, rank = num((s.current as number[] | undefined)?.[SALES]), drops = num(s.salesRankDrops30);
-  return { sold: num(p.monthlySold) || null, rank, drops: drops || (rank !== null || num((s.avg30 as number[] | undefined)?.[SALES]) !== null) ? drops : null, price90: num((s.avg90 as number[] | undefined)?.[NEW]) ?? num((s.avg90 as number[] | undefined)?.[AMAZON]) }; // 0 drops without any rank = nothing known
+  return { fee: feeOf(p), sold: num(p.monthlySold) || null, rank, drops: drops || (rank !== null || num((s.avg30 as number[] | undefined)?.[SALES]) !== null) ? drops : null, price90: num((s.avg90 as number[] | undefined)?.[NEW]) ?? num((s.avg90 as number[] | undefined)?.[AMAZON]) }; // 0 drops without any rank = nothing known
 }
