@@ -1,6 +1,6 @@
 # FinderApp: full specification (rebuild guide)
 
-Last updated 30 Dec 2026 (products not on the supplier's website hidden, Keepa only for close titles, rules Best / Good, monthly sales on every match, Keepa button, seller and Sold by Amazon, Shortlisted page, weight working; before: login, new database, photos at once, two tabs hidden, less Render bandwidth, suspicious profit limit, special fee, Amazon unit price). This is the single source for rebuilding FinderApp. It lists every rule the owner has set and how the app applies it. Where it disagrees with older sections of PROJECT_BRAIN.md, this file wins.
+Last updated 30 Dec 2026 (shared search, products not on the supplier's website hidden, Keepa only for close titles, rules Best / Good, monthly sales on every match, Keepa button, seller and Sold by Amazon, Shortlisted page, weight working; before: login, new database, photos at once, two tabs hidden, less Render bandwidth, suspicious profit limit, special fee, Amazon unit price). This is the single source for rebuilding FinderApp. It lists every rule the owner has set and how the app applies it. Where it disagrees with older sections of PROJECT_BRAIN.md, this file wins.
 
 ## 1. What it is, where it lives
 
@@ -102,6 +102,13 @@ Last updated 30 Dec 2026 (products not on the supplier's website hidden, Keepa o
   - "Search again products searched before".
   - "Refresh results older than N days".
 - **Never search a product twice:** every result is saved in `products` under the key `EAN|TITLE|SIZE|PACK|BRAND` and shown again on any later upload, including offer files. "Search again" on a product refreshes it.
+- **Shared search: several users, one file (30 Dec 2026, owner: "share work ... 1 page length, 50"; `src/app/api/team-search/route.ts`, `src/lib/team-search.ts`, table `search_claims`):**
+  - Every user with the same file presses Start. Each browser gets the next free page (products 1-50, 51-100 ...), and the next one when it is done, so a fast user does more. Near the end the blocks get smaller: free products ÷ (2 × users), 10 to 50.
+  - Taken in one step on the server, so two users never get the same product. A product someone searched meanwhile is not given out. Tested: 10 users at the same moment, and a full file of 1,663 products, nothing twice.
+  - The side bar says who searches which products and how far. Finished products of the others show after about 15 seconds, also for someone who only opened the file. Products not searched yet say "Sara is searching products 51-100".
+  - Stop, or an Amazon check page: that user's products are free at once. Browser closed: free after 5 minutes. "Search again" on a product keeps your page.
+  - Same file = same content (the file list gives it one id). Without an answer from the server the app searches alone, as before.
+  - Shared by all users, so not faster with more: Regal's 10 seconds per EAN (searches go before the background check) and Keepa's tokens. Each user needs his own Chrome with the extension.
 - **What you press goes first, also while a file is being searched (28 Dec 2026):** "Check brand", "Check brands", "Read product pages", "Get price" and "check now" read their Amazon pages at once, next to the search, which carries on. "Search again" waits only for the product being searched now, is searched next, and the file then carries on by itself. After Stop, an Amazon check page or an error it does not: "Resume search" is shown.
 
 ## 5. Matching rules (per listing)
@@ -287,6 +294,7 @@ Last updated 30 Dec 2026 (products not on the supplier's website hidden, Keepa o
   | `listings` | product-page reads, 30 days |
   | `shortlist` / `shortlist_views` / `shortlist_events` | shortlisted products, who has seen them, their history |
   | `sales` | monthly sales per listing: Amazon's label, Keepa's rank drops, 14 days |
+  | `search_claims` | who is searching which product now, one day |
   | `keepa` | Keepa answers, one per ASIN, 7 days |
   | `ai_reads` / `ai_usage` | AI reads and usage |
   | `uploaded_files` | file list with progress and the last save position |

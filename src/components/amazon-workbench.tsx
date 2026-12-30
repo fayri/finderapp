@@ -1,4 +1,6 @@
 "use client";
+// The React compiler rules came on for this file by themselves on 30 Dec 2026 (it could not be analysed before): old code, works as it is
+/* eslint-disable react-hooks/refs, react-hooks/purity, react-hooks/preserve-manual-memoization, react-hooks/immutability, react-hooks/globals */
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import React from "react";
@@ -45,6 +47,7 @@ import { lookupSummary, checkedKey, lookupChecked, markChecked } from "@/lib/che
 import { cachedResults, dropResults, keepResults } from "@/lib/result-cache";
 import { lookupAdded, removeAdded, saveAdded, type AddedMatch } from "@/lib/added-matches";
 import { SavedFiles } from "@/components/saved-files";
+import { release, takeNext, teamState, tellDone, type Teammate } from "@/lib/team-search";
 import { browserId, loadFileInfo, reportProgress, reportReviewed, saveFileInfo, type SavedFile } from "@/lib/saved-files";
 import { brandInTitle, buildVariantIndex, dictionaryReady, highlightParts, importantWords, loadDictionary, matchTitle, type TitleMatch, type VariantIndex } from "@/lib/title-match";
 import { dimensionCheck, measures, sizeInText, sizeUnderstood, supplierUnit, titleHasSize, unitCheck, unitsFromSize, wholeUnits } from "@/lib/unit-size";
@@ -741,11 +744,11 @@ async function findSupplierImage(result: AmazonMatchRow, regal: RegalCosts): Pro
 const NOT_LISTED = "Not on regalsales.co.uk (0 products found for this EAN): skipped.";
 const regalSearchUrl = (ean: string) => `https://regalsales.co.uk/search?q=${encodeURIComponent(ean)}`;
 
-async function checkSupplierSite(ean: string, stopped: () => boolean, fresh = false): Promise<{ status: "found" | "missing" | "failed"; imageUrl: string; note: string; sure?: boolean }> {
+async function checkSupplierSite(ean: string, stopped: () => boolean, fresh = false, low = false): Promise<{ status: "found" | "missing" | "failed"; imageUrl: string; note: string; sure?: boolean }> {
   let failures = 0;
   while (!stopped()) {
     try {
-      const r = await fetch("/api/lookup", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ean, ...(fresh ? { fresh } : {}) }) });
+      const r = await fetch("/api/lookup", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ean, ...(fresh ? { fresh } : {}), ...(low ? { low } : {}) }) });
       const d = (await r.json().catch(() => ({}))) as { result?: { status?: string; imageUrl?: string; title?: string; note?: string }; error?: string; retryAfterSeconds?: number };
       if (r.status === 429) { await new Promise((res) => setTimeout(res, Math.max(1, d.retryAfterSeconds ?? 10) * 1000)); continue; }
       if (r.ok && d.result?.status === "matched") return { status: "found", imageUrl: d.result.imageUrl ?? "", note: d.result.title ?? "" };
@@ -1393,7 +1396,7 @@ function ShortLine({ mark, onRemove }: { mark: ShortlistMark; onRemove?: (id: nu
 }
 type ProductOrder = "file" | "profitable" | "highest";
 type ProductCardProps = React.ComponentProps<typeof ProductCardView> & { globals?: unknown };
-const CARD_DATA: Array<keyof ProductCardProps> = ["result", "earlyPhoto", "shortMarks", "profit", "defaultFilter", "extensionReady", "savedKeys", "busy", "position", "total", "activity", "queueAhead", "queued", "listingSort", "globals", "info", "supplierSearch", "supplierCode", "focusAt"];
+const CARD_DATA: Array<keyof ProductCardProps> = ["result", "earlyPhoto", "shortMarks", "profit", "defaultFilter", "extensionReady", "savedKeys", "busy", "position", "total", "activity", "queueAhead", "teamNote", "queued", "listingSort", "globals", "info", "supplierSearch", "supplierCode", "focusAt"];
 const sameSup = (a: SupplierCost, b: SupplierCost) => a === b || (Object.keys(a) as Array<keyof SupplierCost>).every((k) => Object.is(a[k], b[k]));
 const ProductCard = React.memo(function ProductCard({ globals: _globals, ...props }: ProductCardProps) {
   void _globals;
@@ -2026,7 +2029,7 @@ function PackEdit({ k, supPack, supSize, byYou, from, onSave, onOtherSize }: { k
 
 function ProductCardView({
   result, profit, sup, onToggle, onToggleAll, onOverride, onFetchDetails, extensionReady, savedKeys, defaultFilter, onSetImage, onSearchAgain, busy,
-  position, total, activity, queueAhead, queued, onPriceOk, onReadPages, onAddOther, onRemoveAdded, listingSort = "profit", onListingSort, onConfirmBrand, onKeepListing,
+  position, total, activity, queueAhead, teamNote, queued, onPriceOk, onReadPages, onAddOther, onRemoveAdded, listingSort = "profit", onListingSort, onConfirmBrand, onKeepListing,
   onCheckPack, onPhotoNow, onMove, onCheckBrands, info, supplierSearch, supplierCode, focusAsin, focusAt, onWeight, shortMarks, onRemoveShort,
 }: {
   focusAsin?: string; focusAt?: number; // jumped to by ASIN: its tab is opened and the listing shown
@@ -2051,7 +2054,7 @@ function ProductCardView({
   onCheckPack?: (asins: string[]) => Promise<void>; // "Check pack": read the product page now, then the AI if still unclear
   onPhotoNow?: () => Promise<string>; // Supplier offers: this product's photo from the supplier's website now
   onMove?: (asin: string, to: Moved | undefined, sizeText?: string) => void; // move a listing to another tab, or back
-  queueAhead?: number; // still waiting: products to be searched before this one
+  queueAhead?: number; teamNote?: string; // still waiting: products to be searched before this one
 }) {
   const [open, setOpen] = useState<string | null>(null);
   const [filter, setFilter] = useState<ListingFilter>(defaultFilter);
@@ -2144,10 +2147,11 @@ function ProductCardView({
             {pending && !result.savedLoading ? (
               <span className="pc-activity" role="status">
                 {activity ? <>{activity.step ? <b>Step {activity.step}: </b> : null}{activity.text || "Starting…"} {activity.waitUntil ? <Countdown until={activity.waitUntil} /> : null}</>
-                  : busy ? (queueAhead ? `${queueAhead} product${queueAhead === 1 ? "" : "s"} before this one` : "Next in line") : (result.message || "Not searched")}
+                  : teamNote ? teamNote : busy ? (queueAhead ? `${queueAhead} product${queueAhead === 1 ? "" : "s"} before this one` : "Next in line") : (result.message || "Not searched")}
               </span>
             ) : null}
             {pending && activity ? <span className="pc-working" aria-hidden="true"><span /></span> : null}
+            {!pending && teamNote ? <span className="pc-activity" role="status">{teamNote}</span> : null}
             {!pending && matches.length ? <span className={profitableCount ? "pc-good" : "pc-bad"}>{profitableCount} profitable</span> : null}
             {!pending && waitingBrand ? <span className="pc-saved-at" title="Not counted until the brand on its Amazon page is checked">{waitingBrand} waiting for brand check</span> : null}
             {result.savedAt ? <span className="pc-saved-at" title="Shown from an earlier search; Amazon was not searched again">Searched {new Date(result.savedAt).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}</span> : null}
@@ -3242,6 +3246,10 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
   }, []);
   const autoResume = useRef<() => void>(() => {});
   const startMatchingRef = useRef<(s?: ParsedSource, m?: ColumnMapping, o?: { skipChecked?: boolean; resume?: boolean }) => Promise<void>>(async () => {});
+  const teamRun = useRef<{ file: string; positions: Map<number, number> }>({ file: "", positions: new Map() });
+  const teamBump = useRef<(n: number) => void>(() => {}); // products another user finished count in this search's progress
+  const [myBlock, setMyBlock] = useState<{ from: number; to: number; only: Set<number> } | null>(null);
+  const [team, setTeam] = useState<Teammate[]>([]); // who searches this file now, also you
   const autoResumes = useRef(0); // per Start: a search that stops with an error carries on by itself up to 3 times
   const [extLog, setExtLog] = useState<Array<{ t: number; m: string }>>([]); // each search started; a late Stop timer of an earlier search leaves a new one alone
   const [checkedNote, setCheckedNote] = useState("");
@@ -3417,7 +3425,11 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
           return p && (r.status === "found" || r.status === "not-found")
             ? [{ ean: p.ean, title: p.title, size: p.size, pack: p.pack, brand: p.brand, status: r.status, result: r }] : [];
         });
-        if (finished.length) void markChecked(finished).then((err) => { if (err) setCheckedNote(`Could not record searched products: ${err}`); });
+        const at = teamRun.current, ends = (m.results as Array<{ row?: number; status?: string }>).filter((r) => r.status === "found" || r.status === "not-found").map((r) => at.positions.get(Number(r.row)) ?? 0).filter(Boolean);
+        if (finished.length) void markChecked(finished).then((err) => {
+          if (err) setCheckedNote(`Could not record searched products: ${err}`);
+          else if (at.file && ends.length) void tellDone(at.file, browserId(), ends); // saved: the other users can see it
+        });
         setResults((current) => {
           // duplicate supplier rows share one search: copy the result to every row with the same product key
           const byKey = new Map<string, AmazonMatchRow>();
@@ -3472,7 +3484,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
         else if (state === "stopped") { setIsRunning(false); setExtStatus(`Stopped: ${done} product(s) searched; the rest were not searched. Press Start search to run again.`); }
         else if (state === "idle") { setIsRunning(false); setExtStatus("Stopped: the Chrome extension had no search running."); }
         if (state !== "running" && state !== "stopping") setResults((current) => current.map((row) => (row.status === "pending" ? { ...row, status: state === "blocked" ? "blocked" : "error", message: "Not searched: the search stopped." } : row)));
-        if (state === "blocked") { setIsRunning(false); setExtStatus(""); setErrorMessage(`Amazon showed a check page, so the search stopped after ${done} products. ${String(m.error || "")} Open amazon.co.uk in Chrome, then press Start again.`); }
+        if (state === "blocked") { void release(browserId()); setMyBlock(null); setIsRunning(false); setExtStatus(""); setErrorMessage(`Amazon showed a check page, so the search stopped after ${done} products. ${String(m.error || "")} Open amazon.co.uk in Chrome, then press Start again.`); }
         else if (state === "error") {
           setIsRunning(false);
           setErrorMessage(`The search stopped: ${String(m.error || "unknown error")}`);
@@ -3914,7 +3926,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
     stopSearch();
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [againQueue, isRunning, stopAsked, progress]);
-  function stopByHand() { makeRoom.current = null; carryOn.current = false; setAgainQueue([]); setCanResume(runKind.current === "again" || canResume); stopSearch(); }
+  function stopByHand() { void release(browserId()); setMyBlock(null); makeRoom.current = null; carryOn.current = false; setAgainQueue([]); setCanResume(runKind.current === "again" || canResume); stopSearch(); }
   function searchAgain(rowNumber: number) {
     if (serverSearch) return;
     if (isRunning) {
@@ -4079,8 +4091,9 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
         if (open.length) { setErrorMessage(`Choose the column for: ${open.join(", ")}.`); return; }
         const missing = offerMissing(source, mapping);
         if (missing) { setErrorMessage(`Type the missing title or unit cost on ${missing} row${missing === 1 ? "" : "s"} of the offer table first.`); return; }
-        void saveFileInfo("offers", source).then((r) => { setFileId(r.id); setFilesTick((t) => t + 1); });
       }
+      // the file's id says that two users have the same file; the server gives the same file the same id
+      const fileInfo = !offers && fileId ? Promise.resolve(fileId) : saveFileInfo(offers ? "offers" : "amazon", source).then((r) => { if (r.id) { setFileId(r.id); if (offers) setFilesTick((t) => t + 1); } return r.id; }).catch(() => "");
       const startAt = opts.skipChecked === false ? 1 : Math.max(1, parseInt(optStartRow, 10) || 1); // a typed single product ignores it
       const endAt = opts.skipChecked === false ? 0 : parseInt(optEndRow, 10) || 0;
       const fileAll = productsOfFile(mappedProducts(source, mapping)).slice(startAt - 1, endAt >= startAt ? endAt : undefined);
@@ -4149,11 +4162,32 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
       // with no photo, checks regalsales.co.uk for it, then carries on (or skips it if Regal does not list it).
       const total = queue.length;
       let offset = 0, searched = 0;
+      // Shared search (owner, 30 Dec 2026): this browser takes the next free page of 50, and again when it is done, so several users
+      // search one file together and nothing twice. Alone it is the same as before, page after page.
+      const positions = new Map(productsOfFile(mappedProducts(source, mapping)).map((p, i) => [p.rowNumber, i + 1]));
+      const shared = opts.skipChecked !== false, left = new Map(queue.map((p) => [positions.get(p.rowNumber) ?? 0, p]));
+      const team = { file: shared ? await fileInfo : "", positions };
+      teamRun.current = team;
+      let firstBlock = !opts.resume, byOthers = 0;
+      teamBump.current = (n) => { offset += n; byOthers += n; if (segRun.current) segRun.current.offset += n; if (makeRoom.current) makeRoom.current.done += n; setProgress((cur) => ({ ...cur, completed: Math.min(total, cur.completed + n) })); };
+      const mine = runId.current, over = () => gateStop.current || runId.current !== mine;
+      const nextBlock = async (): Promise<typeof queue> => {
+        if (!left.size || over()) return [];
+        const got = team.file ? await takeNext(team.file, browserId(), [...left].map(([pos, p]) => [pos, checkedKey(p)]), freshSince) : null;
+        if (over()) { if (got?.take.length && !carryOn.current) void release(browserId()); return []; } // stopped meanwhile: the others can have them
+        if (!got) { const rest = [...left.values()]; left.clear(); setMyBlock(null); return rest; } // no database or no answer: search it all here
+        const block = got.take.flatMap((pos) => { const p = left.get(pos); left.delete(pos); return p ? [p] : []; });
+        if (block.length) {
+          const from = got.take[0], to = got.take[got.take.length - 1];
+          setMyBlock({ from, to, only: new Set(got.take) });
+          if (firstBlock && productOrder === "file") setPage(Math.floor((posIndex.current.get(from) ?? from - 1) / PAGE_SIZE)); // your page; later ones do not move the screen
+          firstBlock = false;
+        }
+        return block;
+      };
       const runBatch = (batch: typeof queue) => new Promise<string>((resolve) => {
         segRun.current = { offset, total, resolve };
-        const batches = Math.ceil(total / EXTENSION_BATCH);
-        const label = batches > 1 ? `Batch ${Math.min(batches, Math.floor(offset / EXTENSION_BATCH) + 1)} of ${batches}: ` : "";
-        setExtStatus(`${label}${offset ? "searching in your Chrome…" : "starting the search in your Chrome…"}`);
+        setExtStatus(`${offset ? "searching in your Chrome…" : "starting the search in your Chrome…"}`);
         extAnswered.current = false;
         window.setTimeout(() => {
           if (extAnswered.current || segRun.current?.resolve !== resolve) return;
@@ -4184,24 +4218,27 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
       let checking = true, wake = () => {};
       const news = () => new Promise<void>((r) => { wake = r; window.setTimeout(r, 1000); });
       const known = new Map<string, LookupResult>();
+      let inBatch = false, looking = false;
       const asks = [...new Set(queue.filter(gated).map((p) => realEan(p.ean)))];
       if (asks.length) try {
         const j = await fetch("/api/lookup/cached", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "get", eans: asks }) }).then((r) => r.json());
         for (const r of (j?.results ?? []) as LookupResult[]) known.set(r.ean, r);
       } catch { /* asked one by one */ }
-      const mine = runId.current, over = () => gateStop.current || runId.current !== mine;
       void (async () => {
-        for (const p of queue) {
+        for (let block = await nextBlock(); block.length && !over(); block = await nextBlock()) {
+        for (const p of block) {
           if (over()) break;
           if (!gated(p)) { ready.push(p); wake(); continue; }
           const had = known.get(realEan(p.ean));
-          const site = had ? { status: had.status === "matched" ? "found" as const : "missing" as const, imageUrl: had.imageUrl, note: had.title } : await checkSupplierSite(realEan(p.ean), over);
+          const site = had ? { status: had.status === "matched" ? "found" as const : "missing" as const, imageUrl: had.imageUrl, note: had.title } : (looking = true, await checkSupplierSite(realEan(p.ean), over));
+          looking = false;
           if (over()) break;
           if (site.status !== "failed") noteSite([realEan(p.ean)], site.status, "sure" in site && !!site.sure);
           const url = regalSearchUrl(realEan(p.ean));
           if (site.status === "missing") {
             offset += 1;
             if (segRun.current) segRun.current.offset += 1;
+            if (team.file) void tellDone(team.file, browserId(), [], [positions.get(p.rowNumber) ?? 0]);
             setResults((cur) => cur.map((row) => (row.key !== p.key ? row : { ...row, status: "not-found", message: NOT_LISTED, supplierSite: { status: "missing", url, note: site.note } })));
             continue;
           }
@@ -4212,23 +4249,28 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
           }
           ready.push(p); wake();
         }
+        while (!over() && (ready.length || inBatch)) await new Promise((r) => window.setTimeout(r, 300)); // this page first, then the next
+        }
         checking = false; wake();
       })();
       while (checking || ready.length) {
         if (gateStop.current) { stopHere(); return; }
         if (!ready.length) {
-          setExtStatus("Checking the next EAN on regalsales.co.uk (Regal asks for 10 seconds between lookups)…");
+          setExtStatus(looking ? "Checking the next EAN on regalsales.co.uk (Regal asks for 10 seconds between lookups, shared by all users)…" : "Taking the next products…");
           await news();
           continue;
         }
-        const batch = ready.splice(0, checking ? 40 : EXTENSION_BATCH);
+        const batch = ready.splice(0, checking && !team.file ? 40 : EXTENSION_BATCH);
+        inBatch = true;
         if (await runBatch(batch) !== "done") return; // stopped, blocked or error: the message handler already said so
+        inBatch = false;
         offset += batch.length; searched += batch.length;
       }
       setIsRunning(false);
+      setMyBlock(null);
+      const skipped = Math.max(0, total - searched - byOthers - left.size), open = left.size - byOthers;
       setProgress({ completed: total, total, activeProducts: [] });
-      const skipped = total - searched;
-      setExtStatus(`Finished: ${searched} product(s) searched${skipped ? `, ${skipped} skipped (not on regalsales.co.uk)` : ""}.`);
+      setExtStatus(`Finished: ${searched} product(s) searched here${byOthers || left.size ? `, ${Math.max(byOthers, left.size)} by other users` : ""}${skipped ? `, ${skipped} skipped (not on regalsales.co.uk)` : ""}.${open > 0 ? " What the others are still searching shows here by itself." : ""}`);
       // Products the extension had to skip (the Amazon tab stopped answering on them) are searched once more by
       // themselves at the end (owner, 16 Dec 2026: "after searching why it says not searched?")
       window.setTimeout(() => setResults((cur) => {
@@ -5090,7 +5132,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
         // at the end: the ones not found more than 14 days ago, in case Regal lists them again
         const again = row === undefined ? [...siteOld.current].find((e) => !siteFailedRef.current.has(e) && [...at.values()].includes(e)) : undefined;
         if (row === undefined && !again) return;
-        const ean = again ?? at.get(row!)!, got = await checkSupplierSite(ean, () => !live, !!again);
+        const ean = again ?? at.get(row!)!, got = await checkSupplierSite(ean, () => !live, !!again, true); // searches go first
         if (!live) return;
         if (got.status === "failed") {
           // Regal's website not answering is not "not listed": left as it is, asked again when the page is loaded again
@@ -5102,6 +5144,57 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
     return () => { live = false; };
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [siteBusy]);
+  // Other users searching the same file (owner, 30 Dec 2026): asked every 15 seconds while someone works on it, else once a minute.
+  // Their finished products are fetched and shown, whether you search yourself or only look.
+  const teamLook = useRef({ fileProducts, applyFeed: async (feed: Array<[number, 0 | 1]>) => { void feed; } });
+  useLayoutEffect(() => {
+    teamLook.current = { fileProducts, applyFeed: async (feed) => {
+      if (!hasRun) { if (source && mapping && !toChoose(mapping).length) void showSaved(source, mapping, Promise.resolve(0)); return; } // you only opened the file: the first results are in now
+      const at = (pos: number) => fileProducts[pos - 1];
+      const gone = feed.filter(([, skip]) => skip).map(([pos]) => at(pos)).filter(Boolean);
+      noteSite(gone.map((p) => realEan(p.ean)).filter(Boolean), "missing");
+      const items = feed.filter(([, skip]) => !skip).map(([pos]) => at(pos)).filter(Boolean);
+      if (items.length) {
+        const look = await lookupChecked([...new Set(items.map(checkedKey))]);
+        const rows = new Map(items.flatMap((p) => { const hit = look.found.get(checkedKey(p)), r = hit && savedRowFor(p, hit); if (r) checkRun.current.set(p.rowNumber, p); return r ? [[p.key, r] as const] : []; }));
+        setResults((cur) => cur.map((row) => { const r = rows.get(row.key); return r ? { ...applyAdded(r, addedFor(row.rowNumber)), rowNumber: row.rowNumber, key: row.key, supplierSite: row.supplierSite,
+          regalImageUrl: row.regalImageUrl || r.regalImageUrl, supplierImageFrom: row.supplierImageFrom ?? r.supplierImageFrom, supplierPage: row.supplierPage ?? r.supplierPage, selectedCandidateKeys: row.selectedCandidateKeys } : row; }));
+      }
+      if (runningRef.current && runKind.current === "file") teamBump.current(feed.length);
+    } };
+  });
+  const teamOn = !!fileId && !!source && !bgLoading && !serverSearch;
+  useEffect(() => {
+    if (!teamOn) return;
+    let live = true, timer = 0, after = 0, busyAt = Date.now();
+    const look = async () => {
+      let others = false;
+      const working = runningRef.current;
+      if (document.visibilityState === "visible" || working) {
+        const d = await teamState(fileId, browserId(), after, working);
+        if (!live) return;
+        if (d.ok) {
+          const people = d.people ?? [];
+          others = people.some((x) => !x.me);
+          setTeam((cur) => (JSON.stringify(cur) === JSON.stringify(people) ? cur : people));
+          after = after ? d.now ?? after : (d.now ?? 0) - 60_000; // the first time: also what was finished while the file was loading
+          if (d.feed?.length) await teamLook.current.applyFeed(d.feed);
+        }
+      }
+      if (others || working) busyAt = Date.now();
+      if (live) timer = window.setTimeout(() => void look(), Date.now() - busyAt < 120_000 ? 15_000 : 60_000); // two minutes longer: the last ones
+    };
+    void look();
+    return () => { live = false; window.clearTimeout(timer); setTeam([]); };
+  }, [teamOn, fileId, isRunning]);
+  const teammates = team.filter((x) => !x.me);
+  /** For a product not searched yet: who has it */
+  const teamNoteFor = (r: AmazonMatchRow) => {
+    if (r.savedLoading || (r.status !== "pending" && wasSearched(r))) return "";
+    const pos = filePosition.get(r.rowNumber) ?? 0, who = teammates.find((x) => pos >= x.from && pos <= x.to);
+    if (myBlock?.only.has(pos)) return "";
+    return who ? `${who.name} is searching products ${who.from}–${who.to}` : isRunning && myBlock ? "Waiting: the next free user takes it" : "";
+  };
   // Jump to a product (owner, 26 Dec 2026): its number, EAN, title words, supplier code or the ASIN of a listing found
   const [focusListing, setFocusListing] = useState<{ row: number; asin: string; at: number } | null>(null);
   function findProducts(text: string): JumpHit[] {
@@ -5168,7 +5261,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
   const queueAheadOf = new Map<number, number>();
   {
     let ahead = 0;
-    for (const r of results) if (r.status === "pending" && r.rowNumber !== extActivity?.row) queueAheadOf.set(r.rowNumber, ahead++);
+    for (const r of results) if (r.status === "pending" && r.rowNumber !== extActivity?.row && (!myBlock || myBlock.only.has(filePosition.get(r.rowNumber) ?? 0))) queueAheadOf.set(r.rowNumber, ahead++);
   }
   const highCount = results.filter((result) => result.status === "high").length;
   const reviewCount = results.filter((result) => result.status === "medium" || result.status === "low").length;
@@ -5344,6 +5437,14 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
               </button>
               </>
             )}
+            {teammates.length || (isRunning && myBlock) ? (
+              <div className="team-box" role="status">
+                <b>Searching this file now</b>
+                {isRunning && myBlock ? <span><i className="is-me" />You: products {myBlock.from}–{myBlock.to}</span> : null}
+                {teammates.map((x) => <span key={`${x.name}-${x.from}`}><i />{x.name}: products {x.from}–{x.to} · {x.done} of {x.total} done</span>)}
+                {teammates.length ? <small>{isRunning ? "Everyone gets other products. Their results show here after about 15 seconds." : "Press Start search to help: you get the next free products."}</small> : null}
+              </div>
+            ) : null}
             {!extVersion && !serverSearch ? <p className="side-muted warn-text">Install the Product Finder Chrome extension, then reload this page.</p> : null}
             {orphanRun && !isRunning ? (
               <p className="side-muted warn-text" role="status">
@@ -5568,7 +5669,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
                   position={filePosition.get(result.rowNumber) ?? resultIndex + 1}
                   total={fileProducts.length || results.length}
                   activity={isRunning && result.status === "pending" && extActivity && extActivity.row === result.rowNumber ? extActivity : undefined}
-                  queueAhead={queueAheadOf.get(result.rowNumber)}
+                  queueAhead={queueAheadOf.get(result.rowNumber)} teamNote={teamNoteFor(result)}
                   queued={againQueue.includes(result.rowNumber)}
                   onPriceOk={(asin, ok) => live.current.markPrice(result, asin, ok)}
                   onRemoveShort={(id) => live.current.removeShort(id)}

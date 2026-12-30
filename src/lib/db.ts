@@ -13,7 +13,7 @@ import { neon } from "@neondatabase/serverless";
 
 export const dbUrl = () => (process.env.DATABASE_URL || "").trim();
 
-const VERSION = "8"; // raise it when TABLES changes: every statement must be safe to run again
+const VERSION = "9"; // raise it when TABLES changes: every statement must be safe to run again
 const TABLES = [
   `create table if not exists finder.products (
     id bigint generated always as identity primary key, key bytea not null unique, ean text not null default '', title text not null default '',
@@ -73,6 +73,10 @@ const TABLES = [
     id bigint generated always as identity primary key, item_id bigint not null references finder.shortlist (id) on delete cascade, user_id integer not null,
     action text not null, reason text not null default '', at timestamptz not null default now())`,
   `create index if not exists shortlist_events_item on finder.shortlist_events (item_id, id)`,
+  // Who is searching which product now (owner, 30 Dec 2026), see api/team-search; rows go after a day
+  `create table if not exists finder.search_claims (key bytea primary key, file_id text not null, pos integer not null, user_id integer not null references finder.users (id) on delete cascade,
+    browser text not null, claimed_at timestamptz not null default now(), alive_at timestamptz not null default now(), done_at timestamptz, skipped boolean not null default false)`,
+  `create index if not exists search_claims_file on finder.search_claims (file_id, done_at)`,
   // Keepa answers (owner, 29 Dec 2026), see api/keepa: one per ASIN, used for 7 days
   `create table if not exists finder.keepa (asin text primary key, data jsonb not null, fetched_at timestamptz not null default now())`,
   // Monthly sales per listing (owner, 29 Dec 2026): keepa_at = when Keepa was asked
