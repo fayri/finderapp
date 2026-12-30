@@ -19,7 +19,7 @@ export type KeepaData = {
 export function feeOf(product: unknown): KeepaFee | null {
   const p = (product ?? {}) as Raw, s = (p.stats ?? {}) as Raw, now = (s.current ?? []) as number[];
   const pct = num(p.referralFeePercentage) || num(p.referralFeePercent), at = num(s.buyBoxPrice) || num(now[BUY_BOX]) || num(now[NEW]) || num(now[AMAZON]);
-  return pct && pct <= 100 && at ? { pct: Math.round(pct * 100) / 100, at: at / 100 } : null;
+  return pct && pct <= 100 && at ? { pct: Math.round(pct * 100) / 100, at: at / 100, cat: (Array.isArray(p.categoryTree) ? (p.categoryTree as Array<{ name?: string }>) : []).map((c) => c?.name).filter(Boolean).join(" > ").slice(0, 300) } : null;
 }
 const AMAZON = 0, NEW = 1, SALES = 3, COUNT_NEW = 11, BUY_BOX = 18; // places in Keepa's csv and statistics lists
 const AMAZON_UK = "A3P5ROKL5A1OLE"; // Amazon's own seller number on amazon.co.uk

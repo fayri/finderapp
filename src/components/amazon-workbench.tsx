@@ -807,6 +807,7 @@ interface ListingProfit {
   preset: FeePreset; presetFrom: string; listingPrice: number; weight: ParcelWeight;
   feePct?: number; // own referral fee % typed for this listing
   keepaFee?: boolean; // the fee is the one Keepa gives for this listing
+  keepaCat?: string; // and its category there
   tooGood?: boolean; // suspicious profit (Settings, default £3+) not marked OK: under Profitable, "to check"
 }
 
@@ -839,7 +840,7 @@ function listingProfit(result: AmazonMatchRow, candidate: AmazonSearchCandidate,
   const byCategory = candidate.category ? presetFor(candidate.category) : s.preset, seen = o.preset || (o.feePct ?? 0) > 0 ? null : keepaFeeOf(candidate.asin), byKeepa = feeByKeepa(seen, byCategory);
   const preset = (o.preset as FeePreset | undefined) ?? byKeepa?.preset ?? byCategory;
   const feePct = o.feePct && o.feePct > 0 ? o.feePct : undefined; // your own % for this listing (owner, 27 Dec 2026)
-  const presetFrom = feePct ? "your own fee for this listing" : o.preset ? "chosen by you" : byKeepa ? `Keepa: ${seen!.pct}% at ${gbp(seen!.at)}${byKeepa.preset !== byCategory || byKeepa.pct ? ` (the category "${candidate.category || "not read"}" alone would say ${feeShort(byCategory)})` : ""}` : candidate.category ? `Amazon category: ${candidate.category}` : "default (no category read yet)";
+  const presetFrom = feePct ? "your own fee for this listing" : o.preset ? "chosen by you" : byKeepa ? `Fee and category from Keepa: ${seen!.cat || "no category name"} · ${seen!.pct}% at ${gbp(seen!.at)}` : candidate.category ? `Estimate from the Amazon category until Keepa answers: ${candidate.category}` : "Estimate: no category read yet";
   const listingPrice = atPrice ?? (o.price && o.price > 0 ? o.price : parsePounds(candidate.price));
   // The SMALLER pack is costed (owner, 26 Dec 2026: "supplier will give me the packing they have and I'll sell what I want to
   // sell; the calculation goes with the smaller one using unit cost"). Amazon 3, supplier 12: a pack of 3 at the full Amazon
@@ -857,7 +858,7 @@ function listingProfit(result: AmazonMatchRow, candidate: AmazonSearchCandidate,
   // Shipping and packaging at the full slab rate for the weight of the pack that is costed (0.47 kg x 3 = 1.41 kg)
   const weight = parcelWeight(candidate.amazonTitle || candidate.title, result.title + " " + (result.size || ""), packUsed, sup.unitKg, amazonPack);
   const st: ProfitSettings = { ...s, ...parcelCosts(weight.slot, s) };
-  const base = { amazonPack, packUsed, per, mode, modeText, noteText, preset, presetFrom, feePct, keepaFee: !!byKeepa, listingPrice, weight } as const;
+  const base = { amazonPack, packUsed, per, mode, modeText, noteText, preset, presetFrom, feePct, keepaFee: !!byKeepa, keepaCat: byKeepa ? seen!.cat : undefined, listingPrice, weight } as const;
   if (!Number.isFinite(listingPrice) || !Number.isFinite(sup.packPrice)) return { ok: false, calc: null, ...base };
   const calc = same
     ? calculateProfit(listingPrice, sup.packPrice, st, preset, feePct ?? byKeepa?.pct)
@@ -1857,7 +1858,7 @@ function breakdownOf(result: AmazonMatchRow, k: ListingProfit, sup: SupplierCost
     ["", k.modeText, `${pcs(k.packUsed)}`],
     ["Amazon", k.packUsed === k.amazonPack ? `Selling price for ${pcs(k.packUsed)}` : `Selling price for ${pcs(k.packUsed)} (${gbp4(k.listingPrice)} ÷ ${pcs(k.amazonPack)} × ${pcs(k.packUsed)})`, gbp4(c.price)],
     ["Supplier", k.mode === "same" ? `Product cost (pack of ${pcs(sup.pack)})` : k.per > 1 ? `Product cost of ${pcs(k.packUsed)} pieces = ${k.packUsed} × ${result.size.trim()} (${gbp4(sup.packPrice)} ÷ ${sup.pack} = ${gbp4(ceil4(sup.unit))}, × ${k.packUsed}${ceil4(sup.unit) * k.packUsed > sup.packPrice + 1e-9 ? "; not more than the pack price" : ""})` : `Product cost for ${k.packUsed} (${gbp4(sup.packPrice)} ÷ ${sup.pack} = ${gbp4(ceil4(sup.unit))}, × ${k.packUsed}${ceil4(sup.unit) * k.packUsed > sup.packPrice + 1e-9 ? "; not more than the pack price" : ""})`, gbp4(c.cog)],
-    ["Amazon", `Referral fee ${c.referralMin ? `(${gbp4(c.price)} × ${c.refPct}% is under the minimum of ${gbp4(c.referral)})` : `(${gbp4(c.price)} × ${c.refPct}%)`} · ${k.feePct ? "your own fee" : k.keepaFee ? "from Keepa" : feeShort(k.preset)}`, gbp4(c.referral)],
+    ["Amazon", `Referral fee ${c.referralMin ? `(${gbp4(c.price)} × ${c.refPct}% is under the minimum of ${gbp4(c.referral)})` : `(${gbp4(c.price)} × ${c.refPct}%)`} · ${k.feePct ? "your own fee" : k.keepaFee ? `Keepa: ${(k.keepaCat || "").split(" > ").pop() || "this listing"}` : `${feeShort(k.preset)}, ${k.presetFrom === "chosen by you" ? "chosen by you" : "estimate"}`}`, gbp4(c.referral)],
     ...(profit.dsfOn === false ? [] : [["Amazon", `Digital services fee (${gbp4(c.referral)} × ${profit.dsfPct}%)`, gbp4(c.dsf)] as WorkLine]),
     ["Amazon", profit.vatPct > 0 ? `VAT ${profit.vatPct}% inside the price (${gbp4(c.price)} ÷ ${100 + profit.vatPct} × ${profit.vatPct})` : "VAT", gbp4(c.vat)],
     weightLine,
@@ -1889,7 +1890,7 @@ function ComparisonDetail({ result, candidate, k, sup, profit, onOverride, onFet
     ["Price", `${gbp(sup.packPrice)} pack · ${gbpUnit(sup.unit)} unit`, `${Number.isFinite(k.listingPrice) ? `${gbp(k.listingPrice)}${k.amazonPack === 1 ? "" : " pack"} · ${gbp(amazonUnit(k))} ${one}` : "no £ price"}${candidate.buyBox && candidate.buyBox !== candidate.price ? ` (Buy Box ${candidate.buyBox})` : ""}`],
     ["Code", `EAN ${result.ean || "—"}`, <AsinChip key="asin" asin={candidate.asin} url={url} />],
     ["Weight", sup.unitKg ? `${Math.round(sup.unitKg * 10000) / 10000} kg each` : "—", `${k.weight.kg != null ? `about ${k.weight.kg} kg parcel` : "assumed under 2 kg"} (${k.weight.why})`],
-    ["Category", "—", candidate.category || "not read yet"],
+    ["Category", "—", k.keepaCat ? `${k.keepaCat} (Keepa)` : candidate.category || "not read yet"],
     ["Seller", "—", candidate.sellerChecked ? `${sellerName(candidate.soldBy) || "not shown"}${candidate.offers ? ` · ${candidate.offers} new offer${candidate.offers === 1 ? "" : "s"}` : ""}` : "not read yet"],
   ];
   const breakdown = breakdownOf(result, k, sup, profit);
@@ -2346,7 +2347,7 @@ function ProductCardView({
                         </span>
                       ) : null}
                       <span className="pc-chip"><b>Price</b> {Number.isFinite(k.listingPrice) ? gbp(k.listingPrice) : "—"}{k.amazonPack !== 1 && Number.isFinite(k.listingPrice) ? <small> {gbp(amazonUnit(k))} {k.per > 1 ? `per ${k.per}` : "each"}</small> : null}{candidate.buyBox && candidate.buyBox !== candidate.price ? <small> Buy Box {candidate.buyBox}</small> : null}</span>
-                      <span className="pc-chip"><b>Fee</b> {k.feePct ? `${k.feePct}% · set by you` : k.keepaFee ? `${k.calc?.refPct ?? ""}% · Keepa` : `${k.calc ? `${k.calc.refPct}% · ` : ""}${feeShort(k.preset)}`}</span>
+                      <span className="pc-chip"><b>Fee</b> {k.feePct ? `${k.feePct}% · set by you` : k.keepaFee ? `${k.calc?.refPct ?? ""}%${k.keepaCat ? ` ${k.keepaCat.split(" > ").pop()}` : ""} · Keepa` : `${k.calc ? `${k.calc.refPct}% ` : ""}${feeShort(k.preset)} · ${k.presetFrom === "chosen by you" ? "set by you" : "estimate"}`}</span>
                       <SalesChip asin={candidate.asin} label={candidate.bought} match={keepaTurn(result, candidate, k, profit) !== null} />
                       {candidate.addedByYou ? <span className="pc-chip warn" title="You moved this listing from Other sizes">Added by you
                         {onRemoveAdded ? <> · <button type="button" className="pc-linkbtn" onClick={(e) => { e.stopPropagation(); onRemoveAdded(candidate.asin); }}>move back</button></> : null}</span> : null}

@@ -29,7 +29,7 @@ export function presetFor(category: string | undefined): FeePreset {
   if (has("grocer", "gourmet")) return "grocery";
   if (/\bpets?\b/.test(c) && has("food", "treat", "clothing", "clothes")) return "petfood";
   if (has("beauty", "health", "personal care", "drugstore")) return "beauty";
-  if (has("jewel")) return "jewellery";
+  if (has("jewel") && !has("clean", "care", "accessor")) return "jewellery"; // "Jewellery Accessories > Cleaning & Care" is a polish, not jewellery (owner, 30 Dec 2026: Goddards)
   if (has("diy", "tools", "home improvement", "adhesive")) return "tools";
   if (has("home products")) return "home";
   if (has("kitchen", "home")) return "kitchen";
@@ -41,7 +41,7 @@ export function presetFor(category: string | undefined): FeePreset {
 // most likely worked it out at. Keepa gives one percentage at one price, worked out from pennies (£0.60 of £7.49 = 8.01%), and
 // Amazon's fee changes with the price (8% to £20, then 15%). So the row of Amazon's table that gives this percentage at that price
 // is used, first the one of the listing's own category; a percentage no row gives (7% electronics) is used as it is.
-export type KeepaFee = { pct: number; at: number };
+export type KeepaFee = { pct: number; at: number; cat?: string }; // cat = Amazon's category path as Keepa has it
 const gives = (p: FeePreset, f: KeepaFee) => {
   const row = PRESETS[p], rate = rateFor(row.tiers, row.pct, f.at), near = 0.06 + 0.5 / f.at; // half a penny either way
   return Math.abs(rate - f.pct) <= near || (rate * f.at < row.min * 100 && Math.abs((row.min * 100) / f.at - f.pct) <= near); // or the £0.25 minimum
@@ -121,13 +121,13 @@ export interface ProfitResult {
 
 export type SavedCalc = { net?: number; margin?: number; price?: number; cost?: number; shipping?: number; packaging?: number; fee?: number; feePct?: number; feeName?: string };
 /** A calculation kept earlier (Shortlisted page) with Keepa's fee; null = nothing to correct: no fee known, your own fee, or the same */
-export function withKeepaFee(c: SavedCalc, category: string | undefined, f: KeepaFee | null): { net: number; margin: number; roi: number; pct: number; fee: number } | null {
+export function withKeepaFee(c: SavedCalc, category: string | undefined, f: KeepaFee | null): { net: number; margin: number; roi: number; pct: number; fee: number; cat: string } | null {
   const by = feeByKeepa(f, presetFor(category));
   if (!by || !c.price || c.fee === undefined || c.net === undefined || /^(Own fee|Keepa)/.test(c.feeName || "")) return null;
   const row = PRESETS[by.preset], pct = by.pct ?? rateFor(row.tiers, row.pct, c.price), fee = Math.max(ceil4((c.price * pct) / 100), row.min);
   if (Math.abs(fee - c.fee) < 0.005) return null;
   const net = round4(c.net + c.fee - fee), capital = (c.cost ?? 0) + (c.shipping ?? 0) + (c.packaging ?? 0);
-  return { net, margin: (net / c.price) * 100, roi: capital > 0 ? (net / capital) * 100 : NaN, pct, fee };
+  return { net, margin: (net / c.price) * 100, roi: capital > 0 ? (net / capital) * 100 : NaN, pct, fee, cat: f?.cat || "" };
 }
 
 export function calculateProfit(price0: number, cog0: number, s: ProfitSettings, preset: FeePreset = s.preset, ownPct?: number): ProfitResult {

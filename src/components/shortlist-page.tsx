@@ -121,7 +121,7 @@ function Card({ item, onDone, onSeen }: { item: Item; onDone: (text: string, war
         <div className="sl-profit">
           <strong className={(now.net ?? 0) > 0 ? "is-good" : "is-bad"}>{gbp(now.net)}</strong>
           <small>pack of {c.pack ?? "—"} · margin {pct(now.margin)} · ROI {pct(now.roi)}</small>
-          {fixed ? <small className="sl-fee" title="The calculation in Details and the row in the Google Sheet stay as they were that day">Fee {fixed.pct}% = {gbp(fixed.fee)}, from Keepa. That day: {c.feePct}% = {gbp(c.fee)}, profit {gbp(c.net)}</small> : null}
+          {fixed ? <small className="sl-fee" title="The calculation in Details and the row in the Google Sheet stay as they were that day">Fee {fixed.pct}% = {gbp(fixed.fee)}, from Keepa{fixed.cat ? ` (${fixed.cat.split(" > ").pop()})` : ""}. That day: {c.feePct}% = {gbp(c.fee)}, profit {gbp(c.net)}</small> : null}
           <span className={`sl-status ${item.status}`}>{LABEL[item.status]}</span>
         </div>
       </div>

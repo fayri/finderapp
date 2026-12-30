@@ -120,7 +120,7 @@ export function KeepaPanel({ asin, price, netAt }: { asin: string; price?: numbe
             <div><dt>New offers</dt><dd>{int(d.offers)}<small>90-day average {int(d.offers90)}</small></dd></div>
             {diff !== null && price ? <div><dt>Price of this listing</dt><dd>£{price.toFixed(2)}<small>{diff === 0 ? "same as" : `${Math.abs(diff)}% ${diff > 0 ? "above" : "below"}`} the 90-day average {gbp(avg)}</small></dd></div> : null}
             {typeof net === "number" ? <div><dt>Gross profit at the average price</dt><dd className={net > 0 ? "kp-good" : "kp-bad"}>{net < 0 ? "-" : ""}£{Math.abs(net).toFixed(2)}<small>if it sells at {gbp(avg)}</small></dd></div> : null}
-            {d.fee ? <div><dt>Amazon&apos;s referral fee</dt><dd>{d.fee.pct}%<small>worked out by Keepa at {gbp(d.fee.at * 100)}</small></dd></div>
+            {d.fee ? <div><dt>Amazon&apos;s referral fee</dt><dd>{d.fee.pct}%<small>{gbp(Math.max(25, Math.round(d.fee.pct * d.fee.at)))} at {gbp(d.fee.at * 100)}{d.fee.cat ? ` · ${d.fee.cat}` : ""}</small></dd></div>
               : d.fee === undefined ? <div><dt>Amazon&apos;s referral fee</dt><dd>—<small>press Refresh below to get it</small></dd></div> : <div><dt>Amazon&apos;s referral fee</dt><dd>not known</dd></div>}
             {d.size || d.items ? <div><dt>Size and items</dt><dd>{d.size || "—"}{d.items ? <small>number of items: {d.items}</small> : null}</dd></div> : null}
             {d.packWeight || d.itemWeight ? <div><dt>Weight with packing</dt><dd>{d.packWeight ? `${int(d.packWeight)} g` : "—"}{d.itemWeight ? <small>item only {int(d.itemWeight)} g</small> : null}</dd></div> : null}

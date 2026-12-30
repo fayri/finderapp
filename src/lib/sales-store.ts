@@ -63,12 +63,12 @@ export const saleTextOf = (asin: string, label: string | undefined) => {
 const done = (a: string) => !!sales.get(a)?.keepa?.feed; // a number from before 30 Dec 2026 has no fee yet: asked once more
 
 const post = (body: Record<string, unknown>) => fetch("/api/keepa", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }).then((r) => r.json()).catch(() => ({ ok: false, error: "" }));
-type Row = [number | null, number | null, number | null, 0 | 1, number, number | null, [number, number] | null, 0 | 1];
+type Row = [number | null, number | null, number | null, 0 | 1, number, number | null, [number, number, string] | null, 0 | 1];
 function take(rows: Record<string, Row> | undefined) {
   const list = Object.entries(rows ?? {});
   for (const [a, [sold, drops, rank, asked, at, amazon, fee, feed]] of list) {
     if (keepaFeeOf(a)?.pct !== fee?.[0]) feeVersion++;
-    sales.set(a, { amazon, keepa: asked ? { sold, drops, rank, fee: fee ? { pct: fee[0], at: fee[1] } : null, feed: !!feed } : null, at });
+    sales.set(a, { amazon, keepa: asked ? { sold, drops, rank, fee: fee ? { pct: fee[0], at: fee[1], cat: fee[2] } : null, feed: !!feed } : null, at });
   }
   if (list.length) tell();
 }

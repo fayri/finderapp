@@ -1,6 +1,6 @@
 # FinderApp: full specification (rebuild guide)
 
-Last updated 30 Dec 2026 (shared search, products not on the supplier's website hidden, Keepa only for close titles, rules Best / Good, monthly sales on every match, Keepa button, seller and Sold by Amazon, Shortlisted page, weight working; before: login, new database, photos at once, two tabs hidden, less Render bandwidth, suspicious profit limit, special fee, Amazon unit price). This is the single source for rebuilding FinderApp. It lists every rule the owner has set and how the app applies it. Where it disagrees with older sections of PROJECT_BRAIN.md, this file wins.
+Last updated 30 Dec 2026 (referral fee and category from Keepa, shared search, products not on the supplier's website hidden, Keepa only for close titles, rules Best / Good, monthly sales on every match, Keepa button, seller and Sold by Amazon, Shortlisted page, weight working; before: login, new database, photos at once, two tabs hidden, less Render bandwidth, suspicious profit limit, special fee, Amazon unit price). This is the single source for rebuilding FinderApp. It lists every rule the owner has set and how the app applies it. Where it disagrees with older sections of PROJECT_BRAIN.md, this file wins.
 
 ## 1. What it is, where it lives
 
@@ -198,7 +198,13 @@ Last updated 30 Dec 2026 (shared search, products not on the supplier's website 
 - **Parcel weight and slab (29 Dec 2026):** the working shows the total weight and how it was made ("1.72 kg ÷ 6 = 0.2867 kg each, × 6" = 1.72 kg; from the file, the Regal list, typed, or estimated from the size), then the slab it falls in and the price of every slab: "Shipping: 1.72 kg → under 2 kg slab (under 2 kg £2.07 · 2–15 kg £2.70 · over 15 kg £4.59)". Packaging the same. The amounts did not change.
 - **Labels:** every line of the working says Amazon, Supplier or Settings. Each figure shows how it was worked out (28 Dec 2026): "Referral fee (£18.00 × 15%)", "VAT 20% inside the price (£18.0000 ÷ 120 × 20)", the sum of the total cost, the gross profit, margin and ROI. The result is called **Gross profit** (the Google Sheet column stays "Net Profit", the script looks for that name).
 - **Rounding (owner, 28-29 Dec 2026: "use ceil", "4 decimal places"):** every amount is worked out to 4 decimals, the 4th rounded up: unit cost (£3.62 ÷ 10 = £0.3620, × 4 = £1.4480, never more than the pack price), selling price of the part sold, referral fee, VAT. They are added up with 4 decimals and shown like that in the working; the gross profit is shown in pennies (£21.7200 − £10.5160 = £11.2040, shown £11.20).
-- **Referral:** price × rate, minimum £0.25. Fee category per listing comes from the Amazon category, else the default.
+- **Referral:** price × rate, minimum £0.25. Which rate (owner, 30 Dec 2026: "keepa is calculating fee and category correctly, we need correct and precise information"), in this order:
+  1. The special fee % or the fee category chosen by hand for this listing.
+  2. **Keepa's own referral fee % and category of this listing** (`feeByKeepa` in `src/lib/profit.ts`; "8% Gels & Blocks · Keepa"). It comes in the same answer as the monthly sales, no extra token. Keepa's percentage is for one price and worked out from pennies (£0.60 of £7.49 = 8.01%), so the row of Amazon's fee table that gives it at that price is used, and the fee stays right when the pack or price differs. A percentage no row has (7% electronics) is used as it is.
+  3. Until Keepa has answered: the rate of the Amazon category we read, always marked "estimate". "Jewellery Accessories > Cleaning & Care" is not jewellery (Goddards silver polish was charged 20%).
+  - A sales number from before 30 Dec 2026 has no fee: Keepa is asked once more for it, 1 token. Losses, low profit and Amazon's own offers are still not asked by themselves; the Keepa button brings their fee too.
+  - Shortlisted page: waiting products get Keepa's fee as well (1 token each, once). The profit, margin and ROI shown are the corrected ones, with a line saying what they were that day. The working in Details and the Google Sheet row stay as they were.
+  - The selling price stays the one read live on Amazon; Keepa's can be older.
   - Most 15%
   - Beauty/Health 8% to £10, then 15%
   - Grocery 5% to £10, then 15%
@@ -294,7 +300,7 @@ Last updated 30 Dec 2026 (shared search, products not on the supplier's website 
   | `products` | search register and results |
   | `listings` | product-page reads, 30 days |
   | `shortlist` / `shortlist_views` / `shortlist_events` | shortlisted products, who has seen them, their history |
-  | `sales` | monthly sales per listing: Amazon's label, Keepa's rank drops, 14 days |
+  | `sales` | monthly sales per listing: Amazon's label, Keepa's rank drops, Keepa's referral fee and category, 14 days |
   | `search_claims` | who is searching which product now, one day |
   | `keepa` | Keepa answers, one per ASIN, 7 days |
   | `ai_reads` / `ai_usage` | AI reads and usage |
