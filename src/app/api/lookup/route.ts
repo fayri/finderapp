@@ -1,6 +1,6 @@
 import { load } from "cheerio";
 import type { LookupResult } from "@/lib/types";
-import { readLookups, saveLookups } from "@/lib/regal-cache";
+import { readLookups, REGAL_SAYS_NONE, saveLookups } from "@/lib/regal-cache";
 
 export const maxDuration = 30;
 
@@ -137,6 +137,9 @@ function parseSearchResults(html: string, ean: string): LookupResult {
     .toArray()
     .filter((anchor) => isProductUrl($(anchor).attr("href") ?? ""));
   const bodyText = normalizeText($("body").text());
+  // Regal's own words, e.g. "0 product(s) found for '5000101515606'" (read on the site, 30 Dec 2026)
+  const count = bodyText.match(/(\d+)\s*product\(s\) found/i);
+  if (count && +count[1] === 0) return { ...emptyResult(ean, "not-found"), note: REGAL_SAYS_NONE };
 
   if (!productAnchors.length && bodyText.length < 500 && /enable JavaScript/i.test(bodyText)) {
     throw new Error("Regal Sales returned a JavaScript-only page without catalogue results. Open the Regal search link to check this EAN manually.");
@@ -170,7 +173,10 @@ function parseSearchResults(html: string, ean: string): LookupResult {
     });
   });
 
-  return matches.values().next().value ?? emptyResult(ean, "not-found");
+  const first = matches.values().next().value;
+  // neither products nor "0 product(s) found": the page did not load properly, which is not "not listed"
+  if (!first) throw new Error("Regal Sales did not answer with a search result.");
+  return first;
 }
 
 function readCache(ean: string): LookupResult | null {
@@ -215,10 +221,11 @@ export async function POST(request: Request) {
     return Response.json({ error: "Enter an EAN containing 8 to 14 digits." }, { status: 400 });
   }
 
-  const cached = readCache(ean);
+  const fresh = (payload as { fresh?: unknown }).fresh === true; // asked again although it is known
+  const cached = fresh ? null : readCache(ean);
   if (cached) return Response.json({ result: cached, cached: true });
   // checked before (kept in Neon, survives restarts): no new request to regalsales.co.uk
-  const saved = (await readLookups([ean])).get(ean);
+  const saved = fresh ? undefined : (await readLookups([ean])).get(ean);
   if (saved) { writeCache(saved); return Response.json({ result: saved, cached: true }); }
 
   const waitMs = Math.max(0, nextUpstreamAt - Date.now());

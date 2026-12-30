@@ -3085,3 +3085,8 @@ a.row-note { display: inline-flex; align-items: center; gap: 2px; font-size: 11p
 .pc-chip.pc-keepa-sales { background: #e0e7ff; color: #312e81; }
 .pc-chip.pc-keepa-sales b { color: #4f46e5; }
 .pc-chip.pc-keepa-sales.is-estimate { background: #eef2ff; border: 1px dashed #a5b4fc; }
+.sl-line, .sl-sales { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+.sl-line { margin-top: 8px; }
+.sl-asin { display: inline-flex; align-items: center; gap: 6px; }
+.sl-asin code { padding: 3px 9px; font-size: 14px; font-weight: 700; background: #fef3c7; border: 1px solid #f59e0b; border-radius: 7px; }
+.sl-copy { padding: 3px 10px; font: inherit; font-size: 12px; font-weight: 600; background: #fff; border: 1px solid #cbd5e1; border-radius: 7px; cursor: pointer; }

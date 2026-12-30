@@ -37,6 +37,27 @@ function Photo({ src, alt }: { src?: string; alt: string }) {
   return <div className="sl-photo">{src && bad !== src ? <img src={src} alt={alt} loading="lazy" onError={() => setBad(src)} /> : <span>No photo</span>}</div>;
 }
 
+function Asin({ asin }: { asin: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <span className="sl-asin"><code>{asin}</code>
+      <button type="button" className="sl-copy" aria-label={`Copy ASIN ${asin}`} onClick={() => void navigator.clipboard.writeText(asin).then(() => { setCopied(true); window.setTimeout(() => setCopied(false), 1500); }).catch(() => {})}>{copied ? "Copied ✓" : "Copy"}</button></span>
+  );
+}
+/** "300+ a month · Amazon; 300+ a month · 39 rank drops · Keepa" as it was that day -> the two chips of the offers page */
+function Sales({ text }: { text?: string }) {
+  if (!text) return null;
+  return (
+    <div className="sl-sales">
+      {text.split("; ").map((part) => {
+        const keepa = /Keepa/.test(part), guess = /estimate/i.test(part);
+        const said = part.replace(/ bought in past month/, " a month").replace(/ · (?:Amazon|Keepa(?: estimate)?)$/, "") + (/Keepa estimate$/.test(part) ? " (estimate)" : "");
+        return <span key={part} className={`pc-chip ${keepa ? `pc-keepa-sales${guess ? " is-estimate" : ""}` : "ok"}`}><b>{keepa ? "Keepa" : "Amazon"} sales</b> {said}</span>;
+      })}
+    </div>
+  );
+}
+
 function Details({ id }: { id: number }) {
   const [full, setFull] = useState<Full | null>(null), [error, setError] = useState("");
   useEffect(() => { void fetch(`/api/shortlist?id=${id}`).then((r) => r.json()).then((d) => (d?.ok ? setFull(d) : setError(d?.error || "Could not load it."))).catch(() => setError("No connection.")); }, [id]);
@@ -91,8 +112,9 @@ function Card({ item, onDone, onSeen }: { item: Item; onDone: (text: string, war
           <a href={a.url || `https://www.amazon.co.uk/dp/${item.asin}`} target="_blank" rel="noreferrer">{a.title || item.asin} ↗</a>
           <dl>
             <div><dt>Supplier</dt><dd>{s.serial || s.no ? `No ${s.serial || s.no} · ` : ""}Size {s.size || "—"} · Pack {s.pack ?? "—"} · {gbp(s.packPrice)}{s.code ? ` · Code ${s.code}` : ""}{item.ean ? ` · EAN ${item.ean}` : ""}</dd></div>
-            <div><dt>Amazon</dt><dd>Size {a.size || "—"} · Pack {a.pack || "—"} · {gbp(a.price)} · {item.asin}{a.brand ? ` · ${a.brand}` : ""}{a.bought ? <> · Sales <b>{a.bought.replace(/ bought in past month/, " a month")}</b></> : null}{a.soldBy ? <> · Seller <b className={isAmazonSeller(a.soldBy) ? "sl-amazon" : ""}>{a.soldBy}</b></> : null}</dd></div>
+            <div><dt>Amazon</dt><dd>Size {a.size || "—"} · Pack {a.pack || "—"} · {gbp(a.price)}{a.brand ? ` · ${a.brand}` : ""}{a.soldBy ? <> · Seller <b className={isAmazonSeller(a.soldBy) ? "sl-amazon" : ""}>{a.soldBy}</b></> : null}</dd></div>
           </dl>
+          <div className="sl-line"><Asin asin={item.asin} /><Sales text={a.bought} /></div>
         </div>
         <div className="sl-profit">
           <strong className={(c.net ?? 0) > 0 ? "is-good" : "is-bad"}>{gbp(c.net)}</strong>
