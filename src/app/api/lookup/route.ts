@@ -15,6 +15,7 @@ type CacheEntry = { result: LookupResult; expiresAt: number };
 const resultCache = new Map<string, CacheEntry>();
 let nextUpstreamAt = 0;
 let upstreamBusy = false;
+let lastWanted = 0; // a search waited for a lookup: background checks ("low") step back, for every user
 
 function emptyResult(ean: string, status: LookupResult["status"]): LookupResult {
   return {
@@ -228,7 +229,9 @@ export async function POST(request: Request) {
   const saved = fresh ? undefined : (await readLookups([ean])).get(ean);
   if (saved) { writeCache(saved); return Response.json({ result: saved, cached: true }); }
 
-  const waitMs = Math.max(0, nextUpstreamAt - Date.now());
+  const low = (payload as { low?: unknown }).low === true, now = Date.now();
+  if (!low) lastWanted = now;
+  const waitMs = Math.max(0, nextUpstreamAt - now, low && now - lastWanted < 15_000 ? 12_000 : 0);
   if (upstreamBusy || waitMs > 0) {
     const retryAfterSeconds = Math.max(1, Math.ceil(waitMs / 1_000));
     return Response.json(

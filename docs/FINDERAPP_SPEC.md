@@ -1,6 +1,6 @@
 # FinderApp: full specification (rebuild guide)
 
-Last updated 30 Dec 2026 (products not on the supplier's website hidden, Keepa only for close titles, rules Best / Good, monthly sales on every match, Keepa button, seller and Sold by Amazon, Shortlisted page, weight working; before: login, new database, photos at once, two tabs hidden, less Render bandwidth, suspicious profit limit, special fee, Amazon unit price). This is the single source for rebuilding FinderApp. It lists every rule the owner has set and how the app applies it. Where it disagrees with older sections of PROJECT_BRAIN.md, this file wins.
+Last updated 30 Dec 2026 (shared search, products not on the supplier's website hidden, Keepa only for close titles, rules Best / Good, monthly sales on every match, Keepa button, seller and Sold by Amazon, Shortlisted page, weight working; before: login, new database, photos at once, two tabs hidden, less Render bandwidth, suspicious profit limit, special fee, Amazon unit price). This is the single source for rebuilding FinderApp. It lists every rule the owner has set and how the app applies it. Where it disagrees with older sections of PROJECT_BRAIN.md, this file wins.
 
 ## 1. What it is, where it lives
 
@@ -40,6 +40,7 @@ Last updated 30 Dec 2026 (products not on the supplier's website hidden, Keepa o
   - A rejected product can be shortlisted again: a new line, with "Rejected before by …". The old decision stays. A product that waits or is accepted can't be shortlisted twice: the message says who did it.
   - A product is one EAN + ASIN. Saved as it was that day: every column of the supplier's sheet, the Amazon details, both photo links and the full calculation. Later price or settings changes don't change it.
   - Filters: status, user (shortlisted or decided by), supplier, dates, search box with "Search in": everything, product title, ASIN, EAN, supplier code or number in sheet. The number in sheet is the product number of the offers page, or the sheet's own serial column (S.No, Sr, Serial, #). A number of 1 to 5 digits typed under "everything" is looked for as sheet number, code or a number in the title, never inside EANs. 30 a page; it refreshes every minute.
+  - The number in the sheet stands in front of the title as a dark badge ("No 180", 30 Dec 2026).
   - Each card shows the ASIN with Copy, and the monthly sales as the offers page does: green "Amazon sales", violet "Keepa sales" (30 Dec 2026), as they were when it was shortlisted.
   - The offers page marks such a listing Listed, Accepted or Rejected and says by whom. **Remove** is there too (asks first; the same rules: your own, waiting, not seen by another user), so nobody has to leave the search (owner, 29 Dec 2026). The Shortlisted page opens in a new tab from there; the marks are read again when you come back.
   - The rules are kept by the server (`src/app/api/shortlist/route.ts`), tables `shortlist`, `shortlist_views`, `shortlist_events`. Sending products to the other application: on hold (owner).
@@ -102,6 +103,13 @@ Last updated 30 Dec 2026 (products not on the supplier's website hidden, Keepa o
   - "Search again products searched before".
   - "Refresh results older than N days".
 - **Never search a product twice:** every result is saved in `products` under the key `EAN|TITLE|SIZE|PACK|BRAND` and shown again on any later upload, including offer files. "Search again" on a product refreshes it.
+- **Shared search: several users, one file (30 Dec 2026, owner: "share work ... 1 page length, 50"; `src/app/api/team-search/route.ts`, `src/lib/team-search.ts`, table `search_claims`):**
+  - Every user with the same file presses Start. Each browser gets the next free page (products 1-50, 51-100 ...), and the next one when it is done, so a fast user does more. Near the end the blocks get smaller: free products ÷ (2 × users), 10 to 50.
+  - Taken in one step on the server, so two users never get the same product. A product someone searched meanwhile is not given out. Tested: 10 users at the same moment, and a full file of 1,663 products, nothing twice.
+  - The side bar says who searches which products and how far. Finished products of the others show after about 15 seconds, also for someone who only opened the file. Products not searched yet say "Sara is searching products 51-100".
+  - Stop, or an Amazon check page: that user's products are free at once. Browser closed: free after 5 minutes. "Search again" on a product keeps your page.
+  - Same file = same content (the file list gives it one id). Without an answer from the server the app searches alone, as before.
+  - Shared by all users, so not faster with more: Regal's 10 seconds per EAN (searches go before the background check) and Keepa's tokens. Each user needs his own Chrome with the extension.
 - **What you press goes first, also while a file is being searched (28 Dec 2026):** "Check brand", "Check brands", "Read product pages", "Get price" and "check now" read their Amazon pages at once, next to the search, which carries on. "Search again" waits only for the product being searched now, is searched next, and the file then carries on by itself. After Stop, an Amazon check page or an error it does not: "Resume search" is shown.
 
 ## 5. Matching rules (per listing)
@@ -231,7 +239,7 @@ Last updated 30 Dec 2026 (products not on the supplier's website hidden, Keepa o
   - The sales number is for the whole listing, shared by all its sellers.
 - **Monthly sales on every match (29 Dec 2026, owner: "without that there's no use"; `src/lib/sales-store.ts`, `src/components/sales-chip.tsx`):**
   - Two chips, so it is clear who says it (owner): green **"Amazon sales 100+ a month"** = the "bought in past month" label read by us on Amazon's search page, or on the product page (extension 1.8.10), free. Violet **"Keepa sales 100+ a month · 9 rank drops"** = Keepa's number and how often the sales rank improved in 30 days; "about 12 a month (estimate)" = rank drops only, when there is no number (usually under 50); "no data"; "waiting".
-  - Keepa is asked by itself, 1 token a listing (no Buy Box), up to 100 listings a request, in this order (`keepaTurn`; in each group the page being looked at first): 1. gross profit from "Ask Keepa from £" (side bar, £1); 2. an Amazon number and enough profit: Keepa is asked too; 3. listings that pass the product and profit rules; 4. sold by Amazon itself, or an Amazon number without a profit. Other listings only by the Keepa button. 9 tokens are always left for the Keepa buttons. It runs while the page is open; the left panel shows how many are done, how long the rest takes, and "Pause".
+  - Keepa is asked by itself, 1 token a listing (no Buy Box), up to 100 listings a request, in this order (`keepaTurn`; in each group the page being looked at first): 1. gross profit from "Ask Keepa from £" (side bar, £1); 2. profitable with an Amazon number; 3. the other profitable ones. **Never by itself (owner, 30 Dec 2026): sold by Amazon itself, a loss or low profit, or not close enough (below).** For those there is the Keepa button. 9 tokens are always left for the Keepa buttons. It runs while the page is open; the left panel shows how many are done, how long the rest takes, and "Pause".
   - **Close enough, or no token (29 Dec 2026, owner: "different products that are not even close but Keepa used tokens"):** brand read on the page, size and pack sure, and **the product's own name in the title**. The own name = the supplier's title words that are not everyday words: FLEECE NAVIDAD, LAVENDER, COTTON DRY; also a soft word alone after the last dash (COUGH DROPS - ORIGINAL). Everyday words (liquid, spray, women, toilet) may be missing. Another use is never close: hand wash, shower / body wash, bath, deodorant / body spray, shampoo, conditioner. Measured on 251 Regal products with their real Amazon titles: 690 listings asked before, 493 now. The Keepa button still works on any listing.
   - **Words for the same thing** count as found (title match everywhere): bodywash = body wash = shower gel; kitchen towel = kitchen roll; tabs = tablets; deodorant = deo = antiperspirant = APA.
   - CHECK BY EYE names the reason: "name not in the title: lavender", "title word missing: liquid", "another product: hand wash · yours is bath".
@@ -287,6 +295,7 @@ Last updated 30 Dec 2026 (products not on the supplier's website hidden, Keepa o
   | `listings` | product-page reads, 30 days |
   | `shortlist` / `shortlist_views` / `shortlist_events` | shortlisted products, who has seen them, their history |
   | `sales` | monthly sales per listing: Amazon's label, Keepa's rank drops, 14 days |
+  | `search_claims` | who is searching which product now, one day |
   | `keepa` | Keepa answers, one per ASIN, 7 days |
   | `ai_reads` / `ai_usage` | AI reads and usage |
   | `uploaded_files` | file list with progress and the last save position |

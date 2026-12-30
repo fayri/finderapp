@@ -108,10 +108,10 @@ function Card({ item, onDone, onSeen }: { item: Item; onDone: (text: string, war
       <div className="sl-main">
         <div className="sl-photos"><Photo src={s.photo} alt="Supplier photo" /><Photo src={a.image} alt="Amazon photo" /></div>
         <div className="sl-info">
-          <h2>{name}</h2>
+          <h2>{s.serial || s.no ? <span className="sl-no" title={`Number ${s.serial || s.no} in the sheet${s.file ? ` ${s.file}` : ""}: the product number on the offers page`}>No {s.serial || s.no}</span> : null}{name}</h2>
           <a href={a.url || `https://www.amazon.co.uk/dp/${item.asin}`} target="_blank" rel="noreferrer">{a.title || item.asin} ↗</a>
           <dl>
-            <div><dt>Supplier</dt><dd>{s.serial || s.no ? `No ${s.serial || s.no} · ` : ""}Size {s.size || "—"} · Pack {s.pack ?? "—"} · {gbp(s.packPrice)}{s.code ? ` · Code ${s.code}` : ""}{item.ean ? ` · EAN ${item.ean}` : ""}</dd></div>
+            <div><dt>Supplier</dt><dd>Size {s.size || "—"} · Pack {s.pack ?? "—"} · {gbp(s.packPrice)}{s.code ? ` · Code ${s.code}` : ""}{item.ean ? ` · EAN ${item.ean}` : ""}</dd></div>
             <div><dt>Amazon</dt><dd>Size {a.size || "—"} · Pack {a.pack || "—"} · {gbp(a.price)}{a.brand ? ` · ${a.brand}` : ""}{a.soldBy ? <> · Seller <b className={isAmazonSeller(a.soldBy) ? "sl-amazon" : ""}>{a.soldBy}</b></> : null}</dd></div>
           </dl>
           <div className="sl-line"><Asin asin={item.asin} /><Sales text={a.bought} /></div>
