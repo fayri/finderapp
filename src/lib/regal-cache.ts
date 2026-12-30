@@ -36,6 +36,16 @@ export async function readLookups(eans: string[]): Promise<Map<string, LookupRes
   return out;
 }
 
+/** Listed or not, for a whole file. "old": not found more than 14 days ago; still taken as not listed until it is asked again */
+export async function readListed(eans: string[]): Promise<{ found: string[]; missing: string[]; old: string[] }> {
+  const out = { found: [] as string[], missing: [] as string[], old: [] as string[] }, d = db();
+  if (!d || !eans.length) return out;
+  await d.ready;
+  const rows = (await d.q`select ean, status, checked_at < now() - make_interval(days => ${NOT_FOUND_DAYS}) as old from finder.regal_lookups where ean = any(${eans}::text[])`) as Array<{ ean: string; status: string; old: boolean }>;
+  for (const r of rows) out[r.status === "matched" ? "found" : r.old ? "old" : "missing"].push(r.ean);
+  return out;
+}
+
 export async function saveLookups(results: LookupResult[]): Promise<void> {
   const d = db();
   const clean = [...new Map(results.map(cleanLookup).filter((r): r is LookupResult => !!r).map((r) => [r.ean, r])).values()];

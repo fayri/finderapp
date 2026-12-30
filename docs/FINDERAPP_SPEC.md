@@ -1,6 +1,6 @@
 # FinderApp: full specification (rebuild guide)
 
-Last updated 29 Dec 2026 (Keepa only for close titles, rules Best / Good, monthly sales on every match, Keepa button, seller and Sold by Amazon, Shortlisted page, weight working; before: login, new database, photos at once, two tabs hidden, less Render bandwidth, suspicious profit limit, special fee, Amazon unit price). This is the single source for rebuilding FinderApp. It lists every rule the owner has set and how the app applies it. Where it disagrees with older sections of PROJECT_BRAIN.md, this file wins.
+Last updated 30 Dec 2026 (products not on the supplier's website hidden, Keepa only for close titles, rules Best / Good, monthly sales on every match, Keepa button, seller and Sold by Amazon, Shortlisted page, weight working; before: login, new database, photos at once, two tabs hidden, less Render bandwidth, suspicious profit limit, special fee, Amazon unit price). This is the single source for rebuilding FinderApp. It lists every rule the owner has set and how the app applies it. Where it disagrees with older sections of PROJECT_BRAIN.md, this file wins.
 
 ## 1. What it is, where it lives
 
@@ -168,6 +168,11 @@ Last updated 29 Dec 2026 (Keepa only for close titles, rules Best / Good, monthl
   - The smaller pack is costed by unit cost; how a number is shown never changes the profit. Typing 1 at a "100 Pack" means one of the supplier's 100pk. A pack that is not whole supplier items sends the listing to Other sizes.
 - **Every number comes from the sheet (28 Dec 2026):** price, size, pack, weight. The supplier's website gives only the photo (Regal: by EAN) and tells whether the EAN is still listed; weights are no longer read there. The same EAN twice with the same weight but another pack (27605 pack 8 and 27129 pack 1, both 4.26 kg): it is the bigger pack's weight, the other gets its share.
 - **EAN not on regalsales.co.uk = not searched on Amazon (28 Dec 2026):** for every product with a real EAN when the supplier's website is Regal. The lookups run ahead of the search (10 seconds apart), answers are kept (not listed: asked again after 14 days). Regal's website not answering is not "not listed": the product is searched. Setting "Regal products: check the EAN".
+- **Not on the supplier's website = not in the list (30 Dec 2026, owner: "simply skip it, no info needed to be shown"):** the rule above only stopped NEW searches; products searched before 28 Dec 14:42 kept their saved results. Now every product with a real EAN is held against regalsales.co.uk, searched or not:
+  - Not listed: hidden everywhere (list, Best, Sold by Amazon, counts) and left out of Keepa, brand reading and photos. The side bar says how many, and "Show them" lists only these. Product numbers stay the file's.
+  - What is known comes at once from `regal_lookups`. The rest is looked up in the background, 10 seconds each, while the page is open: first products without a photo, then those Keepa would be asked about, then the page being looked at, then the others.
+  - **Keepa is asked by itself only after Regal has the EAN.** Regal's website not answering is not "not listed": the product stays in the list, without automatic Keepa.
+  - Not found more than 14 days ago: stays hidden and is asked again at the end. Setting "Regal products: check the EAN" switches all of it off.
 - **The same count twice is not sure (28 Dec 2026):** "Sponge Scourers 10pk (Pack of 10)" for a 10pk may be one pack or ten: "Pack unclear", read on the product page.
 
 ## 7. Profit (sellerassistant.app method, FBM, Pro seller)

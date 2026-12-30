@@ -3123,11 +3123,28 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
   const [bestRows, setBestRows] = useState<number[]>([]); // products with a BEST listing, highest sales first
   const bestShown = useRef(false), bestSorted = useRef<number[]>([]);
   const salesVersion = useSalesVersion();
+  // Not on the supplier's website (owner, 28 + 30 Dec 2026: "simply skip it, don't show in list"): hidden and left out of all
+  // background work, also when they were searched on Amazon before that rule. "Show them" in the side bar lists only these.
+  const [hiddenRows, setHiddenRows] = useState<Set<number>>(new Set());
+  const [showHidden, setShowHidden] = useState(false);
+  const [siteKnown, setSiteKnown] = useState<Map<string, "found" | "missing">>(new Map()); // by EAN
+  const [siteFailed, setSiteFailed] = useState<Set<string>>(new Set());
+  const [siteRead, setSiteRead] = useState(false); // what the database knows is in
+  const siteAsked = useRef<Set<string>>(new Set()), siteOld = useRef<Set<string>>(new Set()), siteTurn = useRef<number[]>([]);
+  const siteKnownRef = useRef<Map<string, "found" | "missing">>(new Map()), siteFailedRef = useRef<Set<string>>(new Set()), gateEansRef = useRef<Map<number, string>>(new Map());
+  const noteSite = (eans: string[], status: "found" | "missing") => {
+    if (!eans.length) return;
+    eans.forEach((e) => siteKnownRef.current.set(e, status));
+    setSiteKnown(new Map(siteKnownRef.current));
+  };
+  const siteUnknown = (r: AmazonMatchRow) => { const e = gateEansRef.current.get(r.rowNumber); return !!e && siteKnown.get(e) !== "found"; };
   const ordered = React.useMemo(() => {
-    const all = orderRank ? results.map((r, i) => [r, orderRank.get(r.rowNumber) ?? 1e6 + i] as const).sort((a, b) => a[1] - b[1]).map(([r]) => r) : results;
+    const listed = hiddenRows.size || showHidden ? results.filter((r) => hiddenRows.has(r.rowNumber) === showHidden) : results;
+    if (showHidden) return listed;
+    const all = orderRank ? listed.map((r, i) => [r, orderRank.get(r.rowNumber) ?? 1e6 + i] as const).sort((a, b) => a[1] - b[1]).map(([r]) => r) : listed;
     if (bestOnly) { const at = new Map(bestRows.map((x, i) => [x, i])); return all.filter((r) => at.has(r.rowNumber)).sort((a, b) => at.get(a.rowNumber)! - at.get(b.rowNumber)!); }
     return amazonOnly ? all.filter((r) => amazonRows.has(r.rowNumber)) : all;
-  }, [results, orderRank, amazonOnly, amazonRows, bestOnly, bestRows]);
+  }, [results, orderRank, amazonOnly, amazonRows, bestOnly, bestRows, hiddenRows, showHidden]);
   const [savedKeys, setSavedKeys] = useState<Set<string>>(() => {
     try { return new Set(JSON.parse(window.localStorage.getItem("finder.saved") || "[]") as string[]); } catch { return new Set(); }
   });
@@ -3693,6 +3710,8 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
   // page never jumped because the card did not exist yet)
   function jumpTo(position: number, flash = false) {
     const started = Date.now();
+    const target = fileProducts[position - 1]?.rowNumber;
+    if (target !== undefined && hiddenRows.has(target) !== showHidden) setShowHidden(!showHidden); // one that is not on the supplier's website, or back
     if ((amazonOnly || bestOnly) && !posIndex.current.has(position)) { bestShown.current = false; setListingFilter("all"); } // not in the short list
     window.setTimeout(() => setPage(Math.floor((posIndex.current.get(position) ?? position - 1) / PAGE_SIZE)), 50);
     const go = () => {
@@ -3787,7 +3806,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
     const need = (r: AmazonMatchRow) => !r.regalImageUrl || /^internet/i.test(r.supplierImageFrom || "");
     // the page you view first, then the file from the top
     const first = page * PAGE_SIZE, wanted = (r: AmazonMatchRow) => need(r) && (r.ean || r.title) && !photoTried.current.has(`${site}|${r.key}`);
-    const here = ordered.slice(first, first + PAGE_SIZE).filter(wanted), todo = here.length ? here : results.filter(wanted).slice(0, 12);
+    const here = ordered.slice(first, first + PAGE_SIZE).filter(wanted), todo = here.length ? here : results.filter((r) => wanted(r) && !hiddenRows.has(r.rowNumber)).slice(0, 12);
     if (!todo.length) return;
     photoBusy.current = true;
     const one = async (r: AmazonMatchRow) => {
@@ -4176,6 +4195,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
           const had = known.get(realEan(p.ean));
           const site = had ? { status: had.status === "matched" ? "found" as const : "missing" as const, imageUrl: had.imageUrl, note: had.title } : await checkSupplierSite(realEan(p.ean), over);
           if (over()) break;
+          if (site.status !== "failed") noteSite([realEan(p.ean)], site.status);
           const url = regalSearchUrl(realEan(p.ean));
           if (site.status === "missing") {
             offset += 1;
@@ -4441,7 +4461,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
     const first = page * PAGE_SIZE;
     const need = (r: AmazonMatchRow) => r.status !== "pending" && r.supplierSite?.status !== "missing" && r.supplierSite?.status !== "failed" && !imageTried.current.has(`${r.ean}|${r.regalImageUrl}`);
     const here = ordered.slice(first, first + PAGE_SIZE).filter(need).slice(0, 4);
-    const todo = here.length ? here : results.filter(need).slice(0, 4);
+    const todo = here.length ? here : results.filter((r) => need(r) && !hiddenRows.has(r.rowNumber)).slice(0, 4);
     if (!todo.length) return;
     todo.forEach((r) => imageTried.current.add(`${r.ean}|${r.regalImageUrl}`));
     imageBusy.current = true;
@@ -4573,7 +4593,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
     if (!versionAtLeast(extVersion, "1.6.8")) return; // too old to read brands: see oldExtension below
     const todo: string[] = [], laterOthers: string[] = [], matchAsins = new Set<string>();
     for (const r of results) {
-      if (r.status === "pending") continue;
+      if (r.status === "pending" || hiddenRows.has(r.rowNumber)) continue;
       const sup = supplierCostFor(r, regalCosts, profitSettings);
       for (const c of brandAndSizeMatches(r)) {
         // keyed apart from Other sizes: a listing read as an Other size and then added as a match is still checked
@@ -4635,7 +4655,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
       }
     })();
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [results, isRunning, extVersion, regalCosts, profitSettings, titleTick, bgLoading, brandsTick]);
+  }, [results, isRunning, extVersion, regalCosts, profitSettings, titleTick, bgLoading, brandsTick, hiddenRows]);
 
   // "Read product pages" on Other sizes (owner, 11 Dec 2026): size, number of items and price from each product page,
   // 5 at a time; saved in Neon so each listing is read once
@@ -4920,17 +4940,18 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [productOrder, orderAsk, results, profitTick, profitCache, bgLoading, brandsTick]);
   const changeOrder = (v: ProductOrder) => { orderPicked.current = v; orderWanted.current = true; setProductOrder(v); setOrderAsk((n) => n + 1); if (v === "file") { setOrderRank(null); setPage(0); setSorting(false); } try { localStorage.setItem("finder.productOrder", v); } catch { /* ignore */ } };
-  const profitableFlags = React.useMemo(() => results.map((r) => r.status === "pending" || profitCache.get(r)?.group === 0),
+  const profitableFlags = React.useMemo(() => results.map((r) => !hiddenRows.has(r.rowNumber) && (r.status === "pending" || profitCache.get(r)?.group === 0)),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [results, profitCache, profitTick]);
+    [results, profitCache, profitTick, hiddenRows]);
   // Monthly sales from Keepa (owner, 29 Dec 2026), in the order of keepaTurn; in each group the page you look at comes first
   const [salesList, setSalesList] = useState<string[]>([]);
   useEffect(() => {
     if (bgLoading) return;
     const t = window.setTimeout(() => {
-      const here = new Set(ordered.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE)), groups: string[][] = Array.from({ length: 8 }, () => []), every: string[] = [], best: Array<[number, number, number]> = [];
+      const here = new Set(ordered.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE)), groups: string[][] = Array.from({ length: 8 }, () => []), every: string[] = [], best: Array<[number, number, number]> = [], siteFirst: number[][] = Array.from({ length: 8 }, () => []);
       for (const r of results) {
-        if (r.status === "pending") continue;
+        if (r.status === "pending" || hiddenRows.has(r.rowNumber)) continue;
+        const unsure = siteUnknown(r); // not looked up on the supplier's website yet: no token before that
         for (const o of [...(r.otherSizes ?? []), ...r.candidates]) if (o.asin) every.push(o.asin);
         const sup = supplierCostFor(r, regalCosts, profitSettings);
         let top: [number, number, number] | null = null;
@@ -4939,7 +4960,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
           const k = listingProfit(r, c, sup, profitSettings), rule = ruleOf(r, c, k, profitSettings);
           if (rule.is === "best" && (!top || rule.sales > top[1])) top = [r.rowNumber, rule.sales, k.calc?.net ?? 0];
           const turn = keepaTurn(r, c, k, rule, profitSettings);
-          if (turn !== null) groups[turn * 2 + (here.has(r) ? 0 : 1)].push(c.asin);
+          if (turn !== null) (unsure ? siteFirst[turn * 2 + (here.has(r) ? 0 : 1)] : groups[turn * 2 + (here.has(r) ? 0 : 1)]).push((unsure ? r.rowNumber : c.asin) as never);
         }
         if (top) best.push(top);
       }
@@ -4948,20 +4969,21 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
       // while the Best list is on the screen no card moves or leaves: new ones come at the end, sorted again when you press Best
       bestSorted.current = rows;
       setBestRows((cur) => { const next = bestShown.current && cur.length ? [...cur, ...rows.filter((x) => !cur.includes(x))] : rows; return next.length === cur.length && next.every((x, i) => cur[i] === x) ? cur : next; });
+      siteTurn.current = siteFirst.flat();
       void knownSales([...new Set(every)]);
     }, 1200);
     return () => window.clearTimeout(t);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [results, page, listingFilter, productOrder, orderRank, bgLoading, profitSettings, regalCosts, brandsTick, profitTick, salesVersion, titleTick]);
+  }, [results, page, listingFilter, productOrder, orderRank, bgLoading, profitSettings, regalCosts, brandsTick, profitTick, salesVersion, titleTick, hiddenRows, siteKnown]);
   // The same matches as in the cards' "Sold by Amazon" tab
   useEffect(() => {
     const t = window.setTimeout(() => {
-      const next = new Set(results.filter((r) => r.candidates.some(soldByAmazon) && brandAndSizeMatches(r).some(soldByAmazon)).map((r) => r.rowNumber));
+      const next = new Set(results.filter((r) => !hiddenRows.has(r.rowNumber) && r.candidates.some(soldByAmazon) && brandAndSizeMatches(r).some(soldByAmazon)).map((r) => r.rowNumber));
       setAmazonRows((cur) => (cur.size === next.size && [...next].every((x) => cur.has(x)) ? cur : next));
     }, 300);
     return () => window.clearTimeout(t);
-  }, [results, profitCache, profitTick, brandsTick]);
-  const changeListingFilter = (f: ListingFilter) => { if ([f, listingFilter].some((x) => x === "amazon" || x === "best") && f !== listingFilter) setPage(0); bestShown.current = f === "best"; if (f === "best") setBestRows(bestSorted.current); setListingFilter(f); };
+  }, [results, profitCache, profitTick, brandsTick, hiddenRows]);
+  const changeListingFilter = (f: ListingFilter) => { if (showHidden) { setShowHidden(false); setPage(0); } if ([f, listingFilter].some((x) => x === "amazon" || x === "best") && f !== listingFilter) setPage(0); bestShown.current = f === "best"; if (f === "best") setBestRows(bestSorted.current); setListingFilter(f); };
   // The global filter sets which matches every product shows (owner, 3 Dec 2026 14:00); only "Sold by Amazon" lists just the
   // products that have one (owner, 29 Dec 2026).
   // Position in the whole file (so "Start at product 400" still shows 400 of 813)
@@ -5007,6 +5029,59 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
   const rangeStart = Math.min(Math.max(1, parseInt(optStartRow, 10) || 1), Math.max(1, fileProducts.length));
   const rangeEnd = Math.min(parseInt(optEndRow, 10) || fileProducts.length, fileProducts.length);
   const filePosition = new Map(fileProducts.length ? fileProducts.map((p, i) => [p.rowNumber, i + 1]) : results.map((r, i) => [r.rowNumber, i + 1]));
+  // Which products are on the supplier's website (Regal: by EAN). What is known comes in one request; the rest is looked up in the
+  // background, 10 seconds each as Regal asks, those without a photo first, then the ones Keepa is waiting for, then the page.
+  const siteGateOn = supplierGate && (offers ? siteHost(supplierSite) === "regalsales.co.uk" : true);
+  const gateEans = React.useMemo(() => new Map(siteGateOn ? fileProducts.filter((p) => realEan(p.ean) && (offers || !p.regalImageUrl)).map((p) => [p.rowNumber, realEan(p.ean)] as const) : []), [fileProducts, siteGateOn, offers]);
+  gateEansRef.current = gateEans;
+  useEffect(() => {
+    const eans = [...new Set(gateEans.values())].filter((e) => !siteAsked.current.has(e));
+    if (!eans.length) return;
+    eans.forEach((e) => siteAsked.current.add(e));
+    void (async () => {
+      for (let i = 0; i < eans.length; i += 5000) {
+        const part = eans.slice(i, i + 5000);
+        const d = await fetch("/api/lookup/cached", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "listed", eans: part }) }).then((r) => r.json()).catch(() => null);
+        if (!d?.ok) { part.forEach((e) => siteAsked.current.delete(e)); continue; }
+        for (const e of (d.old ?? []) as string[]) siteOld.current.add(e);
+        noteSite((d.found ?? []) as string[], "found"); noteSite([...(d.missing ?? []), ...(d.old ?? [])] as string[], "missing");
+      }
+      setSiteRead(true);
+    })();
+  }, [gateEans]);
+  useEffect(() => {
+    const next = new Set(results.filter((r) => r.supplierSite?.status === "missing" || siteKnown.get(gateEans.get(r.rowNumber) ?? "") === "missing").map((r) => r.rowNumber));
+    const t = window.setTimeout(() => setHiddenRows((cur) => (cur.size === next.size && [...next].every((x) => cur.has(x)) ? cur : next)), 0);
+    return () => window.clearTimeout(t);
+  }, [results, siteKnown, gateEans]);
+  const siteLeft = siteRead ? [...new Set(gateEans.values())].filter((e) => !siteKnown.has(e) && !siteFailed.has(e)).length : 0;
+  const siteLoop = useRef({ ordered, page, results }); // what is on the screen now, for the loop below
+  useLayoutEffect(() => { siteLoop.current = { ordered, page, results }; });
+  const siteBusy = siteRead && !bgLoading && (siteLeft > 0 || siteOld.current.size > 0);
+  useEffect(() => {
+    if (!siteBusy) return;
+    let live = true, bad = 0;
+    void (async () => {
+      while (live) {
+        const at = gateEansRef.current, now = siteLoop.current, open = (row: number) => { const e = at.get(row); return !!e && !siteKnownRef.current.has(e) && !siteFailedRef.current.has(e); };
+        const noPhoto = now.results.find((r) => !r.regalImageUrl && open(r.rowNumber) && photoTried.current.has(`${supplierSite.trim()}|${r.key}`))?.rowNumber;
+        const row = noPhoto ?? siteTurn.current.find(open) ?? now.ordered.slice(now.page * PAGE_SIZE, (now.page + 1) * PAGE_SIZE).find((r) => open(r.rowNumber))?.rowNumber
+          ?? now.results.find((r) => wasSearched(r) && open(r.rowNumber))?.rowNumber ?? [...at.keys()].find(open);
+        // at the end: the ones not found more than 14 days ago, in case Regal lists them again
+        const again = row === undefined ? [...siteOld.current].find((e) => !siteFailedRef.current.has(e) && [...at.values()].includes(e)) : undefined;
+        if (row === undefined && !again) return;
+        const ean = again ?? at.get(row!)!, got = await checkSupplierSite(ean, () => !live);
+        if (!live) return;
+        if (got.status === "failed") {
+          // Regal's website not answering is not "not listed": left as it is, asked again when the page is loaded again
+          siteFailedRef.current.add(ean); setSiteFailed(new Set(siteFailedRef.current));
+          if (++bad >= 3) await new Promise((r) => window.setTimeout(r, 600_000));
+        } else { bad = 0; siteOld.current.delete(ean); noteSite([ean], got.status); }
+      }
+    })();
+    return () => { live = false; };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [siteBusy]);
   // Jump to a product (owner, 26 Dec 2026): its number, EAN, title words, supplier code or the ASIN of a listing found
   const [focusListing, setFocusListing] = useState<{ row: number; asin: string; at: number } | null>(null);
   function findProducts(text: string): JumpHit[] {
@@ -5077,7 +5152,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
   }
   const highCount = results.filter((result) => result.status === "high").length;
   const reviewCount = results.filter((result) => result.status === "medium" || result.status === "low").length;
-  const notFoundCount = results.filter((result) => result.status === "not-found").length;
+  const notFoundCount = results.filter((result) => result.status === "not-found" && !hiddenRows.has(result.rowNumber)).length;
   const activeLabelCount = progress.activeProducts.filter((product) => product.stage === "label").length;
   const activeBrandCount = progress.activeProducts.filter((product) => product.stage === "brand").length;
   const activeSearchCount = progress.activeProducts.filter((product) => product.stage === "search").length;
@@ -5284,6 +5359,11 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
                 <button type="button" aria-pressed={amazonOnly} onClick={() => changeListingFilter("amazon")} title="Lists only the products with a match that Amazon itself sells">Sold by Amazon ({amazonRows.size})</button>
               </div>
               <span className="side-muted">{results.filter((r, i) => r.status !== "pending" && profitableFlags[i]).length} of {results.length} products have a profitable match ({gbp(minProfitOf(profitSettings))}+ gross profit)</span>
+              {hiddenRows.size || siteLeft ? (
+                <p className="side-muted" role="status"><b>{siteHost(supplierSite) || "regalsales.co.uk"}:</b> {hiddenRows.size} product{hiddenRows.size === 1 ? " is" : "s are"} not on the website: skipped and not in the list.{" "}
+                  {hiddenRows.size ? <button type="button" className="pc-linkbtn" onClick={() => { setShowHidden(!showHidden); setPage(0); }}>{showHidden ? "Back to the list" : "Show them"}</button> : null}
+                  {siteLeft ? ` ${siteLeft} EAN${siteLeft === 1 ? "" : "s"} still to check, about ${siteLeft * 10 < 5400 ? `${Math.max(1, Math.round(siteLeft / 6))} min` : `${Math.round(siteLeft / 360)} hours`} (10 seconds each) while this page is open.` : ""}</p>
+              ) : null}
               <strong className="side-label">Rules for Best and Good</strong>
               <RuleLimits s={profitSettings} onChange={updateProfitSettings} />
               <SalesStatus asins={salesList} />
@@ -5409,7 +5489,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
               <div className="finder-main-head">
                 <h1>Results</h1>
                 <span>{results.length} {results.length === 1 ? "product" : "products"}{uploadedFile ? ` · ${uploadedFile.name}` : source ? ` · ${source.fileName}` : ""}</span>
-                <span>{results.filter(wasSearched).length} searched · {notFoundCount} without a match · {selectedTotal} ticked</span>
+                <span>{results.filter((r) => wasSearched(r) && !hiddenRows.has(r.rowNumber)).length} searched · {notFoundCount} without a match · {selectedTotal} ticked</span>
                 {lastSearchedPos > 1 && lastSearchedPos !== reviewedPos ? (
                   <button type="button" className="pc-small-btn" onClick={() => jumpTo(lastSearchedPos)} title="The product searched most recently">
                     Jump to last searched (product {lastSearchedPos})
@@ -5432,8 +5512,9 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
                 </label>
               </div>
               {pager}
-              {bestOnly ? <p className="pc-only-note" role="status">{bestRows.length ? `Only the ${bestRows.length} product${bestRows.length === 1 ? "" : "s"} with a listing that passes all the rules, highest sales first.` : "No listing passes all the rules yet. Sales may still be coming in."} <button type="button" className="pc-linkbtn" onClick={() => changeListingFilter("all")}>Show all {results.length}</button></p> : null}
-              {amazonOnly ? <p className="pc-only-note" role="status">{amazonRows.size ? `Only the ${amazonRows.size} product${amazonRows.size === 1 ? "" : "s"} with a match that Amazon itself sells.` : "No product here has a match that Amazon itself sells. Only listings whose Amazon page was read can be counted."} <button type="button" className="pc-linkbtn" onClick={() => changeListingFilter("all")}>Show all {results.length}</button></p> : null}
+              {showHidden ? <p className="pc-only-note" role="status">Only the {hiddenRows.size} product{hiddenRows.size === 1 ? "" : "s"} not on the supplier&apos;s website. They are skipped everywhere else. <button type="button" className="pc-linkbtn" onClick={() => { setShowHidden(false); setPage(0); }}>Back to the list</button></p> : null}
+              {bestOnly && !showHidden ? <p className="pc-only-note" role="status">{bestRows.length ? `Only the ${bestRows.length} product${bestRows.length === 1 ? "" : "s"} with a listing that passes all the rules, highest sales first.` : "No listing passes all the rules yet. Sales may still be coming in."} <button type="button" className="pc-linkbtn" onClick={() => changeListingFilter("all")}>Show all {results.length}</button></p> : null}
+              {amazonOnly && !showHidden ? <p className="pc-only-note" role="status">{amazonRows.size ? `Only the ${amazonRows.size} product${amazonRows.size === 1 ? "" : "s"} with a match that Amazon itself sells.` : "No product here has a match that Amazon itself sells. Only listings whose Amazon page was read can be counted."} <button type="button" className="pc-linkbtn" onClick={() => changeListingFilter("all")}>Show all {results.length}</button></p> : null}
               <div className="amazon-results-list">
               {visibleResults.map((result, i) => {
                 const resultIndex = pageNow * PAGE_SIZE + i;
