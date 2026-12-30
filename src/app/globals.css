@@ -3094,3 +3094,4 @@ a.row-note { display: inline-flex; align-items: center; gap: 2px; font-size: 11p
 .team-box i { display: inline-block; width: 8px; height: 8px; margin-right: 7px; background: #2563eb; border-radius: 50%; }
 .team-box i.is-me { background: #16a34a; }
 .team-box small { font-size: 12px; color: #475569; }
+.sl-no { display: inline-block; margin-right: 8px; padding: 1px 9px; font-size: 13px; font-weight: 800; color: #fff; background: #0f172a; border-radius: 7px; vertical-align: 1px; white-space: nowrap; }
