@@ -134,6 +134,7 @@ Last updated 31 Dec 2026 (fee tick and saved fees per sub-category, look-alike l
      - When the supplier title names no kind ("PERFECT SCENTS 3 SCENTS"), it is read from the results that show the size in words ("3 Scents ... Refill"), when at least two do.
      - Checked on 23,774 saved listings of the Regal list: about 50 flagged.
    - Variants go to **Other variants**.
+   - **The AI does not overrule this (31 Dec 2026):** its "same product" (high confidence) counts, except when the title names another product of the supplier's list and lacks a word of yours. Seen for GEL ORIGINAL AIR FRESHENER: "Super Fresh" and "Fresh Pink" were BEST and GOOD, both are products of their own.
    - **A listing already on the Google Sheet is never moved out of the matches by a rule**; only the owner's "Move to…" moves it.
    - **Saved brand checks** (`listings`, 30 days) are put on ALL listings of a file as soon as it is loaded, Other sizes and Other variants too, 1,000 listings a request, before anything is read from Amazon (26 Dec 2026; before, only the first 1,000 were asked for).
    - **Brand check in Other sizes and Other variants (26 Dec 2026):** "Check brand" on each listing and "Check brands (N)" for up to 20 at once, before "Add as a match". It reads the Amazon page (or the saved check). A private label leaves the tab and goes to **Private label**, with "Keep" as usual; the others show the brand. A line says how many were fine, private label or not read.
@@ -351,6 +352,7 @@ Last updated 31 Dec 2026 (fee tick and saved fees per sub-category, look-alike l
 - **Product card:**
   - **Left:** supplier photo, title, size, pack, pack price, unit cost, weight, brand, EAN; cost source; Regal / Amazon search links.
   - **Right:** the listings.
+- **Compact cards (31 Dec 2026, owner: "I can barely see 1 product in card ... smaller fonts, but #000 for text"):** one block at the end of `globals.css` holds all sizes. At 1232 × 750 five listings fit instead of two, with nothing left out: supplier column 196 px with a 116 px photo, count and Sort on one line above the tabs, photo 58 px, the rule and the title on one line, all facts and the ASIN line in one flow, profit, "Move to" and Keepa at the right. A card is never higher than the window. Text is black; only colours that mean something stay.
 - **Listing row:**
   - **Left:** title with matched words highlighted; chips Size ✎ / Pack ✎ / Price / Fee / Sales; then ASIN + Copy + Product page + Price history (Keepa), Brand, Seller, title-word chips.
   - **Right:** "Move to…" dropdown level with the title, then the profit with its label on one line, then "per unit/pack · margin · ROI".
