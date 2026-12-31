@@ -1619,8 +1619,8 @@ function ruleOf(r: AmazonMatchRow, c: AmazonSearchCandidate, k: ListingProfit, s
   if (soldByAmazon(c)) return { is: "amazon", why: `Amazon itself sells it${(c.offers ?? 0) > 1 ? `; ${(c.offers ?? 0) - 1} other new offer${c.offers === 2 ? "" : "s"}` : "; no other seller seen"}`, sales };
   if (k.tooGood) return { is: "risk", why: `a profit of ${gbp(checkFromOf(s))} or more: check the price`, sales };
   if (!known) return { is: "waiting", why: "the monthly sales are not read yet", sales };
-  // Best and Good only with the fee checked (owner, 31 Dec 2026); a listing Keepa has no fee for is not held back
-  if (n !== null && n >= goodFromOf(s) && k.feeFrom !== "you" && k.feeFrom !== "keepa" && !keepaFeeAsked(c.asin)) return { is: "fee", why: `${n.toLocaleString("en-GB")}+ sold a month; the Amazon fee is not checked in Keepa yet`, sales };
+  // Best and Good only with the fee checked (owner, 31 Dec 2026), also when Keepa was asked and has no fee for it (product 510)
+  if (n !== null && n >= goodFromOf(s) && k.feeFrom !== "you" && k.feeFrom !== "keepa") return { is: "fee", why: `${n.toLocaleString("en-GB")}+ sold a month; ${keepaFeeAsked(c.asin) ? "Keepa has no fee for this price: look it up in Seller Central and type it as Special fee %" : "the Amazon fee is not checked in Keepa yet"}`, sales };
   return n !== null && n >= bestFromOf(s) ? { is: "best", why: `${n.toLocaleString("en-GB")}+ sold a month`, sales } : n !== null && n >= goodFromOf(s) ? { is: "good", why: `${n.toLocaleString("en-GB")}+ sold a month`, sales }
     : { is: "slow", why: n === null ? "Amazon shows no sales number" : `under ${goodFromOf(s)} sold a month`, sales };
 }
