@@ -626,7 +626,13 @@ const otherAsCandidate = (o: OtherSizeListing): AmazonSearchCandidate => ({ asin
 const otherPrivateReason = (result: AmazonMatchRow, o: OtherSizeListing) => (o.sellerChecked ? privateLabelReason(otherAsCandidate(o), brandOf(result)) : "");
 // Matches: right brand and size, not another variant of the brand (those are under "Other variants"), best words first.
 // The AI title reader's view on the product (high confidence only) overrules the title-word check (owner, 15 Dec 2026)
-const aiSameProduct = (c: AmazonSearchCandidate) => (c.ai && c.ai.confidence === "high" && c.ai.sameProduct !== undefined ? c.ai.sameProduct : undefined);
+// ... but never when the title names another product of the supplier's list and lacks yours (owner's screen, 31 Dec 2026: "Super Fresh" and
+// "Fresh Pink" were BEST and GOOD for GEL ORIGINAL AIR FRESHENER; both are products of their own in his file)
+const aiSameProduct = (r: AmazonMatchRow, c: AmazonSearchCandidate) => {
+  if (!c.ai || c.ai.confidence !== "high" || c.ai.sameProduct === undefined) return undefined;
+  if (c.ai.sameProduct && dictionaryReady()) { const m = titleMatchOf(r, c); if (m.label === "variant" && m.otherVariant.length && m.missing.length) return undefined; }
+  return c.ai.sameProduct;
+};
 // Listings on the Google Sheet (owner, 25 Dec 2026: saved Brasso listings were later put under Other variants by a rule)
 let onSheet = new Set<string>();
 const isOnSheet = (result: AmazonMatchRow, c: AmazonSearchCandidate) => !!c.asin && onSheet.has(`${String(result.ean || "").replace(/\D/g, "").replace(/^0+/, "")}|${c.asin}`);
@@ -635,7 +641,7 @@ const isVariant = (result: AmazonMatchRow, c: AmazonSearchCandidate) => {
   if (isOnSheet(result, c) && !movedOf(result, c.asin)) return false; // you saved it to the sheet: a rule never moves it out
   const mv = movedOf(result, c.asin); // moved by you: Other variants, or not this product (shown there with an undo)
   if (mv === "variant" || mv === "not") return true;
-  const ai = aiSameProduct(c);
+  const ai = aiSameProduct(result, c);
   if (ai !== undefined) return !ai;
   return dictionaryReady() && titleMatchOf(result, c).label === "variant";
 };
@@ -1261,8 +1267,8 @@ function AsinChip({ asin, url }: { asin: string; url: string }) {
     navigator.clipboard?.writeText(asin).then(() => { setCopied(true); window.setTimeout(() => setCopied(false), 1200); }).catch(() => {});
   };
   return (
-    <span style={{ display: "inline-flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }} onClick={(e) => e.stopPropagation()}>
-      <span style={{ fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", fontSize: "14px", fontWeight: 700, color: "#0f172a", background: "#fef3c7", border: "1px solid #f59e0b", borderRadius: "6px", padding: "2px 8px", userSelect: "all", letterSpacing: "0.5px" }}>{asin}</span>
+    <span className="pc-asin" style={{ display: "inline-flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }} onClick={(e) => e.stopPropagation()}>
+      <span className="pc-asin-code" style={{ fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", fontSize: "14px", fontWeight: 700, color: "#0f172a", background: "#fef3c7", border: "1px solid #f59e0b", borderRadius: "6px", padding: "2px 8px", userSelect: "all", letterSpacing: "0.5px" }}>{asin}</span>
       <button type="button" onClick={copy} title="Copy ASIN" style={{ display: "inline-flex", alignItems: "center", gap: "3px", fontSize: "12px", padding: "2px 8px", border: "1px solid #cbd5e1", borderRadius: "6px", background: copied ? "#dcfce7" : "#fff", cursor: "pointer" }}>
         {copied ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}{copied ? "Copied" : "Copy"}
       </button>
@@ -1599,7 +1605,7 @@ function notSure(r: AmazonMatchRow, c: AmazonSearchCandidate): string[] {
   const o = overrideOf(r, c), out: string[] = [];
   if (!c.sellerChecked) out.push("brand not checked");
   if (!o.sizeText && !c.sizeFrom && ((unitStatus(r, c) === "unknown" && unitOf(r)?.kind !== "sht") || (measures(r.size || "").some((m) => m.kind !== "sht") && !titleHasSize(r.size || "", c.amazonTitle || c.title)))) out.push("size not in the title");
-  if (aiSameProduct(c) !== true) {
+  if (aiSameProduct(r, c) !== true) {
     const m = dictionaryReady() ? titleMatchOf(r, c) : null;
     if (!m) out.push("title not checked");
     else {
@@ -1638,7 +1644,7 @@ function closeEnough(r: AmazonMatchRow, c: AmazonSearchCandidate): boolean {
 function keepaTurn(r: AmazonMatchRow, c: AmazonSearchCandidate, k: ListingProfit, s: ProfitSettings): 0 | 1 | 2 | null {
   const net = k.calc?.net ?? -Infinity;
   if (soldByAmazon(c) || net < minProfitOf(s) - 1e-9 || !closeEnough(r, c)) return null;
-  if (!c.addedByYou && aiSameProduct(c) !== true && titleMatchOf(r, c).label === "mixed") return null;
+  if (!c.addedByYou && aiSameProduct(r, c) !== true && titleMatchOf(r, c).label === "mixed") return null;
   return net >= keepaFromOf(s) - 1e-9 ? 0 : hasAmazonNumber(c.asin, c.bought) ? 1 : 2;
 }
 const RULE_TEXT: Record<Rule["is"], string> = { best: "Best", good: "Good", slow: "Slow", waiting: "Waiting for sales", fee: "Waiting for fee", risk: "Risk", amazon: "Amazon sells · not to order", eye: "Check by eye", skip: "Skip" };
@@ -2355,7 +2361,7 @@ function ProductCardView({
                       {candidate.ai ? (
                         <span className={`pc-chip ${candidate.ai.sameSize ? (aiUnitsOf(candidate) ? "ok" : "") : "warn"}`}
                           title={`AI title reader${candidate.ai.by ? ` · ${candidate.ai.by}` : ""} (${candidate.ai.confidence} confidence): ${candidate.ai.reason}${candidate.ai.confidence === "low" ? " · low confidence, not used" : ""}`}>
-                          <b>AI</b> {candidate.ai.units} of your units{candidate.ai.perItem ? ` · ${candidate.ai.perItem} each` : ""}{candidate.ai.sameSize ? "" : " · other size?"}{aiSameProduct(candidate) === true && dictionaryReady() && titleMatchOf(result, candidate).label === "variant" ? " · same product (title words say otherwise)" : ""}
+                          <b>AI</b> {candidate.ai.units} of your units{candidate.ai.perItem ? ` · ${candidate.ai.perItem} each` : ""}{candidate.ai.sameSize ? "" : " · other size?"}{aiSameProduct(result, candidate) === true && dictionaryReady() && titleMatchOf(result, candidate).label === "variant" ? " · same product (title words say otherwise)" : ""}
                         </span>
                       ) : null}
                       <span className="pc-chip"><b>Price</b> {Number.isFinite(k.listingPrice) ? gbp(k.listingPrice) : "—"}{k.amazonPack !== 1 && Number.isFinite(k.listingPrice) ? <small> {gbp(amazonUnit(k))} {k.per > 1 ? `per ${k.per}` : "each"}</small> : null}{candidate.buyBox && candidate.buyBox !== candidate.price ? <small> Buy Box {candidate.buyBox}</small> : null}</span>
@@ -2372,7 +2378,7 @@ function ProductCardView({
                           {extensionReady && !fetching.has(candidate.asin) ? <> · <button type="button" className="pc-linkbtn" onClick={(e) => { e.stopPropagation(); void fetchDetails([candidate.asin]); }} title="Read the brand from this listing's Amazon page now">check now</button></> : null}</span>}
                       <SellerChip c={candidate} />
                       {unitStatus(result, candidate) === "unknown" && unitOf(result)?.kind !== "sht" ? <span className="pc-chip warn" title={`Your unit is ${unitOf(result)?.value}${unitOf(result)?.kind === "wt" ? "g" : unitOf(result)?.kind === "vol" ? "ml" : " sheets"}; this title shows none: check by eye`}>Unit size not in title</span> : null}
-                      {dictionaryReady() && !candidate.addedByYou && aiSameProduct(candidate) !== true ? <TitleChips m={titleMatchOf(result, candidate)} /> : null}
+                      {dictionaryReady() && !candidate.addedByYou && aiSameProduct(result, candidate) !== true ? <TitleChips m={titleMatchOf(result, candidate)} /> : null}
                     </div>
                   </div>
                   {/* Right column (owner, 24 Dec 2026: compact): Move to… level with the title, the profit, then the ASIN and links */}
