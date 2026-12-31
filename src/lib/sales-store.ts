@@ -60,6 +60,9 @@ export function saleNumber(asin: string, label: string | undefined): { n: number
   return { n, known: n !== null || !!s?.keepa };
 }
 
+/** Keepa's estimate when there is no number: how often the sales rank improved in 30 days */
+export const salesGuess = (asin: string): number | null => sales.get(asin)?.keepa?.drops ?? null;
+
 /** "1.5K+ bought in past month" -> 1500 */
 export function boughtNumber(label: string | undefined): number | null {
   const m = String(label || "").match(/(\d[\d,.]*)\s*([km])?/i);

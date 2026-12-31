@@ -61,7 +61,9 @@ import { MAX_INFO, NOT_CHOSEN, NOT_IN_FILE, fromChoice, infoName, infoValues, lo
 import { lengthCount, lengthPair, missedByOldReader, nTimesWord, packCountOf, packsOfSupplierCount, plainLetters, timesToX } from "@/lib/pack-count";
 import { KeepaButton, KeepaPanel } from "@/components/keepa-box";
 import { SalesChip, SalesStatus } from "@/components/sales-chip";
-import { hasAmazonNumber, keepaFeeAsked, keepaFeeOf, knownSales, learnFees, loadSavedFees, feesLoaded, pathKeyOf, savedFeesOf, saleNumber, saleTextOf, seenOnAmazon, useFeeVersion, useSalesOf, useSalesVersion } from "@/lib/sales-store";
+import { SellCase, type CaseListing, type CaseView } from "@/components/sell-case";
+import { otherSplits, pickWays, priceFor, realOffers, waysOf } from "@/lib/sell-case";
+import { hasAmazonNumber, keepaFeeAsked, keepaFeeOf, knownSales, learnFees, loadSavedFees, feesLoaded, pathKeyOf, savedFeesOf, saleNumber, salesGuess, saleTextOf, seenOnAmazon, useFeeVersion, useSalesOf, useSalesVersion } from "@/lib/sales-store";
 import { AMAZON_BRAND, brandReason, isAmazonSeller, privateLabelReason, sellerName, setBrandVerdicts, setKnownBrands, soldByAmazon } from "@/lib/private-label";
 import { buildAmazonProductSearchQuery, buildAmazonSearchUrl } from "@/lib/amazon-search-url";
 import Image from "next/image";
@@ -924,7 +926,7 @@ function downloadSelected(results: AmazonMatchRow[], fileName: string, s: Profit
         candidate.asin, candidate.asin ? `https://www.amazon.co.uk/dp/${candidate.asin}` : candidate.productUrl, candidate.amazonTitle || candidate.title,
         Number.isFinite(k.listingPrice) ? k.listingPrice.toFixed(2) : candidate.price, piecesText(k.amazonPack, k.per), k.modeText, f(c?.price), f(c?.cog),
         feeName(k), k.presetFrom, c ? String(c.refPct) : "", f(c?.fees), f(c?.vat), f(c?.ship), f(c?.misc), k.weight.kg != null ? `${k.weight.kg} kg (${k.weight.slot})` : "assumed small", f(c?.net), c ? c.margin.toFixed(1) : "", c ? c.roi.toFixed(1) : "", f(c?.breakEven),
-        largeAmazonImage(candidate), optionLabels[candidate.searchedBy] ?? candidate.searchedBy, candidate.fromMoreResults ? "yes" : "", sellerName(candidate.soldBy), candidate.offers ? String(candidate.offers) : "", saleTextOf(candidate.asin, candidate.bought), ((x) => `${RULE_TEXT[x.is]}: ${x.why}`)(ruleOf(result, candidate, k, s)),
+        largeAmazonImage(candidate), optionLabels[candidate.searchedBy] ?? candidate.searchedBy, candidate.fromMoreResults ? "yes" : "", sellerName(candidate.soldBy), String(realOffers(candidate.offers) ?? ""), saleTextOf(candidate.asin, candidate.bought), ((x) => `${RULE_TEXT[x.is]}: ${x.why}`)(ruleOf(result, candidate, k, s)),
       ].map((value) => formulaSafe(String(value ?? "")));
     });
   });
@@ -1042,7 +1044,7 @@ function shortlistEntries(results: AmazonMatchRow[], source: ParsedSource | null
       return [{ key, title: r.title, sheetRow, data: {
         supplier: { name: supplierName || host || fileName, site: host, file: fileName, code: codeOf(r.rowNumber), no: noOf(r.rowNumber), serial: serialAt >= 0 ? String(fileRow?.[serialAt] ?? "").trim() : "", ean: r.ean, title: r.title, size: r.size, pack: sup.pack, packPrice: sup.packPrice, unit: sup.unit, kg: sup.unitKg ?? null, brand: brandOf(r),
           photo: photoOf(r), photoPage: r.supplierPage || early?.page || "" },
-        amazon: { asin: c.asin, title, url: `https://www.amazon.co.uk/dp/${c.asin}`, image: largeAmazonImage(c) || c.imageUrl, brand: c.brandOnPage || "", soldBy: sellerName(c.soldBy), offers: c.offers ?? null, category: c.category || "", price: k.listingPrice,
+        amazon: { asin: c.asin, title, url: `https://www.amazon.co.uk/dp/${c.asin}`, image: largeAmazonImage(c) || c.imageUrl, brand: c.brandOnPage || "", soldBy: sellerName(c.soldBy), offers: realOffers(c.offers), category: c.category || "", price: k.listingPrice,
           buyBox: c.buyBox || "", bought: saleTextOf(c.asin, c.bought), size: o.sizeText || c.sizeFrom || (k.per > 1 ? measureText(title) || "single" : k.amazonPack > 1 && packsOfSupplierCount(title, supplierCount(r.size || "")) > 0 ? r.size : amazonSizeText(title) !== "—" ? amazonSizeText(title) : multipackOf(r.size || "") ? `${k.amazonPack} × your ${r.size}` : isSingleSize(r.size) ? "single item" : "not in title"), pack: piecesText(k.amazonPack, k.per) },
         calc: x ? { pack: piecesText(k.packUsed, k.per), price: x.price, cost: x.cog, fee: x.referral, feePct: x.refPct, feeName: feeName(k), vat: x.vat, vatPct: s.vatPct, shipping: x.ship, packaging: x.misc, total: x.totalCost, net: x.net, margin: x.margin, roi: x.roi, breakEven: x.breakEven } : {},
         row: (source?.headers ?? []).map((h, i) => [h.trim() || `Column ${i + 1}`, String(fileRow?.[i] ?? "").trim()] as const).filter(([, v]) => v), // pairs: a jsonb object would lose the sheet's order
@@ -1385,7 +1387,7 @@ export type ListingFilter = "best" | "profitable" | "low" | "loss" | "all" | "am
 // Who sells the listing (owner, 29 Dec 2026): the seller of the Buy Box, read with the brand on the product page
 function SellerChip({ c }: { c: { sellerChecked?: boolean; soldBy?: string; offers?: number } }) {
   if (!c.sellerChecked) return null;
-  const name = sellerName(c.soldBy), amazon = isAmazonSeller(c.soldBy), more = (c.offers ?? 0) > 1 ? ` · ${c.offers} offers` : "";
+  const name = sellerName(c.soldBy), amazon = isAmazonSeller(c.soldBy), offers = realOffers(c.offers) ?? 0, more = offers > 1 ? ` · ${offers} offers` : "";
   return <span className={`pc-chip${amazon ? " pc-amazon-sells" : ""}`} title={amazon ? "Amazon itself sells this listing" : name ? "Seller of the main offer on the Amazon page, when it was read" : "The Amazon page named no seller, for example because there is no main offer"}><b>Seller</b> {name || "not shown"}{more}</span>;
 }
 
@@ -1409,7 +1411,7 @@ function ShortLine({ mark, onRemove }: { mark: ShortlistMark; onRemove?: (id: nu
     </div>
   );
 }
-type ProductOrder = "file" | "profitable" | "highest";
+type ProductOrder = "file" | "profitable" | "highest" | "month";
 type ProductCardProps = React.ComponentProps<typeof ProductCardView> & { globals?: unknown };
 const CARD_DATA: Array<keyof ProductCardProps> = ["result", "earlyPhoto", "shortMarks", "profit", "defaultFilter", "extensionReady", "savedKeys", "busy", "position", "total", "activity", "queueAhead", "teamNote", "queued", "listingSort", "globals", "info", "supplierSearch", "supplierCode", "focusAt"];
 const sameSup = (a: SupplierCost, b: SupplierCost) => a === b || (Object.keys(a) as Array<keyof SupplierCost>).every((k) => Object.is(a[k], b[k]));
@@ -1626,7 +1628,7 @@ function ruleOf(r: AmazonMatchRow, c: AmazonSearchCandidate, k: ListingProfit, s
   const { n, known } = saleNumber(c.asin, c.bought), sales = n ?? 0, net = k.calc?.net, eye = notSure(r, c);
   if (net === undefined || net < minProfitOf(s) - 1e-9) return { is: "skip", why: net === undefined ? "no price or cost" : `gross profit under ${gbp(minProfitOf(s))}`, sales };
   if (eye.length) return { is: "eye", why: eye.join(", "), sales };
-  if (soldByAmazon(c)) return { is: "amazon", why: `Amazon itself sells it${(c.offers ?? 0) > 1 ? `; ${(c.offers ?? 0) - 1} other new offer${c.offers === 2 ? "" : "s"}` : "; no other seller seen"}`, sales };
+  if (soldByAmazon(c)) return { is: "amazon", why: `Amazon itself sells it${(realOffers(c.offers) ?? 0) > 1 ? `; ${(c.offers ?? 0) - 1} other new offer${c.offers === 2 ? "" : "s"}` : "; no other seller seen"}`, sales };
   if (k.tooGood) return { is: "risk", why: `a profit of ${gbp(checkFromOf(s))} or more: check the price`, sales };
   if (!known) return { is: "waiting", why: "the monthly sales are not read yet", sales };
   // Best and Good only with the fee checked (owner, 31 Dec 2026), also when Keepa was asked and has no fee for it (product 510)
@@ -1649,6 +1651,38 @@ function keepaTurn(r: AmazonMatchRow, c: AmazonSearchCandidate, k: ListingProfit
   if (soldByAmazon(c) || net < minProfitOf(s) - 1e-9 || !closeEnough(r, c)) return null;
   if (!c.addedByYou && aiSameProduct(r, c) !== true && titleMatchOf(r, c).label === "mixed") return null;
   return net >= keepaFromOf(s) - 1e-9 ? 0 : hasAmazonNumber(c.asin, c.bought) ? 1 : 2;
+}
+// How to sell this case (owner, 31 Dec 2026): the listings that are surely this product, by pack size. A listing bigger than the case is
+// worked out whole (two cases in one parcel), not as the part of it the card shows
+function caseListings(r: AmazonMatchRow, sup: SupplierCost, s: ProfitSettings): { list: CaseListing[]; eye: number[]; amazon: number; risk: number } {
+  const out = { list: [] as CaseListing[], eye: [] as number[], amazon: 0, risk: 0 };
+  if (!(sup.packPrice > 0)) return out;
+  for (const c of brandAndSizeMatches(r)) {
+    let k = listingProfit(r, c, sup, s);
+    if (k.calc && k.amazonPack > sup.pack) k = listingProfit(r, c, { ...sup, pack: k.amazonPack, packPrice: (sup.packPrice / sup.pack) * k.amazonPack }, s);
+    const x = k.calc;
+    if (!x || k.amazonPack % 1 !== 0) continue;
+    if (notSure(r, c).length) { if (x.net >= minProfitOf(s) - 1e-9) out.eye.push(k.amazonPack); continue; }
+    if (soldByAmazon(c)) { out.amazon++; continue; }
+    if (k.tooGood) { out.risk++; continue; }
+    const known = saleNumber(c.asin, c.bought), guess = known.n === null ? salesGuess(c.asin) : null;
+    out.list.push({ units: k.amazonPack, asin: c.asin, title: c.amazonTitle || c.title, net: Math.round(x.net * 100) / 100, sales: known.n ?? guess, estimate: known.n === null, offers: realOffers(c.offers),
+      price: x.price, feePct: x.refPct, fee: x.referral, feeSure: k.feeFrom === "keepa" || k.feeFrom === "you", vat: x.vat, ship: x.ship, misc: x.misc, dsf: x.dsf, cost: x.cog, each: x.cog / k.amazonPack,
+      slab: k.weight.slot === "small" ? "under 2 kg" : k.weight.slot === "medium" ? "2–15 kg" : "over 15 kg" });
+  }
+  return out;
+}
+const bestMonth = (r: AmazonMatchRow, sup: SupplierCost, s: ProfitSettings) => pickWays(waysOf(caseListings(r, sup, s).list, sup.pack, sup.unit), minProfitOf(s)).month?.monthProfit ?? null;
+function caseView(r: AmazonMatchRow, sup: SupplierCost, s: ProfitSettings): CaseView {
+  const all = caseListings(r, sup, s), ways = waysOf(all.list, sup.pack, sup.unit), pick = pickWays(ways, minProfitOf(s)), like = pick.month ?? pick.perCase;
+  const model = brandAndSizeMatches(r).find((c) => c.asin === like?.best.asin);
+  // the price a pack size nobody sells would need: same fee category as the best way, its own weight
+  const missing = !model ? [] : otherSplits(sup.pack, ways.map((w) => w.units)).slice(0, 5).map((units) => {
+    const base = listingProfit(r, model, sup, s), w = parcelWeight("", `${r.title} ${r.size || ""}`, units, sup.unitKg, units), st = { ...s, ...parcelCosts(w.slot, s) }, fees = keepaFeeOf(model.asin);
+    const net = (price: number) => { const f = base.feeFrom === "you" || !fees ? null : feeByKeepa([fees], presetFor(model.category), price); return calculateProfit(price, partCost(sup, units), st, f?.preset ?? base.preset, base.feePct ?? f?.pct).net; };
+    return { units, price: priceFor(net, minProfitOf(s)), check: all.eye.filter((u) => u === units).length };
+  });
+  return { title: r.title, size: r.size || "", pack: sup.pack, packPrice: sup.packPrice, ways, missing, minProfit: minProfitOf(s), left: { eye: all.eye.length, amazon: all.amazon, risk: all.risk } };
 }
 const RULE_TEXT: Record<Rule["is"], string> = { best: "Best", good: "Good", slow: "Slow", waiting: "Waiting for sales", fee: "Waiting for fee", risk: "Risk", amazon: "Amazon sells · not to order", eye: "Check by eye", skip: "Skip" };
 function RuleBadge({ rule }: { rule: Rule }) {
@@ -1912,7 +1946,7 @@ function ComparisonDetail({ result, candidate, k, sup, profit, onOverride, onFet
     ["Code", `EAN ${result.ean || "—"}`, <AsinChip key="asin" asin={candidate.asin} url={url} />],
     ["Weight", sup.unitKg ? `${Math.round(sup.unitKg * 10000) / 10000} kg each` : "—", `${k.weight.kg != null ? `about ${k.weight.kg} kg parcel` : "assumed under 2 kg"} (${k.weight.why})`],
     ["Category", "—", k.keepaCat ? `${k.keepaCat} (Keepa)` : candidate.path ? candidate.path : candidate.category ? candidate.categorySource === "closest match" ? `not read yet (another listing: ${candidate.category})` : candidate.category : "not read yet"],
-    ["Seller", "—", candidate.sellerChecked ? `${sellerName(candidate.soldBy) || "not shown"}${candidate.offers ? ` · ${candidate.offers} new offer${candidate.offers === 1 ? "" : "s"}` : ""}` : "not read yet"],
+    ["Seller", "—", candidate.sellerChecked ? `${sellerName(candidate.soldBy) || "not shown"}${realOffers(candidate.offers) ? ` · ${candidate.offers} new offer${candidate.offers === 1 ? "" : "s"}` : ""}` : "not read yet"],
   ];
   const breakdown = breakdownOf(result, k, sup, profit);
   return (
@@ -2122,6 +2156,9 @@ function ProductCardView({
   const shown = matches.map((c, i) => [c, profits[i], i] as const).filter(([c, k, i]) => (filter === "best" ? rules[i].is === "best" : filter === "amazon" ? soldByAmazon(c) : showUnder(filter, k, minProfit)))
     .sort((a, b) => (listingSort === "profit" ? netOf(b[1]) - netOf(a[1]) : 0) || a[2] - b[2])
     .map(([c, k, i]) => [c, k, rules[i]] as const);
+  const [caseOpen, setCaseOpen] = useState(false);
+  // shown only when it has something to say: a case of more than one, and a way to sell it that earns enough
+  const caseWays = result.status === "pending" || sup.pack < 2 ? [] : waysOf(caseListings(result, sup, profit).list, sup.pack, sup.unit), casePick = pickWays(caseWays, minProfit), caseBest = casePick.month ?? casePick.perCase;
   const [zoom, setZoom] = useState<AmazonSearchCandidate | null>(null);
   const [keepaOpen, setKeepaOpen] = useState<Set<string>>(new Set());
   const toggleKeepa = (asin: string) => setKeepaOpen((cur) => { const n = new Set(cur); if (!n.delete(asin)) n.add(asin); return n; });
@@ -2178,6 +2215,7 @@ function ProductCardView({
             {pending && activity ? <span className="pc-working" aria-hidden="true"><span /></span> : null}
             {!pending && teamNote ? <span className="pc-activity" role="status">{teamNote}</span> : null}
             {!pending && matches.length ? <span className={profitableCount ? "pc-good" : "pc-bad"}>{profitableCount} profitable</span> : null}
+            {caseBest ? <button type="button" className="pc-small-btn sc-open" onClick={() => setCaseOpen(true)} title="Singles, small packs or the whole case: what earns most, with the calculation"><b>How to sell this case</b> {caseBest.units === 1 ? "singles" : `pack of ${caseBest.units}`} · {gbp(caseBest.caseProfit)} a case</button> : null}
             {!pending && waitingBrand ? <span className="pc-saved-at" title="Not counted until the brand on its Amazon page is checked">{waitingBrand} waiting for brand check</span> : null}
             {result.savedAt ? <span className="pc-saved-at" title="Shown from an earlier search; Amazon was not searched again">Searched {new Date(result.savedAt).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}</span> : null}
             {!pending && onSearchAgain && extensionReady ? (
@@ -2440,6 +2478,7 @@ function ProductCardView({
           })}
         </div>
       </section>
+      {caseOpen ? <SellCase v={caseView(result, sup, profit)} onClose={() => setCaseOpen(false)} onListing={(asin) => { setCaseOpen(false); setFilter("all"); window.setTimeout(() => { const el = cardRef.current?.querySelector(`[data-asin="${asin}"]`); if (el) { el.scrollIntoView({ behavior: "smooth", block: "center" }); el.classList.add("pc-found"); window.setTimeout(() => el.classList.remove("pc-found"), 3000); } }, 150); }} /> : null}
       {zoom ? <PhotoCompare result={result} candidate={zoom} onClose={() => setZoom(null)} /> : null}
     </article>
   );
@@ -3143,7 +3182,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
   const [page, setPage] = useState(0); // page of products shown (PAGE_SIZE a page)
   // Order of the products (owner, 26 Dec 2026). The ranking is taken once - when it is chosen, when a file has finished
   // loading, or with "Sort again" - so no card moves away while you tick, type or check it.
-  const [productOrder, setProductOrder] = useState<ProductOrder>(() => { try { const v = window.localStorage.getItem("finder.productOrder"); return v === "profitable" || v === "highest" ? v : "file"; } catch { return "file"; } });
+  const [productOrder, setProductOrder] = useState<ProductOrder>(() => { try { const v = window.localStorage.getItem("finder.productOrder"); return v === "profitable" || v === "highest" || v === "month" ? v : "file"; } catch { return "file"; } });
   const [orderRank, setOrderRank] = useState<Map<number, number> | null>(null);
   const orderWanted = useRef(true);
   const orderPicked = useRef<ProductOrder | null>(null); // the order you picked last
@@ -3313,6 +3352,10 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
   const [aiNote, setAiNote] = useState("");
   const [aiOn, setAiOn] = useState<AiStatus | null>(null);
   const aiTried = useRef<Set<string>>(new Set());
+  // Pause (owner, 31 Dec 2026): opening a list to look at it costs no AI. Kept per browser, like Keepa's
+  const [aiPaused, setAiPaused] = useState(() => { try { return localStorage.getItem("finder.aiPaused") === "1"; } catch { return false; } });
+  const aiPausedNow = useRef(aiPaused);
+  const pauseAi = (v: boolean) => { aiPausedNow.current = v; setAiPaused(v); setAiNote(""); try { localStorage.setItem("finder.aiPaused", v ? "1" : "0"); } catch { /* this visit only */ } };
   const aiBusy = useRef(false);
   const aiPageKeys = useRef<Set<string>>(new Set()); // the products on the page now
   const [aiTick, setAiTick] = useState(0); // look again for products finished while the reader was busy
@@ -3321,7 +3364,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
     const first = Math.min(page, Math.max(0, Math.ceil(ordered.length / PAGE_SIZE) - 1)) * PAGE_SIZE;
     const onPage = ordered.slice(first, first + PAGE_SIZE);
     aiPageKeys.current = new Set(onPage.map((r) => r.key));
-    if (!aiOn?.enabled || aiBusy.current || bgLoading) return; // after the saved results are in (they come in batches)
+    if (!aiOn?.enabled || aiPaused || aiBusy.current || bgLoading) return; // after the saved results are in (they come in batches)
     // Only listings the title reader is not sure about (owner, 15 Dec 2026): Other sizes with a close title too
     // Other sizes never go to the AI (owner, 18 Dec 2026: AI only when size and pack match): the title reader and the
     // product page decide them
@@ -3343,7 +3386,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
       try {
         await new Promise((ok) => window.setTimeout(ok, 2000)); // only passing by: nothing is read
         for (const [i, { r, listings }] of todo.entries()) {
-          if (!aiPageKeys.current.has(r.key)) { left = true; break; } // page left or another file loaded
+          if (aiPausedNow.current || !aiPageKeys.current.has(r.key)) { left = true; break; } // page left or another file loaded
           const tried = triedKey(r, listings);
           aiTried.current.add(tried);
           setAiNote(`AI reading ${listings.length} listing${listings.length === 1 ? "" : "s"} whose pack count the title and product page don't make clear: product ${i + 1} of ${todo.length}`);
@@ -3366,7 +3409,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
         }
       }
     })();
-  }, [results, ordered, page, aiOn, aiTick, extVersion, bgLoading]);
+  }, [results, ordered, page, aiOn, aiPaused, aiTick, extVersion, bgLoading]);
   const sellerTried = useRef<Set<string>>(new Set());
   const sellerAttempts = useRef<Map<string, number>>(new Map());
   const needSize = useRef<Set<string>>(new Set()); // ASINs read for their product-page size (Other sizes)
@@ -4972,6 +5015,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
   // A new weight changes only its own product (26 Dec 2026: every weight found started all 1,663 products again, so the
   // order never came). While an order is waiting, bigger steps are taken instead of the browser's idle moments.
   const [sorting, setSorting] = useState(false);
+  const [salesHere, setSalesHere] = useState(false); // the saved sales are read: only then can "profit a month" be an order
   // One worker that goes on with the newest list: a photo, a price or a weight coming in never starts it again
   const rankNow = { results, regalCosts, profitSettings, profitCache, sorting };
   const rankLive = useRef(rankNow);
@@ -5014,13 +5058,16 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
     if (open.length > 60) { if (!sorting) window.setTimeout(() => setSorting(true), 0); return; }
     open.forEach((r) => profitCache.set(r, productRank(r, supplierCostFor(r, regalCosts, profitSettings), profitSettings)));
     const rank = (r: AmazonMatchRow) => profitCache.get(r) ?? { group: 4, best: -Infinity }; // not searched yet: last
+    if (productOrder === "month" && !salesHere) { if (!sorting) window.setTimeout(() => setSorting(true), 0); return; }
+    const months = new Map<AmazonMatchRow, number>(); // how the case earns most a month (see sell-case.ts); not known: after the others
+    const month = (r: AmazonMatchRow, group: number) => { let v = months.get(r); if (v === undefined) months.set(r, (v = group > 1 ? -1 : bestMonth(r, supplierCostFor(r, regalCosts, profitSettings), profitSettings) ?? -1)); return v; };
     const list = results.map((r, i) => ({ r, i, k: wasSearched(r) ? rank(r) : { group: 4, best: -Infinity } }))
-      .sort((a, b) => a.k.group - b.k.group || (productOrder === "highest" && a.k.best !== b.k.best ? b.k.best - a.k.best : 0) || a.i - b.i);
+      .sort((a, b) => a.k.group - b.k.group || (productOrder === "highest" && a.k.best !== b.k.best ? b.k.best - a.k.best : 0) || (productOrder === "month" ? month(b.r, b.k.group) - month(a.r, a.k.group) : 0) || a.i - b.i);
     orderWanted.current = false;
     const next = new Map(list.map(({ r }, n) => [r.rowNumber, n]));
     window.setTimeout(() => { if (orderPicked.current && orderPicked.current !== productOrder) return; setOrderRank(next); setPage(0); setSorting(false); }, 0);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [productOrder, orderAsk, results, profitTick, profitCache, bgLoading, brandsTick]);
+  }, [productOrder, orderAsk, results, profitTick, profitCache, bgLoading, brandsTick, salesHere]);
   const changeOrder = (v: ProductOrder) => { orderPicked.current = v; orderWanted.current = true; setProductOrder(v); setOrderAsk((n) => n + 1); if (v === "file") { setOrderRank(null); setPage(0); setSorting(false); } try { localStorage.setItem("finder.productOrder", v); } catch { /* ignore */ } };
   const profitableFlags = React.useMemo(() => results.map((r) => !hiddenRows.has(r.rowNumber) && (r.status === "pending" || profitCache.get(r)?.group === 0)),
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -5058,7 +5105,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
       bestSorted.current = rows;
       setBestRows((cur) => { const next = bestShown.current && cur.length ? [...cur, ...rows.filter((x) => !cur.includes(x))] : rows; return next.length === cur.length && next.every((x, i) => cur[i] === x) ? cur : next; });
       siteTurn.current = siteFirst.flat();
-      void knownSales([...new Set(every)]);
+      void knownSales([...new Set(every)]).then(() => setSalesHere(true));
     }, 1200);
     return () => window.clearTimeout(t);
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -5582,10 +5629,11 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
           </details>
           {/* AI status at the end of the panel, one line each (owner, 23 Dec 2026: the panel must not grow and shrink while the
               AI works, so the Google Sheet button stays put); the full text is in the tooltip */}
-          {aiNote || aiOn?.today.length || sellerNote ? (
+          {aiNote || aiOn?.enabled || aiOn?.today.length || sellerNote ? (
             <section className="side-section side-static side-ai">
               {sellerNote ? <p className="side-line" role="status" title={sellerNote}>{sellerNote.replace(/^Reading Amazon product pages for brand, seller and pack count: (\d+) of (\d+).*/, "Reading product pages · $1 of $2")}</p> : null}
-              {aiNote ? <p className={`side-line${/^AI (title reader: (?!last read)|paused)/.test(aiNote) ? " warn-text" : ""}`} role="status" title={aiNote}>{aiShort(aiNote)}</p> : null}
+              {aiNote && !aiPaused ? <p className={`side-line${/^AI (title reader: (?!last read)|paused)/.test(aiNote) ? " warn-text" : ""}`} role="status" title={aiNote}>{aiShort(aiNote)}</p> : null}
+              {aiOn?.enabled ? <p className="side-line" role="status" title="The AI reads titles whose pack count is not clear, only on the page you look at. Paused: the title rules work alone, and no AI is used in this browser."><b>AI title reader:</b> {aiPaused ? "paused by you." : "on."} <button type="button" className="pc-linkbtn" onClick={() => pauseAi(!aiPaused)}>{aiPaused ? "Carry on" : "Pause"}</button></p> : null}
               {aiOn?.today.length ? <p className="side-line side-muted" title={`AI requests today (counted on the server, all users): ${aiOn.today.map((u) => `${u.provider} ${u.listings} titles in ${u.requests} requests (${Math.round((u.input + u.output) / 1000)}k tokens)`).join(" · ")}`}>AI today: {aiOn.today.map((u) => `${u.provider} ${u.listings}`).join(" · ")} titles</p> : null}
             </section>
           ) : null}
@@ -5679,6 +5727,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
                     <option value="file">As in the file</option>
                     <option value="profitable">Profitable first, then the others</option>
                     <option value="highest">Highest profit first</option>
+                    <option value="month">Highest profit a month first</option>
                   </select>
                   {sorting ? <small role="status">Sorting…</small> : null}
                   {productOrder !== "file" && orderRank && !sorting ? <button type="button" className="pc-small-btn" title="Order the products again with the prices, brands and packs as they are now" onClick={() => changeOrder(productOrder)}>Sort again</button> : null}
