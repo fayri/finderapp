@@ -113,7 +113,7 @@ function Card({ item, onDone, onSeen }: { item: Item; onDone: (text: string, war
           <h2>{s.serial || s.no ? <span className="sl-no" title={`Number ${s.serial || s.no} in the sheet${s.file ? ` ${s.file}` : ""}: the product number on the offers page`}>No {s.serial || s.no}</span> : null}{name}</h2>
           <a href={a.url || `https://www.amazon.co.uk/dp/${item.asin}`} target="_blank" rel="noreferrer">{a.title || item.asin} ↗</a>
           <dl>
-            <div><dt>Supplier</dt><dd>Size {s.size || "—"} · Pack {s.pack ?? "—"} · {gbp(s.packPrice)}{s.code ? ` · Supplier SKU ${s.code}` : ""}{item.ean ? ` · EAN ${item.ean}` : ""}</dd></div>
+            <div><dt>Supplier</dt><dd>{s.name ? <><b className="sl-supplier">{s.name}</b> · </> : null}Size {s.size || "—"} · Pack {s.pack ?? "—"} · {gbp(s.packPrice)}{s.code ? ` · Supplier SKU ${s.code}` : ""}{item.ean ? ` · EAN ${item.ean}` : ""}</dd></div>
             <div><dt>Amazon</dt><dd>Size {a.size || "—"} · Pack {a.pack || "—"} · {gbp(a.price)}{a.brand ? ` · ${a.brand}` : ""}{a.soldBy ? <> · Seller <b className={isAmazonSeller(a.soldBy) ? "sl-amazon" : ""}>{a.soldBy}</b></> : null}</dd></div>
           </dl>
           <div className="sl-line"><Asin asin={item.asin} /><Sales text={a.bought} /></div>
@@ -165,7 +165,7 @@ function Card({ item, onDone, onSeen }: { item: Item; onDone: (text: string, war
   );
 }
 
-const SEARCH_IN: Array<[string, string, string]> = [["", "Everything", "title, EAN, ASIN, SKU, number in sheet"], ["title", "Product title", "words of the title"], ["asin", "ASIN", "B0…"], ["ean", "EAN", "all or part of the EAN"],
+const SEARCH_IN: Array<[string, string, string]> = [["", "Everything", "title, supplier, EAN, ASIN, SKU, number in sheet"], ["title", "Product title", "words of the title"], ["asin", "ASIN", "B0…"], ["ean", "EAN", "all or part of the EAN"],
   ["code", "Supplier SKU", "all or part of the SKU"], ["no", "Number in sheet", "e.g. 25"]];
 const TABS: Array<[Status | "", string]> = [["shortlisted", "Waiting"], ["accepted", "Accepted"], ["rejected", "Rejected"], ["", "All"]];
 export function ShortlistPage({ buildVersion }: { buildVersion: string }) {

@@ -1021,7 +1021,7 @@ function sheetRowsFor(results: AmazonMatchRow[], source: ParsedSource | null, s:
 type ShortlistMark = { id: number; seen: boolean; status: string; by: string; mine: boolean; decided: string; reason: string; at: number };
 type ShortlistEntry = { key: string; title: string; sheetRow: SheetRow; data: Record<string, unknown> };
 const shortlistKey = (r: AmazonMatchRow, asin: string) => `${eanDigits(realEan(r.ean)) || `${r.title}|${r.size || ""}`.toUpperCase().replace(/\s+/g, " ").trim()}|${asin}`;
-function shortlistEntries(results: AmazonMatchRow[], source: ParsedSource | null, s: ProfitSettings, regal: RegalCosts, regalSheet: RegalSheet | null, fileName: string, offers: boolean, host: string, codeOf: (row: number) => string, noOf: (row: number) => number): ShortlistEntry[] {
+function shortlistEntries(results: AmazonMatchRow[], source: ParsedSource | null, s: ProfitSettings, regal: RegalCosts, regalSheet: RegalSheet | null, fileName: string, offers: boolean, host: string, supplierName: string, codeOf: (row: number) => string, noOf: (row: number) => number): ShortlistEntry[] {
   const serialAt = (source?.headers ?? []).findIndex((h) => /^(?:#|index|(?:s|sr|sl|serial)\.?\s*(?:no|num|number|#)?\.?)$/i.test(h.trim())); // the sheet's own serial number column
   const seen = new Set<string>();
   return results.flatMap((r) => {
@@ -1033,7 +1033,7 @@ function shortlistEntries(results: AmazonMatchRow[], source: ParsedSource | null
       seen.add(key);
       const k = listingProfit(r, c, sup, s), title = c.amazonTitle || c.title, early = readyPhotos.get(r.key), o = overrideOf(r, c), x = k.calc;
       return [{ key, title: r.title, sheetRow, data: {
-        supplier: { name: host || fileName, file: fileName, code: codeOf(r.rowNumber), no: noOf(r.rowNumber), serial: serialAt >= 0 ? String(fileRow?.[serialAt] ?? "").trim() : "", ean: r.ean, title: r.title, size: r.size, pack: sup.pack, packPrice: sup.packPrice, unit: sup.unit, kg: sup.unitKg ?? null, brand: brandOf(r),
+        supplier: { name: supplierName || host || fileName, site: host, file: fileName, code: codeOf(r.rowNumber), no: noOf(r.rowNumber), serial: serialAt >= 0 ? String(fileRow?.[serialAt] ?? "").trim() : "", ean: r.ean, title: r.title, size: r.size, pack: sup.pack, packPrice: sup.packPrice, unit: sup.unit, kg: sup.unitKg ?? null, brand: brandOf(r),
           photo: photoOf(r), photoPage: r.supplierPage || early?.page || "" },
         amazon: { asin: c.asin, title, url: `https://www.amazon.co.uk/dp/${c.asin}`, image: largeAmazonImage(c) || c.imageUrl, brand: c.brandOnPage || "", soldBy: sellerName(c.soldBy), offers: c.offers ?? null, category: c.category || "", price: k.listingPrice,
           buyBox: c.buyBox || "", bought: saleTextOf(c.asin, c.bought), size: o.sizeText || c.sizeFrom || (k.per > 1 ? measureText(title) || "single" : k.amazonPack > 1 && packsOfSupplierCount(title, supplierCount(r.size || "")) > 0 ? r.size : amazonSizeText(title) !== "—" ? amazonSizeText(title) : multipackOf(r.size || "") ? `${k.amazonPack} × your ${r.size}` : isSingleSize(r.size) ? "single item" : "not in title"), pack: piecesText(k.amazonPack, k.per) },
@@ -1056,10 +1056,10 @@ const sheetReady = (cfg: SheetCfg) => Boolean(cfg.pinOnServer) || cfg.pin.trim()
 
 // Shortlist (owner, 28-29 Dec 2026): the ticked listings go to the Shortlisted page, and to the Google Sheet as a backup.
 // Update and Remove work on ticked listings that are on the sheet (owner, 25 Dec 2026).
-function SheetSaver({ entries, marks, savedKeys, onSaved, onShortlisted, onRemoved, cfg, onOpenSettings, scriptOld, updateReady, anyTicked, onClearTicks, onDone }: {
+function SheetSaver({ needSupplier, entries, marks, savedKeys, onSaved, onShortlisted, onRemoved, cfg, onOpenSettings, scriptOld, updateReady, anyTicked, onClearTicks, onDone }: {
   onDone: (keys: string[]) => void; // shortlisted, updated or removed: their ticks are used up (owner, 26 Dec 2026)
   anyTicked: boolean; onClearTicks: () => () => void; // unticks everything; gives back the undo
-  entries: () => ShortlistEntry[]; marks: Map<string, ShortlistMark>; savedKeys: Set<string>; onSaved: (keys: string[]) => void; onShortlisted: () => void; onRemoved: (keys: string[]) => void; cfg: SheetCfg; onOpenSettings: () => void;
+  needSupplier: boolean; entries: () => ShortlistEntry[]; marks: Map<string, ShortlistMark>; savedKeys: Set<string>; onSaved: (keys: string[]) => void; onShortlisted: () => void; onRemoved: (keys: string[]) => void; cfg: SheetCfg; onOpenSettings: () => void;
   scriptOld: boolean;
   updateReady: boolean; // the sheet's script has the safe Update (version 2, 25 Dec 2026): the first one overwrote notes and formulas
 }) {
@@ -1077,6 +1077,7 @@ function SheetSaver({ entries, marks, savedKeys, onSaved, onShortlisted, onRemov
   }
   const failed = (e: unknown) => setState({ step: "error", text: e instanceof Error ? e.message : String(e) });
   async function shortlist() {
+    if (needSupplier) { setState({ step: "error", text: "Type the supplier's name first (top of this panel), so everyone knows who sells it." }); document.getElementById("supplier-name")?.focus(); return; }
     setState({ step: "saving", text: `Shortlisting ${pending.length}…` });
     try {
       let added: string[] = [], already: Array<{ key: string; status: string; by: string }> = [], sheet = "";
@@ -3590,6 +3591,8 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
     const regal = isRegalLayout(src.headers);
     setSupplierSite(siteTyped.current ? supplierSite : known?.site ?? (regal ? REGAL_SEARCH : ""));
     siteTyped.current = false;
+    setSupplierName(nameTyped.current ? supplierName : known?.supplier || (regal ? "Regal Wholesale" : ""));
+    nameTyped.current = false;
     photoCount.current = { found: 0, missing: 0, login: "" }; setPhotoNote(""); // the count is of this file
     if (known) {
       let s = src, m: ColumnMapping = { ...guess, ...fromChoice(src, known) } as ColumnMapping;
@@ -3764,7 +3767,17 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
     setSupplierSite(site);
     photoCount.current = { found: 0, missing: 0, login: "" }; setPhotoNote("");
     if (!source) siteTyped.current = true;
-    else if (mapping && !toChoose(mapping).length) saveChoice("offers", source, mapping, site);
+    else if (mapping && !toChoose(mapping).length) saveChoice("offers", source, mapping, site, supplierName);
+  }
+  // Whose file it is (owner, 31 Dec 2026: "there'll be more supplier files so how we'll know which supplier"): kept like the link
+  const [supplierName, setSupplierName] = useState("");
+  const nameTyped = useRef(false);
+  function keepSupplierName(value: string) {
+    const name = value.replace(/\s+/g, " ").trim().slice(0, 80);
+    if (name === supplierName) return;
+    setSupplierName(name);
+    if (!source) nameTyped.current = true;
+    else if (mapping && !toChoose(mapping).length) saveChoice("offers", source, mapping, supplierSite.trim(), name);
   }
   const supplierCodeCol = source ? codeColumn(source.headers, mapping?.info, isRegalLayout(source.headers)) : -1;
   const supplierCodeOf = (rowNumber: number) => (supplierCodeCol >= 0 ? (source?.rows[rowNumber - 1]?.[supplierCodeCol] ?? "").trim() : "");
@@ -3899,12 +3912,12 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
     if (!mapping || !source) return;
     const map = { ...mapping, info };
     setMapping(map);
-    if (!offers || !toChoose(map).length) saveChoice(offers ? "offers" : "amazon", source, map, offers ? supplierSite.trim() : undefined); // else kept with the choice once it is complete
+    if (!offers || !toChoose(map).length) saveChoice(offers ? "offers" : "amazon", source, map, offers ? supplierSite.trim() : undefined, offers ? supplierName : undefined); // else kept with the choice once it is complete
   }
   function applyMapping(src: ParsedSource, map: ColumnMapping) {
     setSource(src); setMapping(map);
     const ready = !offers || !toChoose(map).length;
-    if (ready) saveChoice(offers ? "offers" : "amazon", src, map, offers ? supplierSite.trim() : undefined); // remembered for the next file with these column names
+    if (ready) saveChoice(offers ? "offers" : "amazon", src, map, offers ? supplierSite.trim() : undefined, offers ? supplierName : undefined); // remembered for the next file with these column names
     setColumnsFrom("");
     setResumeAt(null);
     setResults([]);
@@ -5388,6 +5401,14 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
               )}
             {offers ? (
               <label className="side-sub offer-site">
+                <span title="Shown on the Shortlisted page and in its Supplier filter">Supplier&apos;s name</span>
+                <input type="text" id="supplier-name" key={`n:${supplierName}`} placeholder="e.g. Regal Wholesale" maxLength={80} defaultValue={supplierName}
+                  onBlur={(e) => keepSupplierName(e.currentTarget.value)} onKeyDown={(e) => { if (e.key === "Enter") keepSupplierName(e.currentTarget.value); }} />
+                {supplierName ? <small className="ok-text">✔ Shown on the Shortlisted page. Remembered for this supplier&apos;s files.</small> : source ? <small className="warn-text">Needed before you can shortlist: whose file is this?</small> : null}
+              </label>
+            ) : null}
+            {offers ? (
+              <label className="side-sub offer-site">
                 <span title="Products without a photo are looked up there (supplier code, EAN, then title), 4 at a time, while you work. Photos found are kept. Sites that need a login are skipped.">Supplier&apos;s product search link</span>
                 <input type="url" key={supplierSite} placeholder="https://www.supplier.co.uk/search?q=soap" defaultValue={supplierSite} disabled={isRunning}
                   onBlur={(e) => keepSupplierSite(e.currentTarget.value)} onKeyDown={(e) => { if (e.key === "Enter") keepSupplierSite(e.currentTarget.value); }}
@@ -5511,7 +5532,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
               <RuleLimits s={profitSettings} onChange={updateProfitSettings} />
               <SalesStatus asins={salesList} />
               <strong className="side-label">Shortlist</strong>
-              <SheetSaver entries={() => shortlistEntries(results, source, profitSettings, regalCosts, regalSheet, uploadedFile?.name || source?.fileName || "", offers, offers ? siteHost(supplierSite) : "", supplierCodeOf, (row) => filePosition.get(row) ?? row)}
+              <SheetSaver needSupplier={offers && !supplierName} entries={() => shortlistEntries(results, source, profitSettings, regalCosts, regalSheet, uploadedFile?.name || source?.fileName || "", offers, offers ? siteHost(supplierSite) : "", offers ? supplierName : "", supplierCodeOf, (row) => filePosition.get(row) ?? row)}
                 marks={shortMarks} onShortlisted={loadShortMarks} savedKeys={savedKeys} onSaved={(keys) => { markSaved(keys); noteReviewed(keys); }}
                 anyTicked={results.some((r) => !!r.selectedCandidateKeys?.length)} onClearTicks={clearTicks} onDone={untick}
                 onRemoved={unmarkSaved} scriptOld={sheetScriptOld} updateReady={sheetUpdateReady}

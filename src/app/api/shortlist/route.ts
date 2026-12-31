@@ -110,11 +110,14 @@ export async function POST(req: Request) {
     const pin = str(b.pin, 200), id = Math.floor(Number(b.id)) || 0;
     if (b.action === "add") {
       const items = (Array.isArray(b.items) ? b.items : []).slice(0, 200) as Array<{ key?: unknown; sheetRow?: Record<string, unknown>; data?: { supplier?: Record<string, unknown>; amazon?: Record<string, unknown>; calc?: Record<string, unknown> } }>;
+      // Products shortlisted before the supplier had a name carry his website: they get the name too (31 Dec 2026)
+      const named = items[0]?.data?.supplier ?? {}, site = str(named.site, 200), who = str(named.name, 200);
+      if (site && who && who !== site) await q`update finder.shortlist set supplier = ${who}, data = jsonb_set(data, '{supplier,name}', to_jsonb(${who}::text)) where supplier = ${site}`;
       const added: SheetLine[] = [], addedKeys: string[] = [], already: Array<{ key: string; status: string; by: string }> = [];
       for (const it of items) {
         const key = str(it.key, 400), s = it.data?.supplier ?? {}, a = it.data?.amazon ?? {}, asin = str(a.asin, 10), json = JSON.stringify(it.data ?? {});
         if (!key || !/^[A-Z0-9]{10}$/.test(asin) || json.length > 60_000) return fail("A listing could not be read. Reload the page and try again.");
-        const net = Number(it.data?.calc?.net), search = [s.title, s.code, s.ean, s.brand, a.title, asin, a.brand].map((x) => str(x, 500)).join(" ").toLowerCase();
+        const net = Number(it.data?.calc?.net), search = [s.name, s.title, s.code, s.ean, s.brand, a.title, asin, a.brand].map((x) => str(x, 500)).join(" ").toLowerCase();
         const made = (await q`with x as (insert into finder.shortlist (item_key, asin, ean, title, supplier, search, net, added_by, sheet_row, data)
             values (${key}, ${asin}, ${str(s.ean, 20)}, ${str(s.title, 300)}, ${str(s.name, 200)}, ${search}, ${Number.isFinite(net) ? net : null}, ${me.id}, ${JSON.stringify(it.sheetRow ?? {})}::jsonb, ${json}::jsonb)
             on conflict (item_key) where status in ('shortlisted', 'accepted') do nothing returning id)
