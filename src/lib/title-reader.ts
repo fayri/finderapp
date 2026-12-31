@@ -15,11 +15,12 @@ const LENGTH = "cm|mm|m|in|inch|inches|metres?|meters?|\"";
 const PIECE = "bags?|sheets?|wipes?|rolls?|tablets?|tabs|pods?|capsules?|caps|pads?|cloths?|sponges?|scourers?|sachets?|satchets?|sacs?|liners?|towels?|pieces?|pcs|pc|count|ct|bars?|refills?|washes|blades?|pairs?|cubes?|sticks?|tea\\s?bags|plates?|cups?|napkins?|tissues?|balls?|discs?|strips?|units?|items?|bottles?|cans?|tins?|boxes|jars?";
 const WORDS: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, twelve: 12, twenty: 20, twentyfour: 24 };
 
+// "3 SCENTS" is ONE refill that changes between 3 scents, not 3 pieces: "3x Perfect Scents 3 Scents Refill, 20ml per pack" (31 Dec 2026)
 type Size = { kind: "count"; n: number; piece: string } | { kind: "measure" } | { kind: "single" };
 // "15's", "10pk", "3pk", "60's", "100 sheets", "2pads", "12 count" -> count; "500ml", "2.5L", "350g" -> measure; "SINGLE" -> single
 export function supplierSizeOf(size: string): Size {
   const s = String(size || "").trim().toLowerCase();
-  const c = s.match(new RegExp(`^(\\d+)\\s*(?:'?s|pk|packs?|x|w|wash|fill|scents?|shts?|sht|sh|${PIECE})?$`)); // "116w" washes, "70fill" tissues (Regal sheet)
+  const c = s.match(new RegExp(`^(\\d+)\\s*(?:'?s|pk|packs?|x|w|wash|fill|shts?|sht|sh|${PIECE})?$`)); // "116w" washes, "70fill" tissues (Regal sheet)
   if (c && +c[1] > 1) return { kind: "count", n: +c[1], piece: (s.match(new RegExp(`(${PIECE})$`)) || [""])[0] };
   if (new RegExp(`\\d\\s*(?:${MEASURE})\\b`).test(s)) return { kind: "measure" };
   return { kind: "single" };

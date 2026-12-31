@@ -1307,6 +1307,11 @@ function unitsOf(result: AmazonMatchRow, c: AmazonSearchCandidate): number {
     const t = titleReadOf(result, c), items = +(c.countFrom?.match(/product page: (\d+) item/)?.[1] ?? 0);
     return t.sure ? t.units : aiUnitsOf(c) || (items ? unitsForItems(items, result.size || "") : t.units);
   }
+  // "3 SCENTS" is one refill (31 Dec 2026): counts saved before that, by the AI or from the product page, took it for 3 pieces
+  if (/^\s*\d+\s*scents?\s*$/i.test(result.size || "") && !c.addedByYou) {
+    const t = titleReadOf(result, c), items = +(c.countFrom?.match(/product page: (\d+) item/)?.[1] ?? 0);
+    return t.sure && t.counted ? t.units : Math.max(items, t.units, t.atLeast ?? 0);
+  }
   if (c.countFrom || c.addedByYou) return ext;
   const ai = aiUnitsOf(c);
   if (ai) return ai;
@@ -1601,7 +1606,7 @@ const bestFromOf = (s: ProfitSettings) => (Number.isFinite(s.bestFrom) ? (s.best
 const goodFromOf = (s: ProfitSettings) => (Number.isFinite(s.goodFrom) ? (s.goodFrom as number) : 50);
 // "Goddards Polishing Kit ... Cloth and Silver Polish" for a bottle of polish (owner's product 600, 30 Dec 2026): only the bottle was costed
 // and it was BEST. A kit, set, bundle or cloth the supplier's title does not name; "set of 6" and "bundle of 3" are counts
-const EXTRA = /\b(?<!\d\s*-?\s*packs?\s)(?:(?:kit|set|bundle)s?(?!\s*(?:of|-|:)?\s*\d)|cloths?)\b/gi;
+const EXTRA = /\b(?<!\d\s*-?\s*packs?\s)(?:(?:kit|set|bundle)s?(?!\s*(?:of|-|:)?\s*\d)|cloths?|devices?|with\s+\d+\s*x?\s+(?:\w+\s+){0,3}refills)\b/gi; // "Plug-In Device with 12 Refills" for one refill
 const extraIn = (title: string, yours: string) => (title.match(EXTRA) ?? []).find((w) => !new RegExp(`\\b${w.replace(/s$/i, "")}s?\\b`, "i").test(yours)) ?? "";
 function notSure(r: AmazonMatchRow, c: AmazonSearchCandidate): string[] {
   if (c.addedByYou) return []; // you said it is the same

@@ -82,7 +82,7 @@ Last updated 31 Dec 2026 (fee tick and saved fees per sub-category, look-alike l
   - Volume: ml cl dl l/ltr fl oz pint gallon
   - Length: mm cm m km in/" ft yd
   - Sheets: sht / sheets
-  - Count words: pcs, ct, w (washes, "116w"), fill (tissues, "70fill"), pads, tabs, pods, capsules, sachets, bags, wipes, rolls, blades, scents, bars, each/ea
+  - Count words: pcs, ct, w (washes, "116w"), fill (tissues, "70fill"), pads, tabs, pods, capsules, sachets, bags, wipes, rolls, blades, bars, each/ea ("3 SCENTS" is one item, see section 7)
   - Words: single, twin, triple
   - Pack words: pack, pk, carton, case, box, bag, bucket, tub, tray, bundle, set, per item, per pack
   - After an upload, Size values it can't read are listed in the panel.
@@ -259,6 +259,8 @@ Last updated 31 Dec 2026 (fee tick and saved fees per sub-category, look-alike l
   1. Surely the same product: brand read on the Amazon page, size in the title (or on the product page, or typed), all title words, pack clear. Else **CHECK BY EYE** and why. "Add as a match" by a user counts as sure.
      - **Kits (30 Dec 2026):** "kit", "set", "bundle" or "cloth" in Amazon's title but not in the supplier's = CHECK BY EYE, never Best or Good, and no automatic Keepa (Goddards polish + cloth kit was BEST with only the polish costed). "Set of 6" and "6 pack bundle" are counts.
      - **Numbers in the name (31 Dec 2026, QA round on the live list):** a number of your product's name that Amazon's title lacks = CHECK BY EYE "number not in the title: 123". ORAL B 123 was BEST with "Oral-B 3D White", PERFECT SCENTS 3 SCENTS was GOOD with a dehumidifier. "1-2-3" is 123. Not numbers of a name: sizes, packs, counts ("10 pads"), prices, percentages, measurements, the brand's own (1001). The AI does not overrule it.
+     - **"3 SCENTS" (31 Dec 2026, owner's products 556 and 558):** one refill that changes between 3 scents, not 3 pieces. "Refill 3 Pack" is 3 of them; it was costed as 1, a third of the real cost, on the Perfect Scents "3 SCENTS" products (510 was BEST with £1.51, really £0.20). Amazon's title must say "3 scents" or "3volution"; "3x", "Pack of 3" and "250ml" do not count as the 3. A plug-in device with refills is a kit.
+     - **"Fresh" in a scent (31 Dec 2026):** COTTON FRESH is not found in "Cotton Whisper Air Freshener". CARPET FRESH, AIR FRESH, ROOM FRESH may still be "freshener".
      - **Assorted packs (31 Dec 2026):** a listing "Assorted", "variety", "mixed scents" that lacks a word of yours = CHECK BY EYE, also when the AI says "same product" (CARPET FRESH PINK was BEST with "Assorted 2 x 350g").
      - **L'Oreal (31 Dec 2026):** "x2 L'Oreal ... 300ml" is a pack of 2, not "2 L"; it was costed as 1.
   2. Gross profit from the "Profit from £" limit (£0.50). Else no rule label (LOW PROFIT / NOT PROFITABLE says it). This is looked at first, so a loss is never "check by eye".

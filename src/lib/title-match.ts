@@ -100,8 +100,11 @@ const plainNumbers = (t: string) => t.replace(/\b(\d)\s?[-,&+]\s?(?=\d\b)/g, "$1
 export function nameNumbers(supplierTitle: string, brand: string, amazonTitle: string): string[] {
   const left = plainNumbers((supplierTitle || "").replace(/\([^)]*\)/g, " ")).replace(/\d+(?:[.,]\d+)?\s*(?:mm|cm|m)?\s*[x\u00d7]\s*\d+(?:[.,]\d+)?\s*(?:mm|cm|m)?/gi, " ").replace(SIZE_TOKEN, " ")
     .replace(/[£$€]\s*\d+(?:[.,]\d+)?|\d+\s*%|\b\d+\s+(?:pads?|refills?|blades?|bags?|wipes?|rolls?|pieces?|tabs?|tablets?|capsules?|cloths?|bars?|washes)\b/gi, " "); // prices, "0%" and counts
-  const theirs = new Set([...plainNumbers(amazonTitle || "").matchAll(/\d+(?:\.\d+)?/g)].map((m) => String(+m[0]))), own = new Set((brand || "").match(/\d+/g) ?? []);
-  return [...left.matchAll(/(?<![\w.])(\d+(?:\.\d+)?)(?![\w.]*\d)(?!\w)(\s+scents?\b)?/gi)].filter((m) => !own.has(m[1]) && !theirs.has(String(+m[1]))).map((m) => m[0].trim().toLowerCase());
+  // "3x Perfect Scents Disinfectant", "(Pack of 3)" is a count, not the 3 of "3 SCENTS" (owner's product 558, 31 Dec 2026)
+  const listing = plainNumbers(amazonTitle || "").replace(/\u00d7/g, "x"), scents = new Set([...listing.replace(/\bthree\b/gi, "3").replace(/\b3\s*volutions?\b/gi, "3 scents").matchAll(/(\d+)\s*-?\s*scents?\b/gi)].map((m) => m[1]));
+  const names = listing.replace(/\b\d+\s*x\b|\bx\s*\d+\b|\bpacks?\s*(?:of\s*)?\(?\d+|\b\d+\s*-?\s*(?:packs?|pk)\b/gi, " ").replace(SIZE_TOKEN, " ");
+  const theirs = new Set([...names.matchAll(/\d+(?:\.\d+)?/g)].map((m) => String(+m[0]))), own = new Set((brand || "").match(/\d+/g) ?? []);
+  return [...left.matchAll(/(?<![\w.])(\d+(?:\.\d+)?)(?![\w.]*\d)(?!\w)(\s+scents?\b)?/gi)].filter((m) => !own.has(m[1]) && !(m[2] ? scents : theirs).has(m[2] ? m[1] : String(+m[1]))).map((m) => m[0].trim().toLowerCase());
 }
 const ASSORTED = /\b(?:assorted|assortment|variety|mixed\s+(?:scents?|fragrances?|pack|case|flavou?rs?))\b/i;
 
@@ -241,11 +244,14 @@ export function matchTitle(supplierTitle: string, brand: string, amazonTitle: st
   const supplierWords = [...new Set(words(supplierTitle))];
   const amazonWords = words(amazonTitle);
   const amazonCompact = lettersOnly(amazonTitle);
+  // COTTON FRESH is a scent: "Cotton Whisper Air Freshener" does not say it (owner's product 558). CARPET FRESH, AIR FRESH may be a freshener
+  const scentFresh = /\bfresh\b/i.test(supplierTitle || "") && !/\b(?:carpet|air|room|fabric|n)\W*fresh\b/i.test(supplierTitle || "");
+  const noFreshener = scentFresh ? amazonWords.filter((w) => !w.startsWith("freshen")) : amazonWords;
   const found: string[] = [], hits: string[] = [], missing: string[] = [], otherwise = saidOtherwise(supplierTitle || "", amazonTitle || "");
   for (const w of supplierWords) {
     const kind = kindOf(w, brandWords);
     if (kind === "skip") continue;
-    const hit = findWord(w, kind, amazonWords, amazonCompact) ?? otherwise.get(w);
+    const hit = (scentFresh && w === "fresh" ? findWord(w, kind, noFreshener, lettersOnly((amazonTitle || "").replace(/freshen\w*/gi, " "))) : findWord(w, kind, amazonWords, amazonCompact)) ?? otherwise.get(w);
     if (hit) { found.push(w); hits.push(hit); }
     else if (kind !== "short") missing.push(w); // an unmatched short code (wsl, bpr) is not a missing word
   }
