@@ -6,7 +6,7 @@ import { useSyncExternalStore } from "react";
 import type { KeepaData } from "@/lib/keepa";
 import type { KeepaFee } from "@/lib/profit";
 
-export type Sale = { amazon: number | null; keepa: { sold: number | null; drops: number | null; rank: number | null; fee: KeepaFee | null; feed: boolean } | null; at: number }; // amazon = product page; keepa null = not asked
+export type Sale = { amazon: number | null; keepa: { sold: number | null; drops: number | null; rank: number | null; fee: KeepaFee | null; feed: boolean } | null; at: number; fee?: KeepaFee | null }; // fee: known for 180 days, longer than the sales // amazon = product page; keepa null = not asked
 export type SalesNote = { total: number; known: number; left: number; rate: number; tokens: number | null; error: string; paused: boolean };
 const sales = new Map<string, Sale>(), listeners = new Set<() => void>();
 let version = 0, feeVersion = 0;
@@ -15,7 +15,7 @@ const subscribe = (f: () => void) => { listeners.add(f); return () => { listener
 export const useSale = (asin: string) => useSyncExternalStore(subscribe, () => sales.get(asin), () => undefined);
 
 /** Keepa's referral fee of a listing, once known (every profit is worked out with it) */
-export const keepaFeeOf = (asin: string | undefined): KeepaFee | null => (asin ? sales.get(asin)?.keepa?.fee ?? null : null);
+export const keepaFeeOf = (asin: string | undefined): KeepaFee | null => (asin ? sales.get(asin)?.fee ?? null : null);
 /** false = Keepa was not asked for the fee yet */
 export const keepaFeeAsked = (asin: string | undefined) => !!asin && !!sales.get(asin)?.keepa?.feed;
 // Fees per sub-category (31 Dec 2026): what Keepa said about one listing serves the others of its sub-category. The last two steps of the
@@ -51,7 +51,7 @@ export const useFeeVersion = () => useSyncExternalStore(subscribe, () => feeVers
 /** Changes whenever a number comes in */
 export const useSalesVersion = () => useSyncExternalStore(subscribe, () => version, () => 0);
 /** The same for a few listings: a card is only drawn again for its own */
-export const useSalesOf = (asins: string[], paths: Array<string | undefined> = []) => useSyncExternalStore(subscribe, () => asins.map((a) => { const s = sales.get(a); return s ? `${s.amazon}/${s.keepa ? `${s.keepa.sold}/${s.keepa.drops}/${s.keepa.fee?.pct}` : ""}` : ""; }).join("|") + paths.map((p) => savedFeesOf(p).length).join(), () => "");
+export const useSalesOf = (asins: string[], paths: Array<string | undefined> = []) => useSyncExternalStore(subscribe, () => asins.map((a) => { const s = sales.get(a); return s ? `${s.amazon}/${s.keepa ? `${s.keepa.sold}/${s.keepa.drops}/` : ""}/${s.fee?.pct}` : ""; }).join("|") + paths.map((p) => savedFeesOf(p).length).join(), () => "");
 /** n = Amazon's number a month (null: Amazon shows none); known = asked, so null means slow */
 export function saleNumber(asin: string, label: string | undefined): { n: number | null; known: boolean } {
   const own = boughtNumber(label), s = sales.get(asin);
@@ -98,7 +98,7 @@ function take(rows: Record<string, Row> | undefined) {
   const list = Object.entries(rows ?? {});
   for (const [a, [sold, drops, rank, asked, at, amazon, fee, feed]] of list) {
     if (keepaFeeOf(a)?.pct !== fee?.[0]) feeVersion++;
-    sales.set(a, { amazon, keepa: asked ? { sold, drops, rank, fee: fee ? { pct: fee[0], at: fee[1], cat: fee[2] } : null, feed: !!feed } : null, at });
+    sales.set(a, { amazon, fee: fee ? { pct: fee[0], at: fee[1], cat: fee[2] } : null, keepa: asked ? { sold, drops, rank, fee: fee ? { pct: fee[0], at: fee[1], cat: fee[2] } : null, feed: !!feed } : null, at });
     if (fee) learn(fee[2], { pct: fee[0], at: fee[1] });
   }
   if (list.length) tell();
@@ -117,7 +117,7 @@ export async function knownSales(asins: string[]) {
 export function fromKeepaButton(asin: string, d: KeepaData) {
   if (d.fee === undefined) return; // kept from before the fee was read
   if (keepaFeeOf(asin)?.pct !== d.fee?.pct) feeVersion++;
-  sales.set(asin, { amazon: sales.get(asin)?.amazon ?? null, keepa: { sold: d.sold || null, drops: d.drops30, rank: d.rank, fee: d.fee, feed: true }, at: Date.now() });
+  sales.set(asin, { amazon: sales.get(asin)?.amazon ?? null, fee: d.fee, keepa: { sold: d.sold || null, drops: d.drops30, rank: d.rank, fee: d.fee, feed: true }, at: Date.now() });
   if (d.fee) learn(d.fee.cat, d.fee);
   tell();
 }
@@ -125,7 +125,7 @@ export function fromKeepaButton(asin: string, d: KeepaData) {
 export function seenOnAmazon(labels: Record<string, string>) {
   const items = Object.fromEntries(Object.entries(labels).map(([a, l]) => [a, boughtNumber(l)]));
   if (!Object.keys(items).length) return;
-  for (const [a, amazon] of Object.entries(items)) sales.set(a, { amazon, keepa: sales.get(a)?.keepa ?? null, at: Date.now() });
+  for (const [a, amazon] of Object.entries(items)) sales.set(a, { amazon, keepa: sales.get(a)?.keepa ?? null, fee: sales.get(a)?.fee, at: Date.now() });
   tell();
   void post({ action: "seen", items });
 }
