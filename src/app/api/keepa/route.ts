@@ -7,6 +7,7 @@
 // Monthly sales of all matches (owner, 29 Dec 2026), 1 token each without the Buy Box, up to 100 in one request:
 //   POST {action:"sales", asins, fill?} -> {ok, sales:{ASIN:[Keepa's number, rank drops in 30 days, rank, 1 = asked Keepa, time, the number on Amazon's product page, [referral fee %, at £, category] or null, 1 = fee asked]}, tokens, rate}
 //        fill = also ask Keepa for the first ones that are not known; RESERVE tokens stay for the Keepa buttons
+//   POST {action:"fees"} -> {ok, fees:[[category path, %, at £]]}   what is known per sub-category (31 Dec 2026)
 //   POST {action:"seen", items:{ASIN: number|null}} -> {ok}   Amazon's label read on the product page
 import { dbUrl, sql } from "@/lib/db";
 import { compactKeepa, salesOf, type KeepaData } from "@/lib/keepa";
@@ -104,6 +105,12 @@ export async function POST(req: Request) {
       if (items.length) await q`insert into finder.sales (asin, amazon_sold, sold_at) select a, x, now() from unnest(${items.map(([a]) => a)}::text[], ${items.map(([, n]) => n)}::int[]) as t(a, x)
         on conflict (asin) do update set amazon_sold = excluded.amazon_sold, sold_at = now()`;
       return Response.json({ ok: true });
+    }
+    if (b.action === "fees") { // what Keepa has said so far, per sub-category (its own path and the one read on Amazon); no tokens
+      const rows = (await q`select distinct x.path, round(s.fee_pct, 1) as pct, s.fee_at <= 1000 as a, s.fee_at <= 2000 as b, max(s.fee_pct) as fee, max(s.fee_at) as at from finder.sales s
+        left join finder.listings l on l.asin = s.asin cross join lateral (values (s.fee_cat), (l.path)) as x(path)
+        where s.fee_pct is not null and s.fee_at > 0 and x.path like '% > %' and s.fee_asked > now() - interval '180 days' group by 1, 2, 3, 4 limit 5000`) as Array<{ path: string; fee: string | number; at: number }>;
+      return Response.json({ ok: true, fees: rows.map((r) => [r.path, Number(r.fee), r.at / 100]) });
     }
     if (b.action === "sales") {
       const asins = [...new Set((Array.isArray(b.asins) ? b.asins : []).filter(isAsin))].slice(0, 2000);

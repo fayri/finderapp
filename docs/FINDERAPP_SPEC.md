@@ -1,6 +1,6 @@
 # FinderApp: full specification (rebuild guide)
 
-Last updated 30 Dec 2026 (referral fee and category from Keepa, shared search, products not on the supplier's website hidden, Keepa only for close titles, rules Best / Good, monthly sales on every match, Keepa button, seller and Sold by Amazon, Shortlisted page, weight working; before: login, new database, photos at once, two tabs hidden, less Render bandwidth, suspicious profit limit, special fee, Amazon unit price). This is the single source for rebuilding FinderApp. It lists every rule the owner has set and how the app applies it. Where it disagrees with older sections of PROJECT_BRAIN.md, this file wins.
+Last updated 31 Dec 2026 (fee tick and saved fees per sub-category, look-alike letters, kits, referral fee and category from Keepa, shared search, products not on the supplier's website hidden, Keepa only for close titles, rules Best / Good, monthly sales on every match, Keepa button, seller and Sold by Amazon, Shortlisted page, weight working; before: login, new database, photos at once, two tabs hidden, less Render bandwidth, suspicious profit limit, special fee, Amazon unit price). This is the single source for rebuilding FinderApp. It lists every rule the owner has set and how the app applies it. Where it disagrees with older sections of PROJECT_BRAIN.md, this file wins.
 
 ## 1. What it is, where it lives
 
@@ -202,7 +202,11 @@ Last updated 30 Dec 2026 (referral fee and category from Keepa, shared search, p
 - **Referral:** price × rate, minimum £0.25. Which rate (owner, 30 Dec 2026: "keepa is calculating fee and category correctly, we need correct and precise information"), in this order:
   1. The special fee % or the fee category chosen by hand for this listing.
   2. **Keepa's own referral fee % and category of this listing** (`feeByKeepa` in `src/lib/profit.ts`; "8% Gels & Blocks · Keepa"). It comes in the same answer as the monthly sales, no extra token. Keepa's percentage is for one price and worked out from pennies (£0.60 of £7.49 = 8.01%), so the row of Amazon's fee table that gives it at that price is used, and the fee stays right when the pack or price differs. A percentage no row has (7% electronics) is used as it is.
-  3. Until Keepa has answered: the rate of the Amazon category we read, always marked "estimate". Only the closest listing's page is read for a category; the others use it for the estimate and say "category not read" (a 3-pack in Beauty was shown as Grocery). "Jewellery Accessories > Cleaning & Care" is not jewellery (Goddards silver polish was charged 20%).
+  3. **Saved fee of the same sub-category (31 Dec 2026, owner's idea: "for the ones that are not profitable, we can use the saved sub category fees"):** what Keepa said about one listing serves the others with the same category path (last two steps, read on the listing's own Amazon page; `savedFeesOf` in `sales-store.ts`, `/api/keepa` "fees", 180 days). Not the %, but the row of the fee table is used, so a dearer product gets its own rate. Answers that contradict each other: the higher fee, marked "estimate". A sub-category nothing is known about: Keepa is asked for one listing, last in the row.
+  - **Labels:** "Amazon fee 8% ✓ checked" (green) = Keepa's fee for this very listing; "same sub-category"; "set by you"; "estimate". **Best and Good need the tick**: until then "WAITING FOR FEE". The Shortlisted page shows "✓ Amazon fee checked".
+  - The department ("Grocery") says nothing sure about the fee: food pays 5%, air fresheners in Grocery 8%. Sellers also file products wrongly (a silver polish under Beauty > Gel Polish). So a profitable listing always gets its own check.
+  - The Keepa panel shows Sub, Root, Tree, Type, website and sales rank display group, like Keepa's own page.
+  4. Until Keepa has answered: the rate of the Amazon category we read, always marked "estimate". Only the closest listing's page is read for a category; the others use it for the estimate and say "category not read" (a 3-pack in Beauty was shown as Grocery). "Jewellery Accessories > Cleaning & Care" is not jewellery (Goddards silver polish was charged 20%).
   - A sales number from before 30 Dec 2026 has no fee: Keepa is asked once more for it, 1 token. Losses, low profit and Amazon's own offers are still not asked by themselves; the Keepa button brings their fee too.
   - Shortlisted page: waiting products get Keepa's fee as well (1 token each, once). The profit, margin and ROI shown are the corrected ones, with a line saying what they were that day. The working in Details and the Google Sheet row stay as they were.
   - The selling price stays the one read live on Amazon; Keepa's can be older.
@@ -300,7 +304,7 @@ Last updated 30 Dec 2026 (referral fee and category from Keepa, shared search, p
   | Table | Holds |
   |---|---|
   | `products` | search register and results |
-  | `listings` | product-page reads, 30 days |
+  | `listings` | product-page reads with the category path, 30 days |
   | `shortlist` / `shortlist_views` / `shortlist_events` | shortlisted products, who has seen them, their history |
   | `sales` | monthly sales per listing: Amazon's label, Keepa's rank drops, Keepa's referral fee and category, 14 days |
   | `search_claims` | who is searching which product now, one day |

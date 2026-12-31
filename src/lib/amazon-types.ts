@@ -61,6 +61,7 @@ export interface AmazonSearchCandidate {
   packCount?: number;
   category?: string; // Amazon fee category: Best Sellers Rank root ("Grocery") or the breadcrumb (decides the referral fee)
   categorySource?: string;
+  path?: string; // the category path of its own Amazon page ("Grocery > Home Care & Cleaning > Air Fresheners"), for the saved fees
   imageLarge?: string;
   buyBox?: string; // Buy Box price on the search card (the selling price used is the lowest new offer)
 }

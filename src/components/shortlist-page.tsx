@@ -87,7 +87,7 @@ function Card({ item, onDone, onSeen }: { item: Item; onDone: (text: string, war
   const [open, setOpen] = useState(false), [keepa, setKeepa] = useState(false), [ask, setAsk] = useState<"" | "reject" | "remove">(""), [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false), [error, setError] = useState("");
   const ref = useRef<HTMLElement>(null);
-  const s = item.data.supplier ?? {}, a = item.data.amazon ?? {}, c = item.data.calc ?? {}, fixed = withKeepaFee(c, a.category, useSale(item.asin)?.keepa?.fee ?? null), now = fixed ?? c, name = s.title || a.title || item.asin;
+  const s = item.data.supplier ?? {}, a = item.data.amazon ?? {}, c = item.data.calc ?? {}, keepaFee = useSale(item.asin)?.keepa?.fee ?? null, fixed = withKeepaFee(c, a.category, keepaFee), now = fixed ?? c, name = s.title || a.title || item.asin;
   // "seen" = the card was on another user's screen for a second; from then on it can't be removed
   useEffect(() => {
     const el = ref.current;
@@ -121,6 +121,7 @@ function Card({ item, onDone, onSeen }: { item: Item; onDone: (text: string, war
         <div className="sl-profit">
           <strong className={(now.net ?? 0) > 0 ? "is-good" : "is-bad"}>{gbp(now.net)}</strong>
           <small>pack of {c.pack ?? "—"} · margin {pct(now.margin)} · ROI {pct(now.roi)}</small>
+          {keepaFee ? <small className="sl-checked" title={`${keepaFee.cat || ""} · ${keepaFee.pct}% at ${gbp(keepaFee.at)}`}>✓ Amazon fee checked</small> : null}
           {fixed ? <small className="sl-fee" title="The calculation in Details and the row in the Google Sheet stay as they were that day">Fee {fixed.pct}% = {gbp(fixed.fee)}, from Keepa{fixed.cat ? ` (${fixed.cat.split(" > ").pop()})` : ""}. That day: {c.feePct}% = {gbp(c.fee)}, profit {gbp(c.net)}</small> : null}
           <span className={`sl-status ${item.status}`}>{LABEL[item.status]}</span>
         </div>

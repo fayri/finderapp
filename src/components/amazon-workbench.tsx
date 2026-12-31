@@ -61,7 +61,7 @@ import { MAX_INFO, NOT_CHOSEN, NOT_IN_FILE, fromChoice, infoName, infoValues, lo
 import { lengthCount, lengthPair, missedByOldReader, nTimesWord, packCountOf, packsOfSupplierCount, plainLetters, timesToX } from "@/lib/pack-count";
 import { KeepaButton, KeepaPanel } from "@/components/keepa-box";
 import { SalesChip, SalesStatus } from "@/components/sales-chip";
-import { hasAmazonNumber, keepaFeeOf, knownSales, saleNumber, saleTextOf, seenOnAmazon, useFeeVersion, useSalesOf, useSalesVersion } from "@/lib/sales-store";
+import { hasAmazonNumber, keepaFeeAsked, keepaFeeOf, knownSales, learnFees, loadSavedFees, feesLoaded, pathKeyOf, savedFeesOf, saleNumber, saleTextOf, seenOnAmazon, useFeeVersion, useSalesOf, useSalesVersion } from "@/lib/sales-store";
 import { AMAZON_BRAND, brandReason, isAmazonSeller, privateLabelReason, sellerName, setBrandVerdicts, setKnownBrands, soldByAmazon } from "@/lib/private-label";
 import { buildAmazonProductSearchQuery, buildAmazonSearchUrl } from "@/lib/amazon-search-url";
 import Image from "next/image";
@@ -478,7 +478,7 @@ function ImageFrame({ src, alt, label, width = 120, height = 120 }: { src: strin
 
 type AgentCandidate = { asin: string; title: string; url: string; image: string; price: string; priceSource?: string;
   titleHit?: number; packCount?: number; searchedBy: string; fromMoreResults?: boolean; sponsored?: boolean;
-  category?: string; categorySource?: string; imageLarge?: string; buyBox?: string; bought?: string;
+  category?: string; categorySource?: string; breadcrumb?: string; path?: string; imageLarge?: string; buyBox?: string; bought?: string;
   brandOnPage?: string; soldBy?: string; offers?: number; sellerChecked?: boolean; sizeFrom?: string; countFrom?: string };
 type AgentResult = { row: number; title: string; size: string; pack: string; ean: string; image: string; brand: string;
   status: string; message: string; sizeChecked?: boolean; candidates: AgentCandidate[]; otherSizes?: OtherSizeListing[];
@@ -526,7 +526,7 @@ function agentResultsToRows(data: unknown): AmazonMatchRow[] {
       tier: (c.titleHit ?? 0) >= 0.66 ? "high" : "low", reason: "", titleScore: c.titleHit ?? 0, eanMatch: false,
       brandMatch: true, sizeMatch: true, amazonPackCount: fixPack(c.packCount, c.title, c.countFrom), searchedBy: `agent:${c.searchedBy}`,
       fromMoreResults: c.fromMoreResults, titleHit: c.titleHit, priceSource: c.priceSource, packCount: fixPack(c.packCount, c.title, c.countFrom), countFrom: c.countFrom,
-      category: c.category, categorySource: c.categorySource, imageLarge: c.imageLarge, buyBox: c.buyBox, bought: c.bought || undefined,
+      category: c.category, categorySource: c.categorySource, path: c.path || (c.breadcrumb?.includes(">") ? c.breadcrumb : undefined), imageLarge: c.imageLarge, buyBox: c.buyBox, bought: c.bought || undefined,
       brandOnPage: c.brandOnPage, soldBy: c.soldBy, offers: c.offers, sellerChecked: c.sellerChecked, sizeFrom: c.sizeFrom,
     }));
     const used = (r.searches ?? []).filter((s) => s.brandAndSizeMatches > 0).map((s) => `agent:${s.stage}`);
@@ -807,7 +807,8 @@ interface ListingProfit {
   per: number; // pieces in one supplier unit when the supplier's size is a count ("100pk" = 100), else 1: packs are SHOWN in pieces
   preset: FeePreset; presetFrom: string; listingPrice: number; weight: ParcelWeight;
   feePct?: number; // own referral fee % typed for this listing
-  keepaFee?: boolean; // the fee is the one Keepa gives for this listing
+  feeFrom: "you" | "keepa" | "same" | "estimate"; // checked in Keepa for this listing / saved from its sub-category
+  keepaFee?: boolean; // Keepa gave the fee of this listing
   keepaCat?: string; // and its category there
   tooGood?: boolean; // suspicious profit (Settings, default £3+) not marked OK: under Profitable, "to check"
 }
@@ -837,19 +838,20 @@ function listingProfit(result: AmazonMatchRow, candidate: AmazonSearchCandidate,
   const o = overrideOf(result, candidate);
   // Units: yours (typed) > the AI title reader (high/medium confidence) > the rules / product page
   const amazonPack = o.units && o.units > 0 ? o.units : unitsOf(result, candidate);
-  // The fee: typed or chosen by you > Keepa's own for this listing (30 Dec 2026) > the one of its Amazon category
-  const byCategory = candidate.category ? presetFor(candidate.category) : s.preset, seen = o.preset || (o.feePct ?? 0) > 0 ? null : keepaFeeOf(candidate.asin), byKeepa = feeByKeepa(seen, byCategory);
+  // The fee: typed or chosen by you > Keepa's own for this listing (30 Dec 2026) > saved from its sub-category (31 Dec 2026) > its Amazon category
+  const byCategory = candidate.category ? presetFor(candidate.category) : s.preset, mine = !!o.preset || (o.feePct ?? 0) > 0, seen = mine ? null : keepaFeeOf(candidate.asin);
+  const listingPrice = atPrice ?? (o.price && o.price > 0 ? o.price : parsePounds(candidate.price)), packUsed = Math.min(amazonPack, sup.pack), sold = listingPrice * (packUsed / amazonPack);
+  const byKeepa = mine || !(sold > 0) ? null : feeByKeepa(seen ? [seen] : savedFeesOf(candidate.path), byCategory, sold);
+  const feeFrom = mine ? "you" : !byKeepa || !byKeepa.sure ? "estimate" : seen ? "keepa" : "same";
   const preset = (o.preset as FeePreset | undefined) ?? byKeepa?.preset ?? byCategory;
   const feePct = o.feePct && o.feePct > 0 ? o.feePct : undefined; // your own % for this listing (owner, 27 Dec 2026)
-  const presetFrom = feePct ? "your own fee for this listing" : o.preset ? "chosen by you" : byKeepa ? `Fee and category from Keepa: ${seen!.cat || "no category name"} · ${seen!.pct}% at ${gbp(seen!.at)}` : candidate.category ? `Estimate until Keepa answers, from ${candidate.categorySource === "closest match" ? "the category of another listing of this product (this one was not read)" : "the Amazon category"}: ${candidate.category}` : "Estimate: no category read yet";
-  const listingPrice = atPrice ?? (o.price && o.price > 0 ? o.price : parsePounds(candidate.price));
+  const presetFrom = feePct ? "your own fee for this listing" : o.preset ? "chosen by you" : byKeepa ? seen ? `${byKeepa.sure ? "✓ Amazon fee checked in Keepa" : "Estimate: Keepa gave the fee at another price"}: ${seen.cat || "no category name"} · ${seen.pct}% at ${gbp(seen.at)}` : `${byKeepa.sure ? "Saved fee of the same sub-category" : "Estimate: listings of this sub-category pay different fees, the higher one is used"} (Keepa): ${candidate.path}` : candidate.category ? `Estimate until Keepa answers, from ${candidate.categorySource === "closest match" ? "the category of another listing of this product (this one was not read)" : "the Amazon category"}: ${candidate.category}` : "Estimate: no category read yet";
   // The SMALLER pack is costed (owner, 26 Dec 2026: "supplier will give me the packing they have and I'll sell what I want to
   // sell; the calculation goes with the smaller one using unit cost"). Amazon 3, supplier 12: a pack of 3 at the full Amazon
   // price. Amazon 12, supplier 6: a pack of 6 at half the Amazon price. It is one sale and one parcel: fees and VAT on
   // that price, shipping and packaging once, by the weight of that pack. (Before: one single unit with full shipping.)
   const same = amazonPack === sup.pack;
   const mode = same ? "same" : "unit";
-  const packUsed = Math.min(amazonPack, sup.pack);
   // Owner, 28 Dec 2026: the supplier's Size and Pack are shown exactly as in his sheet (size 100pk, pack 8). On Amazon "100 Pack"
   // is the PACK, never a size. To compare them, Amazon's 100 pieces are one of the supplier's 100pk: 8 x 100pk against 100.
   const per = piecesPerUnit(result, candidate.amazonTitle || candidate.title, amazonPack, !!o.sizeText), n = (units: number) => piecesText(units, per);
@@ -859,7 +861,7 @@ function listingProfit(result: AmazonMatchRow, candidate: AmazonSearchCandidate,
   // Shipping and packaging at the full slab rate for the weight of the pack that is costed (0.47 kg x 3 = 1.41 kg)
   const weight = parcelWeight(candidate.amazonTitle || candidate.title, result.title + " " + (result.size || ""), packUsed, sup.unitKg, amazonPack);
   const st: ProfitSettings = { ...s, ...parcelCosts(weight.slot, s) };
-  const base = { amazonPack, packUsed, per, mode, modeText, noteText, preset, presetFrom, feePct, keepaFee: !!byKeepa, keepaCat: byKeepa ? seen!.cat : undefined, listingPrice, weight } as const;
+  const base = { amazonPack, packUsed, per, mode, modeText, noteText, preset, presetFrom, feePct, feeFrom, keepaFee: !!byKeepa && !!seen, keepaCat: byKeepa && seen ? seen.cat : undefined, listingPrice, weight } as const;
   if (!Number.isFinite(listingPrice) || !Number.isFinite(sup.packPrice)) return { ok: false, calc: null, ...base };
   const calc = same
     ? calculateProfit(listingPrice, sup.packPrice, st, preset, feePct ?? byKeepa?.pct)
@@ -889,7 +891,7 @@ const partCost = (sup: SupplierCost, n: number) => Math.min(ceil4(sup.unit) * n,
 const piecesText = (units: number, per: number) => String(Math.round(units * per * 100) / 100);
 // The pack typed for a listing -> supplier units; undefined when it is not whole units of yours ("150" for your 100pk)
 const unitsOfPieces = (pieces: number, per: number) => (pieces >= 1 && pieces % per === 0 ? pieces / per : pieces >= 1 && pieces < per ? pieces : undefined); // "8" at a 100 pack: 8 of your packs
-const feeName = (k: ListingProfit) => (k.feePct ? `Own fee ${k.feePct}%` : k.keepaFee ? `Keepa ${k.calc?.refPct ?? ""}%` : PRESETS[k.preset].name);
+const feeName = (k: ListingProfit) => (k.feePct ? `Own fee ${k.feePct}%` : k.feeFrom === "keepa" ? `Keepa ${k.calc?.refPct ?? ""}%` : k.feeFrom === "same" ? `Same sub-category ${k.calc?.refPct ?? ""}%` : PRESETS[k.preset].name);
 // Amazon price of one of your units (owner, 27 Dec 2026: for information only)
 const amazonUnit = (k: ListingProfit) => (Number.isFinite(k.listingPrice) && k.amazonPack > 0 ? k.listingPrice / k.amazonPack : NaN);
 const feeShort = (p: FeePreset) => PRESETS[p].name.replace(/ \d.*$/, "").replace(/ 1\d%$/, "");
@@ -1275,9 +1277,9 @@ function AsinChip({ asin, url }: { asin: string; url: string }) {
 
 
 type ListingDetails = { priceFrom?: string; price?: string; category?: string; image?: string; error?: string;
-  brand?: string; soldBy?: string; offers?: number; sellerChecked?: boolean; sizeText?: string; units?: number; bullets?: string; bought?: string };
+  brand?: string; soldBy?: string; offers?: number; sellerChecked?: boolean; sizeText?: string; units?: number; bullets?: string; bought?: string; breadcrumb?: string };
 // hasSize: the product page's size details were read too (extension 1.8.0+)
-type SellerInfo = { brand: string; soldBy: string; offers: number; hasSize?: boolean; sizeText?: string; units?: number; price?: string; bullets?: string };
+type SellerInfo = { brand: string; soldBy: string; offers: number; hasSize?: boolean; sizeText?: string; units?: number; price?: string; bullets?: string; category?: string; path?: string };
 
 // "Other sizes" listing whose title gives no size, checked on its product page (owner, 11 Dec 2026): close title,
 // no size in the title. When the page shows the supplier's size it becomes a match.
@@ -1355,7 +1357,7 @@ function withPageSize(result: AmazonMatchRow, info: Record<string, SellerInfo>):
         priceSource: price ? (o.price ? "search page" : "product page") : "", tier: (o.titleHit ?? 0) >= CLOSE_HIT ? "high" : "low", reason: "",
         titleScore: o.titleHit, titleHit: o.titleHit, eanMatch: false, brandMatch: true, sizeMatch: true, packCount: d.units ? unitsForItems(d.units, result.size || "") : 1,
         amazonPackCount: d.units ? unitsForItems(d.units, result.size || "") : 1, searchedBy: "product page size", bought: o.bought, sizeFrom: `product page: ${d.sizeText}`,
-        brandOnPage: d.brand, soldBy: d.soldBy, offers: d.offers, sellerChecked: true });
+        ...(d.path ? { path: d.path, category: d.category, categorySource: "product page" } : {}), brandOnPage: d.brand, soldBy: d.soldBy, offers: d.offers, sellerChecked: true });
     } else rest.push({ ...o, price, pageSize: d.sizeText || "no size on the product page", pageUnits: d.units ? unitsForItems(d.units, result.size || "") : undefined });
   }
   return { ...result, candidates: [...result.candidates.filter((c) => !promoted.some((p) => p.asin === c.asin)), ...promoted], otherSizes: rest };
@@ -1584,7 +1586,7 @@ const showUnder = (f: ListingFilter, k: ListingProfit, min: number) =>
 // The owner's rules (29 Dec 2026), checked in this order for every match: 1. surely the same product (brand, size, all title
 // words, pack), 2. enough profit, 3. not sold by Amazon itself (never ordered, kept to see what other sellers do) and the
 // price is believed, 4. sales a month. Only listings that pass 1 and 2 use Keepa tokens.
-type Rule = { is: "best" | "good" | "slow" | "waiting" | "risk" | "amazon" | "eye" | "skip"; why: string; sales: number };
+type Rule = { is: "best" | "good" | "slow" | "waiting" | "fee" | "risk" | "amazon" | "eye" | "skip"; why: string; sales: number };
 const bestFromOf = (s: ProfitSettings) => (Number.isFinite(s.bestFrom) ? (s.bestFrom as number) : 300);
 const goodFromOf = (s: ProfitSettings) => (Number.isFinite(s.goodFrom) ? (s.goodFrom as number) : 50);
 // "Goddards Polishing Kit ... Cloth and Silver Polish" for a bottle of polish (owner's product 600, 30 Dec 2026): only the bottle was costed
@@ -1617,6 +1619,8 @@ function ruleOf(r: AmazonMatchRow, c: AmazonSearchCandidate, k: ListingProfit, s
   if (soldByAmazon(c)) return { is: "amazon", why: `Amazon itself sells it${(c.offers ?? 0) > 1 ? `; ${(c.offers ?? 0) - 1} other new offer${c.offers === 2 ? "" : "s"}` : "; no other seller seen"}`, sales };
   if (k.tooGood) return { is: "risk", why: `a profit of ${gbp(checkFromOf(s))} or more: check the price`, sales };
   if (!known) return { is: "waiting", why: "the monthly sales are not read yet", sales };
+  // Best and Good only with the fee checked (owner, 31 Dec 2026); a listing Keepa has no fee for is not held back
+  if (n !== null && n >= goodFromOf(s) && k.feeFrom !== "you" && k.feeFrom !== "keepa" && !keepaFeeAsked(c.asin)) return { is: "fee", why: `${n.toLocaleString("en-GB")}+ sold a month; the Amazon fee is not checked in Keepa yet`, sales };
   return n !== null && n >= bestFromOf(s) ? { is: "best", why: `${n.toLocaleString("en-GB")}+ sold a month`, sales } : n !== null && n >= goodFromOf(s) ? { is: "good", why: `${n.toLocaleString("en-GB")}+ sold a month`, sales }
     : { is: "slow", why: n === null ? "Amazon shows no sales number" : `under ${goodFromOf(s)} sold a month`, sales };
 }
@@ -1636,7 +1640,7 @@ function keepaTurn(r: AmazonMatchRow, c: AmazonSearchCandidate, k: ListingProfit
   if (!c.addedByYou && aiSameProduct(c) !== true && titleMatchOf(r, c).label === "mixed") return null;
   return net >= keepaFromOf(s) - 1e-9 ? 0 : hasAmazonNumber(c.asin, c.bought) ? 1 : 2;
 }
-const RULE_TEXT: Record<Rule["is"], string> = { best: "Best", good: "Good", slow: "Slow", waiting: "Waiting for sales", risk: "Risk", amazon: "Amazon sells · not to order", eye: "Check by eye", skip: "Skip" };
+const RULE_TEXT: Record<Rule["is"], string> = { best: "Best", good: "Good", slow: "Slow", waiting: "Waiting for sales", fee: "Waiting for fee", risk: "Risk", amazon: "Amazon sells · not to order", eye: "Check by eye", skip: "Skip" };
 function RuleBadge({ rule }: { rule: Rule }) {
   if (rule.is === "skip") return null; // "low profit" and "not profitable" say it already
   return <div className={`rule-line is-${rule.is}`}><b>{RULE_TEXT[rule.is]}</b> <span>{rule.why}</span></div>;
@@ -1660,7 +1664,7 @@ function RuleLimits({ s, onChange }: { s: ProfitSettings; onChange: (patch: Part
 // How good a product is, for the order of the products (owner, 26 Dec 2026: "profitable products on top, then others"):
 // group 0 = profitable, 1 = to check (the price or the brand), 2 = low profit, 3 = the rest; best = its highest gross profit
 type ProductRank = { group: number; best: number; kg?: number; fees?: string }; // kg: the weight it was worked out with
-const feesOf = (r: AmazonMatchRow) => r.candidates.map((c) => keepaFeeOf(c.asin)?.pct ?? "").join("|");
+const feesOf = (r: AmazonMatchRow) => r.candidates.map((c) => keepaFeeOf(c.asin)?.pct ?? savedFeesOf(c.path).length).join("|");
 function productRank(result: AmazonMatchRow, sup: SupplierCost, s: ProfitSettings): ProductRank {
   const min = minProfitOf(s), out: ProductRank = { group: 3, best: -Infinity, kg: sup.unitKg, fees: feesOf(result) };
   for (const c of brandAndSizeMatches(result)) {
@@ -1865,7 +1869,7 @@ function breakdownOf(result: AmazonMatchRow, k: ListingProfit, sup: SupplierCost
     ["", k.modeText, `${pcs(k.packUsed)}`],
     ["Amazon", k.packUsed === k.amazonPack ? `Selling price for ${pcs(k.packUsed)}` : `Selling price for ${pcs(k.packUsed)} (${gbp4(k.listingPrice)} ÷ ${pcs(k.amazonPack)} × ${pcs(k.packUsed)})`, gbp4(c.price)],
     ["Supplier", k.mode === "same" ? `Product cost (pack of ${pcs(sup.pack)})` : k.per > 1 ? `Product cost of ${pcs(k.packUsed)} pieces = ${k.packUsed} × ${result.size.trim()} (${gbp4(sup.packPrice)} ÷ ${sup.pack} = ${gbp4(ceil4(sup.unit))}, × ${k.packUsed}${ceil4(sup.unit) * k.packUsed > sup.packPrice + 1e-9 ? "; not more than the pack price" : ""})` : `Product cost for ${k.packUsed} (${gbp4(sup.packPrice)} ÷ ${sup.pack} = ${gbp4(ceil4(sup.unit))}, × ${k.packUsed}${ceil4(sup.unit) * k.packUsed > sup.packPrice + 1e-9 ? "; not more than the pack price" : ""})`, gbp4(c.cog)],
-    ["Amazon", `Referral fee ${c.referralMin ? `(${gbp4(c.price)} × ${c.refPct}% is under the minimum of ${gbp4(c.referral)})` : `(${gbp4(c.price)} × ${c.refPct}%)`} · ${k.feePct ? "your own fee" : k.keepaFee ? `Keepa: ${(k.keepaCat || "").split(" > ").pop() || "this listing"}` : `${feeShort(k.preset)}, ${k.presetFrom === "chosen by you" ? "chosen by you" : "estimate"}`}`, gbp4(c.referral)],
+    ["Amazon", `Referral fee ${c.referralMin ? `(${gbp4(c.price)} × ${c.refPct}% is under the minimum of ${gbp4(c.referral)})` : `(${gbp4(c.price)} × ${c.refPct}%)`} · ${k.feePct ? "your own fee" : k.feeFrom === "keepa" ? `✓ checked in Keepa${k.keepaCat ? `, ${k.keepaCat.split(" > ").pop()}` : ""}` : k.feeFrom === "same" ? "saved fee of the same sub-category" : `${feeShort(k.preset)}, ${k.presetFrom === "chosen by you" ? "chosen by you" : "estimate"}`}`, gbp4(c.referral)],
     ...(profit.dsfOn === false ? [] : [["Amazon", `Digital services fee (${gbp4(c.referral)} × ${profit.dsfPct}%)`, gbp4(c.dsf)] as WorkLine]),
     ["Amazon", profit.vatPct > 0 ? `VAT ${profit.vatPct}% inside the price (${gbp4(c.price)} ÷ ${100 + profit.vatPct} × ${profit.vatPct})` : "VAT", gbp4(c.vat)],
     weightLine,
@@ -1897,7 +1901,7 @@ function ComparisonDetail({ result, candidate, k, sup, profit, onOverride, onFet
     ["Price", `${gbp(sup.packPrice)} pack · ${gbpUnit(sup.unit)} unit`, `${Number.isFinite(k.listingPrice) ? `${gbp(k.listingPrice)}${k.amazonPack === 1 ? "" : " pack"} · ${gbp(amazonUnit(k))} ${one}` : "no £ price"}${candidate.buyBox && candidate.buyBox !== candidate.price ? ` (Buy Box ${candidate.buyBox})` : ""}`],
     ["Code", `EAN ${result.ean || "—"}`, <AsinChip key="asin" asin={candidate.asin} url={url} />],
     ["Weight", sup.unitKg ? `${Math.round(sup.unitKg * 10000) / 10000} kg each` : "—", `${k.weight.kg != null ? `about ${k.weight.kg} kg parcel` : "assumed under 2 kg"} (${k.weight.why})`],
-    ["Category", "—", k.keepaCat ? `${k.keepaCat} (Keepa)` : candidate.category ? candidate.categorySource === "closest match" ? `not read yet (another listing: ${candidate.category})` : candidate.category : "not read yet"],
+    ["Category", "—", k.keepaCat ? `${k.keepaCat} (Keepa)` : candidate.path ? candidate.path : candidate.category ? candidate.categorySource === "closest match" ? `not read yet (another listing: ${candidate.category})` : candidate.category : "not read yet"],
     ["Seller", "—", candidate.sellerChecked ? `${sellerName(candidate.soldBy) || "not shown"}${candidate.offers ? ` · ${candidate.offers} new offer${candidate.offers === 1 ? "" : "s"}` : ""}` : "not read yet"],
   ];
   const breakdown = breakdownOf(result, k, sup, profit);
@@ -2101,7 +2105,7 @@ function ProductCardView({
   const lowCount = countUnder("low");
   const priceless = profits.filter(needsPrice).length;
   const lossCount = countUnder("loss");
-  useSalesOf([...matches, ...variants].map((c) => c.asin)); // drawn again when their sales come in
+  useSalesOf([...matches, ...variants].map((c) => c.asin), [...matches, ...variants].map((c) => c.path)); // drawn again when their sales come in
   const rules = matches.map((c, i) => ruleOf(result, c, profits[i], profit)), bestCount = rules.filter((x) => x.is === "best").length;
   const amazonCount = matches.filter(soldByAmazon).length, sellerUnread = matches.filter((c) => !c.sellerChecked).length;
   const netOf = (k: ListingProfit) => (k.calc ? k.calc.net : -Infinity);
@@ -2354,7 +2358,7 @@ function ProductCardView({
                         </span>
                       ) : null}
                       <span className="pc-chip"><b>Price</b> {Number.isFinite(k.listingPrice) ? gbp(k.listingPrice) : "—"}{k.amazonPack !== 1 && Number.isFinite(k.listingPrice) ? <small> {gbp(amazonUnit(k))} {k.per > 1 ? `per ${k.per}` : "each"}</small> : null}{candidate.buyBox && candidate.buyBox !== candidate.price ? <small> Buy Box {candidate.buyBox}</small> : null}</span>
-                      <span className="pc-chip"><b>Fee</b> {k.feePct ? `${k.feePct}% · set by you` : k.keepaFee ? `${k.calc?.refPct ?? ""}%${k.keepaCat ? ` ${k.keepaCat.split(" > ").pop()}` : ""} · Keepa` : `${k.calc ? `${k.calc.refPct}% ` : ""}${k.presetFrom === "chosen by you" ? `${feeShort(k.preset)} · set by you` : candidate.category && candidate.categorySource !== "closest match" ? `${feeShort(k.preset)} · estimate` : "· estimate, category not read"}`}</span>
+                      <span className={`pc-chip${k.feeFrom === "keepa" ? " ok" : ""}`} title={k.presetFrom}><b>Amazon fee</b> {k.calc ? `${k.calc.refPct}%` : feeShort(k.preset)} {k.feeFrom === "keepa" ? "✓ checked" : k.feeFrom === "you" ? "· set by you" : k.feeFrom === "same" ? "· same sub-category" : "· estimate"}</span>
                       <SalesChip asin={candidate.asin} label={candidate.bought} match={keepaTurn(result, candidate, k, profit) !== null} />
                       {candidate.addedByYou ? <span className="pc-chip warn" title="You moved this listing from Other sizes">Added by you
                         {onRemoveAdded ? <> · <button type="button" className="pc-linkbtn" onClick={(e) => { e.stopPropagation(); onRemoveAdded(candidate.asin); }}>move back</button></> : null}</span> : null}
@@ -4574,6 +4578,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
           if (b.sure && b.counted) count = { packCount: b.units, amazonPackCount: b.units, countFrom: `product page, About this item: ${b.why}`.slice(0, 160) };
         }
         return { ...c, ...price, ...count, brandOnPage: d.brand, soldBy: d.soldBy, offers: d.offers, sellerChecked: true, sellerError: undefined,
+          ...(d.path ? { path: d.path, category: d.category || c.category, categorySource: "product page" } : {}),
           pageBullets: d.bullets ?? c.pageBullets };
       });
       return { ...result, candidates };
@@ -4591,7 +4596,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
     const items = Object.entries(details).filter(([, d]) => d && d.sellerChecked)
       .map(([asin, d]) => ({ asin, brand: d.brand || "", soldBy: d.soldBy || "", offers: d.offers || 0,
         ...(typeof d.sizeText === "string" ? { hasSize: true, sizeText: d.sizeText, units: d.units || 0, price: /^£/.test(d.price || "") ? d.price : "" } : {}),
-        ...(typeof d.bullets === "string" ? { bullets: d.bullets } : {}) }));
+        ...(typeof d.bullets === "string" ? { bullets: d.bullets } : {}), ...(d.breadcrumb?.includes(">") ? { category: d.category || "", path: d.breadcrumb } : {}) }));
     seenOnAmazon(Object.fromEntries(Object.entries(details).filter(([, d]) => d?.sellerChecked && typeof d.bought === "string").map(([a, d]) => [a, d.bought!])));
     if (!items.length) return;
     applySellerInfo(Object.fromEntries(items.map(({ asin, ...i }) => [asin, i])));
@@ -4773,7 +4778,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
         if (d.error) return { ...c, priceSource: c.price ? c.priceSource : `product page failed: ${d.error}` };
         const page = /^£/.test(d.price || "") ? d.price! : "";
         return { ...c, price: page || c.price, priceSource: page ? (d.priceFrom || "product page") : c.price ? c.priceSource : "no £ price on the product page",
-          category: d.category || c.category, categorySource: d.category ? "product page" : c.categorySource, imageLarge: d.image || c.imageLarge };
+          category: d.category || c.category, categorySource: d.category ? "product page" : c.categorySource, path: d.breadcrumb?.includes(">") ? d.breadcrumb : c.path, imageLarge: d.image || c.imageLarge };
       });
       return { ...result, candidates, bestCandidate: candidates[0] ?? result.bestCandidate };
     }));
@@ -5003,7 +5008,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
   useEffect(() => {
     if (bgLoading) return;
     const t = window.setTimeout(() => {
-      const here = new Set(ordered.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE)), groups: string[][] = Array.from({ length: 8 }, () => []), every: string[] = [], best: Array<[number, number, number]> = [], siteFirst: number[][] = Array.from({ length: 8 }, () => []);
+      const here = new Set(ordered.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE)), groups: string[][] = Array.from({ length: 8 }, () => []), every: string[] = [], best: Array<[number, number, number]> = [], siteFirst: number[][] = Array.from({ length: 8 }, () => []), paths: Array<{ asin: string; path?: string; sure: boolean }> = [];
       for (const r of results) {
         if (r.status === "pending" || hiddenRows.has(r.rowNumber)) continue;
         const unsure = siteUnknown(r); // not looked up on the supplier's website yet: no token before that
@@ -5012,6 +5017,7 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
         let top: [number, number, number] | null = null;
         for (const c of brandAndSizeMatches(r)) {
           if (!c.asin) continue;
+          paths.push({ asin: c.asin, path: c.path, sure: !unsure });
           const k = listingProfit(r, c, sup, profitSettings), rule = ruleOf(r, c, k, profitSettings);
           if (rule.is === "best" && (!top || rule.sales > top[1])) top = [r.rowNumber, rule.sales, k.calc?.net ?? 0];
           const turn = keepaTurn(r, c, k, profitSettings);
@@ -5019,6 +5025,11 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
         }
         if (top) best.push(top);
       }
+      // One listing of every sub-category nothing is known about, last in the row (owner, 31 Dec 2026): its fee then serves the others
+      learnFees(paths);
+      const askedPaths = new Set(paths.filter((x) => keepaFeeAsked(x.asin)).map((x) => pathKeyOf(x.path)));
+      if (feesLoaded()) for (const x of paths) { const key = pathKeyOf(x.path); if (x.sure && key && !savedFeesOf(x.path).length && !askedPaths.has(key)) { askedPaths.add(key); groups[7].push(x.asin); } }
+      else void loadSavedFees();
       const ask = [...new Set(groups.flat())], rows = best.sort((a, b) => b[1] - a[1] || b[2] - a[2]).map(([x]) => x);
       setSalesList((cur) => (cur.length === ask.length && ask.every((a, i) => cur[i] === a) ? cur : ask));
       // while the Best list is on the screen no card moves or leaves: new ones come at the end, sorted again when you press Best

@@ -12,6 +12,7 @@ export type KeepaData = {
   low: number | null; low90: number | null; offers: number | null; offers90: number | null;
   amazon: number | null; amazonOut90: number | null; // Amazon's own price; % of the last 90 days it had none
   fee?: KeepaFee | null; // Amazon's referral fee % (30 Dec 2026; answers kept from before do not have it)
+  tree?: string[]; type?: string; group?: string; rankGroup?: string; // Amazon's category path, product type, website and sales rank group
   eans?: string[]; size?: string; items?: number | null; packWeight?: number | null; itemWeight?: number | null; // as Amazon's catalogue has them; grams
   chart: { price: Point[]; amazon: Point[]; rank: Point[] };
 };
@@ -45,7 +46,7 @@ export function compactKeepa(product: unknown): KeepaData {
   return {
     ...(!product || p.productType === 3 || p.productType === 4 || (!p.title && !csv.some(Boolean)) ? { none: true as const } : {}),
     title: String(p.title ?? "").slice(0, 300), category: String((root.find((c) => c.catId === p.salesRankReference) ?? root[0])?.name ?? "").slice(0, 80), updated: num(p.lastUpdate) ? time(p.lastUpdate as number) : undefined,
-    fee: feeOf(p), eans: (Array.isArray(p.eanList) ? p.eanList : []).map(String).slice(0, 12), size: String(p.size ?? "").slice(0, 80), items: num(p.numberOfItems) || null, packWeight: num(p.packageWeight) || null, itemWeight: num(p.itemWeight) || null,
+    fee: feeOf(p), tree: root.map((c) => String(c.name ?? "")).filter(Boolean), type: String(p.type ?? "").slice(0, 80), group: String(p.websiteDisplayGroupName ?? p.websiteDisplayGroup ?? "").slice(0, 80), rankGroup: String(p.salesRankDisplayGroup ?? "").slice(0, 80), eans: (Array.isArray(p.eanList) ? p.eanList : []).map(String).slice(0, 12), size: String(p.size ?? "").slice(0, 80), items: num(p.numberOfItems) || null, packWeight: num(p.packageWeight) || null, itemWeight: num(p.itemWeight) || null,
     sold: num(p.monthlySold),
     rank: at("current", SALES), rank30: at("avg30", SALES), rank90: at("avg90", SALES), drops30: num(s.salesRankDrops30), drops90: num(s.salesRankDrops90),
     buyBox: bb !== null ? bb + (num(s.buyBoxShipping) ?? 0) : at("current", BUY_BOX), buyBox30: at("avg30", BUY_BOX), buyBox90: at("avg90", BUY_BOX), buyBoxMin: edge("minInInterval", BUY_BOX), buyBoxMax: edge("maxInInterval", BUY_BOX),
