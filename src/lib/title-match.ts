@@ -24,6 +24,8 @@ export interface TitleMatch {
   hits: string[]; // the Amazon title words they matched (for highlighting)
   missing: string[];
   nameMissing: string[]; // of those, the words that give the product its own name (see nameWords): FLEECE NAVIDAD, LAVENDER
+  numberMissing: string[]; // numbers of the product's name that the listing lacks: 123 (Oral-B 123), 3 scents (see nameNumbers)
+  assorted: boolean; // the listing is a mix ("Assorted 2 x 350g") and yours is one of them
   use: string; // another use: "hand wash · yours is bath", or ""
   otherVariant: string[]; // words of the brand's other products found in the Amazon title
   // Another model (owner, 21 Dec 2026): the supplier's model name (TWISTER) is not in the listing and the listing names
@@ -91,6 +93,17 @@ function words(text: string): string[] {
   return ((text || "").replace(/\([^)]*\)/g, " ").replace(SIZE_TOKEN, " ").replace(/([a-z])-([a-z])/gi, "$1$2")
     .replace(/[-/:&,.+'’]/g, " ").toLowerCase().match(/[a-z]+/g) || []);
 }
+
+// A number in the name is part of the name (QA round on the live list, 31 Dec 2026): ORAL B 123 was BEST with "Oral-B 3D White", PERFECT
+// SCENTS 3 SCENTS was GOOD with a "Perfect Scents Hanging Dehumidifier". Sizes, packs, prices, measurements and what is in brackets are no names.
+const plainNumbers = (t: string) => t.replace(/\b(\d)\s?[-,&+]\s?(?=\d\b)/g, "$1"); // "1-2-3", "1,2,3" = 123
+export function nameNumbers(supplierTitle: string, brand: string, amazonTitle: string): string[] {
+  const left = plainNumbers((supplierTitle || "").replace(/\([^)]*\)/g, " ")).replace(/\d+(?:[.,]\d+)?\s*(?:mm|cm|m)?\s*[x\u00d7]\s*\d+(?:[.,]\d+)?\s*(?:mm|cm|m)?/gi, " ").replace(SIZE_TOKEN, " ")
+    .replace(/[£$€]\s*\d+(?:[.,]\d+)?|\d+\s*%|\b\d+\s+(?:pads?|refills?|blades?|bags?|wipes?|rolls?|pieces?|tabs?|tablets?|capsules?|cloths?|bars?|washes)\b/gi, " "); // prices, "0%" and counts
+  const theirs = new Set([...plainNumbers(amazonTitle || "").matchAll(/\d+(?:\.\d+)?/g)].map((m) => String(+m[0]))), own = new Set((brand || "").match(/\d+/g) ?? []);
+  return [...left.matchAll(/(?<![\w.])(\d+(?:\.\d+)?)(?![\w.]*\d)(?!\w)(\s+scents?\b)?/gi)].filter((m) => !own.has(m[1]) && !theirs.has(String(+m[1]))).map((m) => m[0].trim().toLowerCase());
+}
+const ASSORTED = /\b(?:assorted|assortment|variety|mixed\s+(?:scents?|fragrances?|pack|case|flavou?rs?))\b/i;
 
 function inDictionary(w: string): boolean {
   const d = dictionary;
@@ -291,7 +304,7 @@ export function matchTitle(supplierTitle: string, brand: string, amazonTitle: st
   if (otherModel) label = "variant";
   const kind = kindConflict(kinds, amazonTitle);
   if (kind) label = "variant";
-  return { nameMissing: missing.filter((w) => isNameWord(w, supplierTitle || "")), use: otherUse(supplierTitle || "", amazonTitle || ""), kind, label, found, hits, missing, otherVariant, important, missingImportant, giftSet, specs, otherModel };
+  return { numberMissing: nameNumbers(supplierTitle || "", brand || "", amazonTitle || ""), assorted: ASSORTED.test(amazonTitle || "") && !ASSORTED.test(supplierTitle || ""), nameMissing: missing.filter((w) => isNameWord(w, supplierTitle || "")), use: otherUse(supplierTitle || "", amazonTitle || ""), kind, label, found, hits, missing, otherVariant, important, missingImportant, giftSet, specs, otherModel };
 }
 
 /** Split an Amazon title into parts, marking the words that matched the supplier's title (for bold highlighting). */

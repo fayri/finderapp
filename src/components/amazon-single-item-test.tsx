@@ -28,7 +28,7 @@ export function AmazonSingleItemTest({ onRun, disabled, extensionReady }: { onRu
     onRun(Object.fromEntries(Object.entries(item).map(([k, v]) => [k, v.trim()])) as unknown as SingleItem);
   }
   const field = (key: keyof SingleItem, label: string, placeholder: string, width = "160px") => (
-    <label style={{ display: "grid", gap: "3px", fontSize: "12px", color: "#64748b" }}>
+    <label style={{ display: "grid", gap: "3px", fontSize: "12px", color: "#000" }}>
       {label}
       <input value={item[key]} onChange={set(key)} placeholder={placeholder} disabled={disabled}
         style={{ width, padding: "7px 9px", border: "1px solid #cbd5e1", borderRadius: "7px", fontSize: "14px" }} />
@@ -50,7 +50,7 @@ export function AmazonSingleItemTest({ onRun, disabled, extensionReady }: { onRu
           <Search size={15} aria-hidden="true" /> Search Amazon UK
         </button>
       </form>
-      {!extensionReady ? <p className="run-estimate" style={{ color: "#b45309" }}>Needs the Product Finder Chrome extension (same as the file search).</p> : null}
+      {!extensionReady ? <p className="run-estimate" style={{ color: "#000" }}>Needs the Product Finder Chrome extension (same as the file search).</p> : null}
       {error ? <p className="inline-error" role="alert">{error}</p> : null}
     </section>
   );
