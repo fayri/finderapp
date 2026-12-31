@@ -16,12 +16,42 @@ export const useSale = (asin: string) => useSyncExternalStore(subscribe, () => s
 
 /** Keepa's referral fee of a listing, once known (every profit is worked out with it) */
 export const keepaFeeOf = (asin: string | undefined): KeepaFee | null => (asin ? sales.get(asin)?.keepa?.fee ?? null : null);
+/** false = Keepa was not asked for the fee yet */
+export const keepaFeeAsked = (asin: string | undefined) => !!asin && !!sales.get(asin)?.keepa?.feed;
+// Fees per sub-category (31 Dec 2026): what Keepa said about one listing serves the others of its sub-category. The last two steps of the
+// path are the key: Amazon's page and Keepa name the department differently now and then
+const byPath = new Map<string, KeepaFee[]>();
+const pathKey = (path: string | undefined) => { const p = String(path || "").split(/\s*>\s*/).map((x) => x.toLowerCase().replace(/[^a-z0-9]+/g, "")).filter(Boolean); return p.length > 1 ? p.slice(-2).join(">") : ""; };
+export const pathKeyOf = pathKey;
+export const savedFeesOf = (path: string | undefined): KeepaFee[] => byPath.get(pathKey(path)) ?? [];
+function learn(path: string | undefined, fee: KeepaFee | null): boolean {
+  const key = pathKey(path);
+  if (!key || !fee) return false;
+  const list = byPath.get(key) ?? [];
+  // one of a kind is enough: the same % on the same side of £10, £15 and £20
+  if (list.some((f) => Math.abs(f.pct - fee.pct) < 0.15 && [10, 15, 20].every((x) => f.at <= x === fee.at <= x))) return false;
+  byPath.set(key, [...list, { pct: fee.pct, at: fee.at }]);
+  feeVersion++;
+  return true;
+}
+/** A listing Keepa was asked about, with the path read on its Amazon page */
+export function learnFees(items: Array<{ asin: string; path?: string }>) { if (items.map((x) => learn(x.path, keepaFeeOf(x.asin))).some(Boolean)) tell(); }
+let feesHere = false;
+export const feesLoaded = () => feesHere;
+export async function loadSavedFees() {
+  if (feesHere) return;
+  const d = await post({ action: "fees" });
+  if (!d.ok) return;
+  feesHere = true;
+  for (const [path, pct, at] of (d.fees ?? []) as Array<[string, number, number]>) learn(path, { pct, at });
+  tell();
+}
 /** Changes only when a fee comes in */
 export const useFeeVersion = () => useSyncExternalStore(subscribe, () => feeVersion, () => 0);
 /** Changes whenever a number comes in */
 export const useSalesVersion = () => useSyncExternalStore(subscribe, () => version, () => 0);
 /** The same for a few listings: a card is only drawn again for its own */
-export const useSalesOf = (asins: string[]) => useSyncExternalStore(subscribe, () => asins.map((a) => { const s = sales.get(a); return s ? `${s.amazon}/${s.keepa ? `${s.keepa.sold}/${s.keepa.drops}/${s.keepa.fee?.pct}` : ""}` : ""; }).join("|"), () => "");
+export const useSalesOf = (asins: string[], paths: Array<string | undefined> = []) => useSyncExternalStore(subscribe, () => asins.map((a) => { const s = sales.get(a); return s ? `${s.amazon}/${s.keepa ? `${s.keepa.sold}/${s.keepa.drops}/${s.keepa.fee?.pct}` : ""}` : ""; }).join("|") + paths.map((p) => savedFeesOf(p).length).join(), () => "");
 /** n = Amazon's number a month (null: Amazon shows none); known = asked, so null means slow */
 export function saleNumber(asin: string, label: string | undefined): { n: number | null; known: boolean } {
   const own = boughtNumber(label), s = sales.get(asin);
@@ -69,6 +99,7 @@ function take(rows: Record<string, Row> | undefined) {
   for (const [a, [sold, drops, rank, asked, at, amazon, fee, feed]] of list) {
     if (keepaFeeOf(a)?.pct !== fee?.[0]) feeVersion++;
     sales.set(a, { amazon, keepa: asked ? { sold, drops, rank, fee: fee ? { pct: fee[0], at: fee[1], cat: fee[2] } : null, feed: !!feed } : null, at });
+    if (fee) learn(fee[2], { pct: fee[0], at: fee[1] });
   }
   if (list.length) tell();
 }
@@ -87,6 +118,7 @@ export function fromKeepaButton(asin: string, d: KeepaData) {
   if (d.fee === undefined) return; // kept from before the fee was read
   if (keepaFeeOf(asin)?.pct !== d.fee?.pct) feeVersion++;
   sales.set(asin, { amazon: sales.get(asin)?.amazon ?? null, keepa: { sold: d.sold || null, drops: d.drops30, rank: d.rank, fee: d.fee, feed: true }, at: Date.now() });
+  if (d.fee) learn(d.fee.cat, d.fee);
   tell();
 }
 /** Read on Amazon product pages by the extension (1.8.10): the label, or "" when the page shows none */

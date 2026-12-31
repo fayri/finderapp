@@ -37,6 +37,11 @@ export function packCountOf(title: string): number {
 }
 
 // "N x M cm/mm/in": a count of pieces or two sides of one thing; the product page's "Number of items" decides
+// Letters of other alphabets that look like ours (30 Dec 2026): a seller writes "(Two Pack)" with Cyrillic letters, so no rule could
+// read it and a pack of 2 was costed as 1. Only in words that also hold, or stand next to, Latin text: every Amazon UK title. Also
+// invisible characters and full-width letters.
+const LOOK = Object.fromEntries([..."\u0430\u0435\u043e\u0440\u0441\u0445\u0443\u0456\u0455\u0458\u0501\u0410\u0412\u0415\u041a\u041c\u041d\u041e\u0420\u0421\u0422\u0425\u0423\u0406\u0405\u0408\u043a\u0391\u0392\u0395\u0396\u0397\u0399\u039a\u039c\u039d\u039f\u03a1\u03a4\u03a5\u03a7\u03bf"].map((c, i) => [c, "aeopcxyisjdABEKMHOPCTXYISJkABEZHIKMNOPTYXo"[i]]));
+export const plainLetters = (t: string) => (/[^\x00-\x7f]/.test(t) ? t.normalize("NFC").replace(/[\uff01-\uff5e]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0)).replace(/[\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff]/g, "").replace(/[\u0370-\u052f]/g, (c) => LOOK[c] ?? c) : t);
 export const lengthPair = (title: string) => /\d\s*x\s*\d+(?:[.,]\d+)?\s*(?:cm|mm|m|in|inch|inches|")(?![a-z])/.test(timesToX(title).toLowerCase());
 
 // Titles older extensions read as 1 item: a multiplication sign (before 1.8.1), or "3 x Word" (before 1.8.2)

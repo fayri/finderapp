@@ -3,7 +3,7 @@
 // request at all. Patterns: "6 x 185ml", "185ml x 6", "Pack of 6", "6-pack", "(6)", "3 x Zipper Bags (45 Bags)",
 // "12 packs of 100 sheets", "12 x 10 rolls", "6 x 3 Vac Sacs", "(Pack of 3 Satchets)", "24 rolls (6 x 4)", "Twin pack".
 // Every number found is turned into the supplier's units; one answer = sure, two different answers = not sure (AI).
-import { lengthCount, timesToX } from "./pack-count";
+import { lengthCount, plainLetters, timesToX } from "./pack-count";
 import { measures, type Measure } from "./unit-size";
 
 // counted: the text names a count (false = "one item" only because nothing was counted)
@@ -92,7 +92,8 @@ function readMultipack(title: string, { k, each }: { k: number; each: Measure })
   return { units: 1, sure: false, counted: false, why: single ? `one piece, or one of your ${k}-packs?` : `no count in the title (your unit is a pack of ${k})` };
 }
 
-export function readTitle(title: string, supplierSize: string): TitleRead {
+export function readTitle(title0: string, supplierSize: string): TitleRead {
+  const title = plainLetters(title0);
   const multi = multipackOf(supplierSize);
   if (multi) return readMultipack(title, multi);
   const sup = supplierSizeOf(supplierSize);
@@ -163,7 +164,7 @@ export function readTitle(title: string, supplierSize: string): TitleRead {
     if (+m[1] >= 1 && +m[1] <= 100) signals.push({ units: +m[1], why: `${m[1]} x ${m[2]}` });
   }
   // "pack of 6", "multipack of 2", "lot of 6", "case of 12", "(pack of 3 satchets)", "packs-10 pair", "pack 4 x 250ml"
-  const packOf = new RegExp(`\\b(?:multi-?pack|pack|packs|case|box|set|bundle|lot|tray|bulk pack)\\s*(?:of|-|:|\\()?\\s*(\\d+)\\b(?!\\s*(?:${MEASURE})\\b)\\s*(${PIECE})?`, "g");
+  const packOf = new RegExp(`\\b(?:multi-?pack|pack|packs|pks?|case|box|set|bundle|lot|tray|bulk pack)\\s*(?:of|-|:|\\()?\\s*(\\d+)\\b(?!\\s*(?:${MEASURE})\\b)\\s*(${PIECE})?`, "g");
   while ((m = packOf.exec(t))) {
     const k = +m[1];
     if (k < 1 || k > 500) continue;

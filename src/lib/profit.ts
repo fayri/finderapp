@@ -46,12 +46,17 @@ const gives = (p: FeePreset, f: KeepaFee) => {
   const row = PRESETS[p], rate = rateFor(row.tiers, row.pct, f.at), near = 0.06 + 0.5 / f.at; // half a penny either way
   return Math.abs(rate - f.pct) <= near || (rate * f.at < row.min * 100 && Math.abs((row.min * 100) / f.at - f.pct) <= near); // or the £0.25 minimum
 };
-export function feeByKeepa(f: KeepaFee | null | undefined, own: FeePreset): { preset: FeePreset; pct?: number } | null {
-  if (!f || !(f.pct > 0) || !(f.at > 0)) return null;
-  const row = [own, "flat", "tools", "home", "grocery"].find((p) => gives(p as FeePreset, f)) as FeePreset | undefined;
-  if (row) return { preset: row };
-  const whole = Math.round(f.pct);
-  return { preset: own, pct: Math.abs(whole - f.pct) <= 0.06 + 0.5 / f.at ? whole : Math.round(f.pct * 100) / 100 };
+/** The fee that answers of Keepa prove for one selling price. sure = no other row of the table fits them and gives another fee at this
+ *  price (15% at £30 does not say what £15 pays); not sure, or answers that contradict each other = the higher fee. */
+export function feeByKeepa(known: KeepaFee[], own: FeePreset, price: number): { preset: FeePreset; pct?: number; sure: boolean } | null {
+  const list = known.filter((f) => f.pct > 0 && f.at > 0);
+  if (!list.length) return null;
+  const at = (p: FeePreset) => rateFor(PRESETS[p].tiers, PRESETS[p].pct, price), top = (l: FeePreset[]) => l.reduce((a, b) => (at(b) > at(a) ? b : a));
+  const rows = [...new Set<FeePreset>([own, "flat", "tools", "home", "grocery"])], fit = rows.filter((p) => list.every((f) => gives(p, f)));
+  if (fit.length) return { preset: top(fit), sure: new Set(fit.map(at)).size === 1 };
+  const each = list.map((f) => { const l = rows.filter((p) => gives(p, f)), whole = Math.round(f.pct); return l.length ? { preset: top(l) } : { preset: own, pct: Math.abs(whole - f.pct) <= 0.06 + 0.5 / f.at ? whole : Math.round(f.pct * 100) / 100 }; });
+  const rate = (e: { preset: FeePreset; pct?: number }) => e.pct ?? at(e.preset), best = each.reduce((a, b) => (rate(b) > rate(a) ? b : a));
+  return { ...best, sure: each.every((e) => rate(e) === rate(best)) };
 }
 
 export interface ProfitSettings {
@@ -122,7 +127,7 @@ export interface ProfitResult {
 export type SavedCalc = { net?: number; margin?: number; price?: number; cost?: number; shipping?: number; packaging?: number; fee?: number; feePct?: number; feeName?: string };
 /** A calculation kept earlier (Shortlisted page) with Keepa's fee; null = nothing to correct: no fee known, your own fee, or the same */
 export function withKeepaFee(c: SavedCalc, category: string | undefined, f: KeepaFee | null): { net: number; margin: number; roi: number; pct: number; fee: number; cat: string } | null {
-  const by = feeByKeepa(f, presetFor(category));
+  const by = f && c.price ? feeByKeepa([f], presetFor(category), c.price) : null;
   if (!by || !c.price || c.fee === undefined || c.net === undefined || /^(Own fee|Keepa)/.test(c.feeName || "")) return null;
   const row = PRESETS[by.preset], pct = by.pct ?? rateFor(row.tiers, row.pct, c.price), fee = Math.max(ceil4((c.price * pct) / 100), row.min);
   if (Math.abs(fee - c.fee) < 0.005) return null;

@@ -120,12 +120,18 @@ export function KeepaPanel({ asin, price, netAt }: { asin: string; price?: numbe
             <div><dt>New offers</dt><dd>{int(d.offers)}<small>90-day average {int(d.offers90)}</small></dd></div>
             {diff !== null && price ? <div><dt>Price of this listing</dt><dd>£{price.toFixed(2)}<small>{diff === 0 ? "same as" : `${Math.abs(diff)}% ${diff > 0 ? "above" : "below"}`} the 90-day average {gbp(avg)}</small></dd></div> : null}
             {typeof net === "number" ? <div><dt>Gross profit at the average price</dt><dd className={net > 0 ? "kp-good" : "kp-bad"}>{net < 0 ? "-" : ""}£{Math.abs(net).toFixed(2)}<small>if it sells at {gbp(avg)}</small></dd></div> : null}
-            {d.fee ? <div><dt>Amazon&apos;s referral fee</dt><dd>{d.fee.pct}%<small>{gbp(Math.max(25, Math.round(d.fee.pct * d.fee.at)))} at {gbp(d.fee.at * 100)}{d.fee.cat ? ` · ${d.fee.cat}` : ""}</small></dd></div>
+            {d.fee ? <div><dt>Amazon&apos;s referral fee</dt><dd>{d.fee.pct}%<small>{gbp(Math.max(25, Math.round(d.fee.pct * d.fee.at)))} at {gbp(d.fee.at * 100)}</small></dd></div>
               : d.fee === undefined ? <div><dt>Amazon&apos;s referral fee</dt><dd>—<small>press Refresh below to get it</small></dd></div> : <div><dt>Amazon&apos;s referral fee</dt><dd>not known</dd></div>}
             {d.size || d.items ? <div><dt>Size and items</dt><dd>{d.size || "—"}{d.items ? <small>number of items: {d.items}</small> : null}</dd></div> : null}
             {d.packWeight || d.itemWeight ? <div><dt>Weight with packing</dt><dd>{d.packWeight ? `${int(d.packWeight)} g` : "—"}{d.itemWeight ? <small>item only {int(d.itemWeight)} g</small> : null}</dd></div> : null}
             {d.eans?.length ? <div><dt>EAN on Amazon</dt><dd>{d.eans[0]}{d.eans.length > 1 ? <small title={d.eans.join(", ")}>and {d.eans.length - 1} more</small> : null}</dd></div> : null}
           </dl>
+          {d.tree?.length ? (
+            <table className="kp-cat"><caption>Category</caption><tbody>
+              {([["Sub", d.tree[d.tree.length - 1]], ["Root", d.tree[0]], ["Tree", d.tree.join(" › ")], ["Type", d.type], ["Website display group", d.group], ["Sales rank display group", d.rankGroup]] as Array<[string, string | undefined]>)
+                .filter(([, v]) => v).map(([k, v]) => <tr key={k}><th scope="row">{k}</th><td>{v}</td></tr>)}
+            </tbody></table>
+          ) : null}
           <div className="kp-charts">
             <Chart label="Price, 90 days" to={s?.at ?? 0} format={(v) => gbp(v)} lines={[{ name: "Buy Box / lowest new", color: "#db2777", points: d.chart.price }, { name: "Amazon", color: "#f59e0b", points: d.chart.amazon }]} />
             <Chart label="Sales rank, 90 days (lower is better)" to={s?.at ?? 0} format={(v) => int(v)} lines={[{ name: "Rank", color: "#16a34a", points: d.chart.rank }]} />
