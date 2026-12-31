@@ -96,6 +96,28 @@ function Chart({ label, lines, format, to }: { label: string; lines: Array<{ nam
   );
 }
 
+const PRICE_HEADS = ["Now", "vs. 90 days", "90-day avg.", "180-day avg.", "365-day avg.", "365-day range"];
+function History({ rows }: { rows: NonNullable<KeepaData["history"]> }) {
+  return (
+    <div className="kp-hist"><table>
+      <caption>Price history <small>information only: the profit uses Amazon&apos;s price, not these</small></caption>
+      <thead><tr><th />{PRICE_HEADS.map((h) => <th key={h} scope="col">{h}</th>)}</tr></thead>
+      <tbody>{rows.map((r) => {
+        const show = (v: number | null) => (v === null ? "–" : r.kind === "price" ? gbp(v) : `${r.kind === "rank" ? "#" : ""}${int(v)}`);
+        const diff = r.now !== null && r.avg[0] ? Math.round((r.now / r.avg[0] - 1) * 100) : null;
+        const lo = r.lo !== null && r.now !== null ? Math.min(r.lo, r.now) : r.lo, hi = r.hi !== null && r.now !== null ? Math.max(r.hi, r.now) : r.hi;
+        const pos = (v: number) => (hi! > lo! ? Math.max(0, Math.min(100, ((v - lo!) / (hi! - lo!)) * 100)) : 50);
+        return (
+          <tr key={r.name}><th scope="row">{r.name}</th><td><b>{show(r.now)}</b></td>
+            <td>{diff === null ? "" : <span className="kp-diff">{diff > 0 ? "▲" : diff < 0 ? "▼" : "="} {Math.abs(diff)}%</span>}</td>
+            {r.avg.map((v, i) => <td key={i}>{show(v)}</td>)}
+            <td>{lo === null || hi === null ? "–" : <span className="kp-range">{show(lo)}<i role="img" aria-label={`lowest ${show(lo)}, highest ${show(hi)}`}>{r.avg[2] !== null ? <s style={{ left: `${pos(r.avg[2])}%` }} /> : null}{r.now !== null ? <u style={{ left: `${pos(r.now)}%` }} /> : null}</i>{show(hi)}</span>}</td></tr>
+        );
+      })}</tbody>
+    </table><p className="kp-muted">○ now, | 365-day average. Buy Box includes postage; the lowest new price includes it since 23 Feb 2026.</p></div>
+  );
+}
+
 // price: the selling price used now, in £; netAt: the gross profit when this listing sold at another price
 export function KeepaPanel({ asin, price, netAt }: { asin: string; price?: number; netAt?: (price: number) => number | undefined }) {
   const s = useKeepa(asin), d = s?.data;
@@ -126,6 +148,7 @@ export function KeepaPanel({ asin, price, netAt }: { asin: string; price?: numbe
             {d.packWeight || d.itemWeight ? <div><dt>Weight with packing</dt><dd>{d.packWeight ? `${int(d.packWeight)} g` : "—"}{d.itemWeight ? <small>item only {int(d.itemWeight)} g</small> : null}</dd></div> : null}
             {d.eans?.length ? <div><dt>EAN on Amazon</dt><dd>{d.eans[0]}{d.eans.length > 1 ? <small title={d.eans.join(", ")}>and {d.eans.length - 1} more</small> : null}</dd></div> : null}
           </dl>
+          {d.history?.length ? <History rows={d.history} /> : d.history ? null : <p className="kp-muted">Price history table: press Refresh below to get it.</p>}
           {d.tree?.length ? (
             <table className="kp-cat"><caption>Category</caption><tbody>
               {([["Sub", d.tree[d.tree.length - 1]], ["Root", d.tree[0]], ["Tree", d.tree.join(" › ")], ["Type", d.type], ["Website display group", d.group], ["Sales rank display group", d.rankGroup]] as Array<[string, string | undefined]>)

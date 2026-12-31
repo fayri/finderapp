@@ -5,7 +5,7 @@
 //   POST {action:"get", asin, fresh?}  -> {ok, data, at, tokens} or {ok, wait: seconds, ahead, tokens}
 //   POST {action:"cancel", asin}       -> {ok}
 // Monthly sales of all matches (owner, 29 Dec 2026), 1 token each without the Buy Box, up to 100 in one request:
-//   POST {action:"sales", asins, fill?} -> {ok, sales:{ASIN:[Keepa's number, rank drops in 30 days, rank, 1 = asked Keepa, time, the number on Amazon's product page, [referral fee %, at £, category] or null, 1 = fee asked]}, tokens, rate}
+//   POST {action:"sales", asins, fill?} -> {ok, sales:{ASIN:[Keepa's number, rank drops in 30 days, rank, 1 = asked Keepa, time, the number on Amazon's product page, [referral fee %, at £, category] (kept 180 days, longer than the sales) or null, 1 = fee asked]}, tokens, rate}
 //        fill = also ask Keepa for the first ones that are not known; RESERVE tokens stay for the Keepa buttons
 //   POST {action:"fees"} -> {ok, fees:[[category path, %, at £]]}   what is known per sub-category (31 Dec 2026)
 //   POST {action:"seen", items:{ASIN: number|null}} -> {ok}   Amazon's label read on the product page
@@ -14,7 +14,7 @@ import { compactKeepa, salesOf, type KeepaData } from "@/lib/keepa";
 import type { KeepaFee } from "@/lib/profit";
 
 export const maxDuration = 60;
-const COST = 3, KEEP_DAYS = 7, SALES_DAYS = 14, RESERVE = 9;
+const COST = 3, KEEP_DAYS = 7, SALES_DAYS = 14, FEE_DAYS = 180, RESERVE = 9;
 const key = () => (process.env.KEEPA_API_KEY || "").trim();
 const base = () => (process.env.KEEPA_URL || "https://api.keepa.com").replace(/\/$/, "");
 const isAsin = (a: unknown): a is string => typeof a === "string" && /^[A-Z0-9]{10}$/.test(a);
@@ -47,7 +47,7 @@ function noteBalance(j: { tokensLeft?: number; refillIn?: number; refillRate?: n
 async function ask(asin: string): Promise<Result> {
   flying += COST;
   try {
-    const p = new URLSearchParams({ key: key(), domain: "2", asin, stats: "90", days: "90", buybox: "1" });
+    const p = new URLSearchParams({ key: key(), domain: "2", asin, stats: "90", days: "365", buybox: "1" });
     const r = await fetch(`${base()}/product?${p}`, { signal: AbortSignal.timeout(45_000), cache: "no-store" });
     const j = (await r.json().catch(() => ({}))) as { tokensLeft?: number; refillIn?: number; refillRate?: number; products?: unknown[]; error?: { message?: string } };
     noteBalance(j);
@@ -109,14 +109,14 @@ export async function POST(req: Request) {
     if (b.action === "fees") { // what Keepa has said so far, per sub-category (its own path and the one read on Amazon); no tokens
       const rows = (await q`select distinct x.path, round(s.fee_pct, 1) as pct, s.fee_at <= 1000 as a, s.fee_at <= 2000 as b, max(s.fee_pct) as fee, max(s.fee_at) as at from finder.sales s
         left join finder.listings l on l.asin = s.asin cross join lateral (values (s.fee_cat), (l.path)) as x(path)
-        where s.fee_pct is not null and s.fee_at > 0 and x.path like '% > %' and s.fee_asked > now() - interval '180 days' group by 1, 2, 3, 4 limit 5000`) as Array<{ path: string; fee: string | number; at: number }>;
+        where s.fee_pct is not null and s.fee_at > 0 and x.path like '% > %' and s.fee_asked > now() - make_interval(days => ${FEE_DAYS}) group by 1, 2, 3, 4 limit 5000`) as Array<{ path: string; fee: string | number; at: number }>;
       return Response.json({ ok: true, fees: rows.map((r) => [r.path, Number(r.fee), r.at / 100]) });
     }
     if (b.action === "sales") {
       const asins = [...new Set((Array.isArray(b.asins) ? b.asins : []).filter(isAsin))].slice(0, 2000);
       type Row = { asin: string; sold: number | null; drops30: number | null; rank: number | null; amazon: number | null; fee_pct: string | number | null; fee_at: number | null; fee_cat: string | null; feed: boolean; keepa: boolean; at: string | Date };
       const read = async (list: string[]) => (list.length ? (await q`select asin, sold, drops30, rank, fee_pct, fee_at, fee_cat, fee_asked is not null as feed, case when sold_at > now() - make_interval(days => ${SALES_DAYS}) then amazon_sold end as amazon, coalesce(keepa_at > now() - make_interval(days => ${SALES_DAYS}), false) as keepa, greatest(sold_at, keepa_at) as at from finder.sales
-        where asin = any(${list}::text[]) and greatest(sold_at, keepa_at) > now() - make_interval(days => ${SALES_DAYS})`) as Row[] : []);
+        where asin = any(${list}::text[]) and (greatest(sold_at, keepa_at) > now() - make_interval(days => ${SALES_DAYS}) or (fee_pct is not null and fee_asked > now() - make_interval(days => ${FEE_DAYS})))`) as Row[] : []);
       let rows = await read(asins), error = "";
       if (b.fill && !key()) error = "Add KEEPA_API_KEY in Render.";
       else if (b.fill && !filling) {

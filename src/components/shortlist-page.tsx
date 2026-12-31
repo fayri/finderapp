@@ -87,7 +87,7 @@ function Card({ item, onDone, onSeen }: { item: Item; onDone: (text: string, war
   const [open, setOpen] = useState(false), [keepa, setKeepa] = useState(false), [ask, setAsk] = useState<"" | "reject" | "remove">(""), [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false), [error, setError] = useState("");
   const ref = useRef<HTMLElement>(null);
-  const s = item.data.supplier ?? {}, a = item.data.amazon ?? {}, c = item.data.calc ?? {}, keepaFee = useSale(item.asin)?.keepa?.fee ?? null, fixed = withKeepaFee(c, a.category, keepaFee), now = fixed ?? c, name = s.title || a.title || item.asin;
+  const s = item.data.supplier ?? {}, a = item.data.amazon ?? {}, c = item.data.calc ?? {}, keepaFee = useSale(item.asin)?.fee ?? null, fixed = withKeepaFee(c, a.category, keepaFee), now = fixed ?? c, name = s.title || a.title || item.asin;
   // "seen" = the card was on another user's screen for a second; from then on it can't be removed
   useEffect(() => {
     const el = ref.current;

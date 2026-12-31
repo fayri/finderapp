@@ -3049,6 +3049,18 @@ a.row-note { display: inline-flex; align-items: center; gap: 2px; font-size: 11p
 .kp-muted, .kp-panel .kp-foot { color: #64748b; }
 .kp-panel .kp-foot { margin: 8px 0 0; font-size: 12px; }
 .kp-facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 10px 16px; margin: 0; }
+.kp-hist { margin: 14px 0; overflow-x: auto; }
+.kp-hist table { width: 100%; min-width: 640px; border-collapse: collapse; font-size: 13px; }
+.kp-hist caption { padding-bottom: 4px; text-align: left; font-size: 12px; font-weight: 800; letter-spacing: .04em; text-transform: uppercase; color: #334155; }
+.kp-hist caption small { font-weight: 400; letter-spacing: 0; text-transform: none; color: #64748b; }
+.kp-hist th, .kp-hist td { padding: 6px 8px; text-align: right; white-space: nowrap; border-bottom: 1px solid #e2e8f0; }
+.kp-hist thead th { font-size: 12px; font-weight: 700; color: #475569; border-bottom-color: #334155; }
+.kp-hist tbody th { text-align: left; padding-left: 0; font-weight: 400; color: #334155; }
+.kp-diff { padding: 1px 6px; border-radius: 6px; font-size: 12px; font-weight: 700; color: #334155; background: #e2e8f0; }
+.kp-range { display: inline-flex; align-items: center; gap: 8px; color: #64748b; }
+.kp-range i { position: relative; width: 90px; height: 5px; border-radius: 3px; background: #e2e8f0; }
+.kp-range s { position: absolute; top: -4px; width: 2px; height: 13px; margin-left: -1px; background: #94a3b8; }
+.kp-range u { position: absolute; top: -3px; width: 11px; height: 11px; margin-left: -6px; border: 3px solid #4338ca; border-radius: 50%; background: #fff; }
 .kp-cat { width: 100%; max-width: 620px; margin: 12px 0; border-collapse: collapse; font-size: 13px; }
 .kp-cat caption { padding-bottom: 4px; text-align: left; font-size: 12px; font-weight: 800; letter-spacing: .04em; text-transform: uppercase; color: #334155; border-bottom: 1px solid #334155; }
 .kp-cat th { width: 40%; padding: 5px 8px 5px 0; text-align: left; font-weight: 400; vertical-align: top; color: #64748b; border-bottom: 1px solid #e2e8f0; }
