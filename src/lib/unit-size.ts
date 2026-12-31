@@ -21,7 +21,7 @@ const RE = /(\d+(?:[.,]\d+)?)\s*(metric tons?|fl\.?\s?oz|kilograms?|kilos?|kgs?|
 
 export function measures(text: string): Measure[] {
   const out: Measure[] = [];
-  for (const m of (text || "").matchAll(RE)) {
+  for (const m of (text || "").replace(/\bl['\u2019`](?=[a-z])/gi, "l").matchAll(RE)) { // "x2 L'Oreal" is not 2 litres (31 Dec 2026)
     const u = UNITS[m[2].toLowerCase().replace(/^fl\.?\s?oz$/, "fl oz")];
     if (u) out.push({ kind: u[0], value: parseFloat(m[1].replace(",", ".")) * u[1] });
   }

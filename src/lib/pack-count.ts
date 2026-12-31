@@ -2,7 +2,8 @@
 // "6 × 185 ml", "6✕185ml", "6X185", "185ml x 6", "Pack of 6", "6-pack", "2 X L'Oreal …" (owner, 12 Dec 2026: the ×
 // sign was not read, so a 6-pack was costed as one item), "Bacofoil 3 x Zipper Bags" (owner, 14 Dec 2026: a number,
 // x, then a word anywhere in the title). "30 x 20 cm" = 30 pieces of 20 cm, unless it reads as a measurement (lengthCount).
-export const timesToX = (title: string) => String(title || "").replace(/\s*[×✕✖⨯]\s*/g, " x ");
+// "x2 L'Oreal ... 300ml" (QA round, 31 Dec 2026): the L of L'Oreal was read as litres, so a pack of 2 was costed as 1
+export const timesToX = (title: string) => String(title || "").replace(/\b(l)['\u2019`](?=[a-z])/gi, "$1").replace(/\s*[×✕✖⨯]\s*/g, " x ");
 
 // "30 x 20cm" (owner, 14 Dec 2026): usually 30 pieces of 20 cm. Read as a measurement instead when it has three sides
 // ("30 x 20 x 10 cm"), follows a size word ("Size: 50 x 70 cm", "Dimensions", "approx"), or both sides are 40 cm or

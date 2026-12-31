@@ -92,7 +92,7 @@ function ImageFrame({ src, alt, label, width = 120, height = 120 }: { src: strin
           <ImageOff size={20} aria-hidden="true" />
         </div>
       )}
-      <span className="amazon-image-label" style={{ fontSize: "10px", color: "#64748b", marginTop: "4px", display: "block", textAlign: "center" }}>{hasImageError ? "Image unavailable" : label}</span>
+      <span className="amazon-image-label" style={{ fontSize: "10px", color: "#000", marginTop: "4px", display: "block", textAlign: "center" }}>{hasImageError ? "Image unavailable" : label}</span>
     </div>
   );
 }
@@ -108,7 +108,7 @@ function SourceProductReference({ result }: { result: AmazonMatchRow }) {
   return (
     <div className="amazon-source-reference" style={{ display: "flex", gap: "20px", padding: "16px", backgroundColor: "#f8fafc", borderRadius: "12px", border: "1px solid #e2e8f0", marginBottom: "16px" }}>
       <div className="amazon-source-reference-image" style={{ flexShrink: 0 }}>
-        <p className="amazon-compare-label" style={{ fontSize: "11px", fontWeight: 600, color: "#64748b", textTransform: "uppercase", letterSpacing: "0.5px", marginBottom: "8px" }}>SUPPLIER IMAGE</p>
+        <p className="amazon-compare-label" style={{ fontSize: "11px", fontWeight: 600, color: "#000", textTransform: "uppercase", letterSpacing: "0.5px", marginBottom: "8px" }}>SUPPLIER IMAGE</p>
         <ImageFrame
           src={result.regalImageUrl}
           alt={`Supplier product image for ${result.title || result.ean}`}
@@ -118,10 +118,10 @@ function SourceProductReference({ result }: { result: AmazonMatchRow }) {
         />
       </div>
       <div className="amazon-source-reference-copy" style={{ flex: 1, minWidth: 0 }}>
-        <p className="amazon-compare-label" style={{ fontSize: "11px", fontWeight: 600, color: "#64748b", textTransform: "uppercase", letterSpacing: "0.5px", marginBottom: "8px" }}>TITLE + ITEM SIZE TO MATCH</p>
-        <h4 style={{ margin: "0 0 12px 0", fontSize: "16px", fontWeight: 600, color: "#1e293b" }}>{titleWithSize(result.title || "No supplier title provided", result.size)}</h4>
+        <p className="amazon-compare-label" style={{ fontSize: "11px", fontWeight: 600, color: "#000", textTransform: "uppercase", letterSpacing: "0.5px", marginBottom: "8px" }}>TITLE + ITEM SIZE TO MATCH</p>
+        <h4 style={{ margin: "0 0 12px 0", fontSize: "16px", fontWeight: 600, color: "#000" }}>{titleWithSize(result.title || "No supplier title provided", result.size)}</h4>
 
-        {sourceDetails.length ? <p className="amazon-compare-detail" style={{ color: "#475569", fontSize: "13px", margin: "0 0 8px 0" }}>{sourceDetails.join(" · ")}</p> : null}
+        {sourceDetails.length ? <p className="amazon-compare-detail" style={{ color: "#000", fontSize: "13px", margin: "0 0 8px 0" }}>{sourceDetails.join(" · ")}</p> : null}
         {result.brandSource === "amazon" && result.brand ? (
           <p className="amazon-label-text" style={{ color: "#059669", fontSize: "13px", margin: "0 0 8px 0" }}><strong>Brand found:</strong> {result.brand} from Amazon product details</p>
         ) : null}
@@ -331,7 +331,7 @@ function ScoreMetric({
       }}
     >
       <strong style={{ fontSize: "18px", fontWeight: 700, color: isEmpty ? "#94a3b8" : "#1e293b" }}>{value}</strong>
-      <span style={{ fontSize: "11px", color: "#64748b", textTransform: "uppercase", letterSpacing: "0.3px" }}>{label}</span>
+      <span style={{ fontSize: "11px", color: "#000", textTransform: "uppercase", letterSpacing: "0.3px" }}>{label}</span>
     </div>
   );
 }
@@ -379,8 +379,8 @@ function CandidateRow({
     strong: { bg: "#dcfce7", color: "#166534" },
     possible: { bg: "#fef3c7", color: "#92400e" },
     different: { bg: "#fee2e2", color: "#991b1b" },
-    uncertain: { bg: "#f1f5f9", color: "#64748b" },
-    unavailable: { bg: "#f1f5f9", color: "#64748b" },
+    uncertain: { bg: "#f1f5f9", color: "#000" },
+    unavailable: { bg: "#f1f5f9", color: "#000" },
   };
   const visualColor = candidate.visualVerdict ? visualVerdictColors[candidate.visualVerdict] : visualVerdictColors.unavailable;
 
@@ -456,7 +456,7 @@ function CandidateRow({
         <td style={{ padding: "12px 16px", verticalAlign: "top", minWidth: "280px" }}>
           <div style={{ display: "flex", alignItems: "flex-start", gap: "10px" }}>
             <div style={{ flex: 1, minWidth: 0 }}>
-              <p className="amazon-candidate-title" title={displayTitle} style={{ margin: "0 0 6px 0", fontSize: "14px", fontWeight: 500, color: "#1e293b", lineHeight: 1.3, overflow: "hidden", textOverflow: "ellipsis", display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical" }}>{displayTitle}</p>
+              <p className="amazon-candidate-title" title={displayTitle} style={{ margin: "0 0 6px 0", fontSize: "14px", fontWeight: 500, color: "#000", lineHeight: 1.3, overflow: "hidden", textOverflow: "ellipsis", display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical" }}>{displayTitle}</p>
 
               <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "8px", marginBottom: "8px" }}>
                 <span style={{ display: "inline-flex", alignItems: "center", padding: "3px 8px", borderRadius: "4px", fontSize: "11px", fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.3px", backgroundColor: tierColor.bg, color: tierColor.color, border: `1px solid ${tierColor.border}` }}>
@@ -467,12 +467,12 @@ function CandidateRow({
                     {visualLabels[candidate.visualVerdict]}
                   </span>
                 )}
-                <span style={{ fontSize: "11px", color: "#64748b", backgroundColor: "#f1f5f9", padding: "3px 8px", borderRadius: "4px" }}>
+                <span style={{ fontSize: "11px", color: "#000", backgroundColor: "#f1f5f9", padding: "3px 8px", borderRadius: "4px" }}>
                   {stageLabels[candidate.searchedBy] || candidate.searchedBy}
                 </span>
               </div>
 
-              <div style={{ display: "flex", flexWrap: "wrap", gap: "12px", fontSize: "12px", color: "#475569", marginBottom: "8px" }}>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: "12px", fontSize: "12px", color: "#000", marginBottom: "8px" }}>
                 <span><strong>Price:</strong> {candidate.amazonUnitPrice ? `${candidate.amazonUnitPrice} / item` : candidate.price || "Not found"}</span>
                 <span><strong>Pack:</strong> {candidate.amazonPackBreakdown ?? candidate.amazonPackCount ?? "Not identified"}</span>
                 <span><strong>ASIN:</strong> {candidate.asin || "N/A"}</span>
@@ -523,12 +523,12 @@ function CandidateRow({
           <td colSpan={5} style={{ padding: "0 16px 16px 72px", borderBottom: "1px solid #e2e8f0" }}>
             <div style={{ padding: "16px", backgroundColor: "#ffffff", borderRadius: "8px", border: "1px solid #e2e8f0", marginTop: "8px" }}>
               <div className="amazon-candidate-popover-heading" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "12px", paddingBottom: "12px", borderBottom: "1px solid #e2e8f0" }}>
-                <p className="amazon-compare-label" style={{ margin: 0, fontSize: "11px", fontWeight: 600, color: "#64748b", textTransform: "uppercase", letterSpacing: "0.5px" }}>AMAZON LISTING DETAILS</p>
+                <p className="amazon-compare-label" style={{ margin: 0, fontSize: "11px", fontWeight: 600, color: "#000", textTransform: "uppercase", letterSpacing: "0.5px" }}>AMAZON LISTING DETAILS</p>
                 {isSelected && <span className="amazon-top-match-label" style={{ fontSize: "11px", fontWeight: 600, color: "#3b82f6", backgroundColor: "#dbeafe", padding: "3px 8px", borderRadius: "4px" }}>Selected Match</span>}
               </div>
-              <p className="amazon-candidate-title-full" style={{ margin: "0 0 8px 0", fontSize: "15px", fontWeight: 600, color: "#1e293b" }}>{displayTitle}</p>
+              <p className="amazon-candidate-title-full" style={{ margin: "0 0 8px 0", fontSize: "15px", fontWeight: 600, color: "#000" }}>{displayTitle}</p>
               {candidate.amazonTitle && candidate.amazonTitle !== candidate.title ? (
-                <p className="amazon-candidate-search-title" style={{ margin: "0 0 12px 0", fontSize: "13px", color: "#64748b" }}>Search result label: {candidate.title}</p>
+                <p className="amazon-candidate-search-title" style={{ margin: "0 0 12px 0", fontSize: "13px", color: "#000" }}>Search result label: {candidate.title}</p>
               ) : null}
               <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: "10px", marginBottom: "16px" }}>
                 <p className="amazon-candidate-detail" style={{ margin: 0, fontSize: "13px" }}><strong>Brand:</strong> {candidate.amazonBrand || (candidate.listingDetailsChecked ? "Not shown" : "Not checked")}</p>
@@ -545,11 +545,11 @@ function CandidateRow({
                   {candidate.supplierPackEquivalentPrice && result.pack ? (
                     <p style={{ margin: 0, fontSize: "13px" }}><strong>At supplier pack size ({result.pack}):</strong> {candidate.supplierPackEquivalentPrice}</p>
                   ) : null}
-                  <small style={{ color: "#64748b" }}>Estimated from the listing price and pack count in the title (assumed one item when omitted).</small>
+                  <small style={{ color: "#000" }}>Estimated from the listing price and pack count in the title (assumed one item when omitted).</small>
                 </div>
               ) : null}
               <AttributeMatchSummary result={result} candidate={candidate} />
-              {candidate.visualReason ? <p className="amazon-candidate-visual-reason" style={{ margin: "12px 0 0 0", fontSize: "13px", color: "#475569", padding: "10px", backgroundColor: "#f8fafc", borderRadius: "6px" }}>{candidate.visualReason}</p> : null}
+              {candidate.visualReason ? <p className="amazon-candidate-visual-reason" style={{ margin: "12px 0 0 0", fontSize: "13px", color: "#000", padding: "10px", backgroundColor: "#f8fafc", borderRadius: "6px" }}>{candidate.visualReason}</p> : null}
               {candidate.listingDetailsMessage ? <p className="amazon-details-message" role="status" style={{ margin: "12px 0 0 0", fontSize: "13px", color: "#0369a1", padding: "10px", backgroundColor: "#eff6ff", borderRadius: "6px" }}>{candidate.listingDetailsMessage}</p> : null}
             </div>
           </td>
