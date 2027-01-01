@@ -6,7 +6,7 @@ import { useSyncExternalStore } from "react";
 import type { KeepaData } from "@/lib/keepa";
 import type { KeepaFee } from "@/lib/profit";
 
-export type Sale = { amazon: number | null; keepa: { sold: number | null; drops: number | null; rank: number | null; fee: KeepaFee | null; feed: boolean } | null; at: number; fee?: KeepaFee | null }; // fee: known for 180 days, longer than the sales // amazon = product page; keepa null = not asked
+export type Sale = { amazon: number | null; keepa: { sold: number | null; drops: number | null; rank: number | null; fee: KeepaFee | null; feed: boolean } | null; at: number; fee?: KeepaFee | null; cat?: string }; // fee: known for 180 days, longer than the sales // amazon = product page; keepa null = not asked
 export type SalesNote = { total: number; known: number; left: number; rate: number; tokens: number | null; error: string; paused: boolean };
 const sales = new Map<string, Sale>(), listeners = new Set<() => void>();
 let version = 0, feeVersion = 0;
@@ -16,6 +16,8 @@ export const useSale = (asin: string) => useSyncExternalStore(subscribe, () => s
 
 /** Keepa's referral fee of a listing, once known (every profit is worked out with it) */
 export const keepaFeeOf = (asin: string | undefined): KeepaFee | null => (asin ? sales.get(asin)?.fee ?? null : null);
+/** Amazon's category path as Keepa has it, also when Keepa has no fee for the listing (1 Jan 2027: the scourers of product 139) */
+export const keepaPathOf = (asin: string | undefined): string => (asin ? sales.get(asin)?.cat ?? "" : "");
 /** false = Keepa was not asked for the fee yet */
 export const keepaFeeAsked = (asin: string | undefined) => !!asin && !!sales.get(asin)?.keepa?.feed;
 // Fees per sub-category (31 Dec 2026): what Keepa said about one listing serves the others of its sub-category. The last two steps of the
@@ -96,12 +98,12 @@ export const saleTextOf = (asin: string, label: string | undefined) => {
 const done = (a: string) => !!sales.get(a)?.keepa?.feed; // a number from before 30 Dec 2026 has no fee yet: asked once more
 
 const post = (body: Record<string, unknown>) => fetch("/api/keepa", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }).then((r) => r.json()).catch(() => ({ ok: false, error: "" }));
-type Row = [number | null, number | null, number | null, 0 | 1, number, number | null, [number, number, string] | null, 0 | 1];
+type Row = [number | null, number | null, number | null, 0 | 1, number, number | null, [number, number, string] | null, 0 | 1, string?];
 function take(rows: Record<string, Row> | undefined) {
   const list = Object.entries(rows ?? {});
-  for (const [a, [sold, drops, rank, asked, at, amazon, fee, feed]] of list) {
-    if (keepaFeeOf(a)?.pct !== fee?.[0]) feeVersion++;
-    sales.set(a, { amazon, fee: fee ? { pct: fee[0], at: fee[1], cat: fee[2] } : null, keepa: asked ? { sold, drops, rank, fee: fee ? { pct: fee[0], at: fee[1], cat: fee[2] } : null, feed: !!feed } : null, at });
+  for (const [a, [sold, drops, rank, asked, at, amazon, fee, feed, cat]] of list) {
+    if (keepaFeeOf(a)?.pct !== fee?.[0] || (cat && !fee && keepaPathOf(a) !== cat)) feeVersion++;
+    sales.set(a, { amazon, fee: fee ? { pct: fee[0], at: fee[1], cat: fee[2] } : null, keepa: asked ? { sold, drops, rank, fee: fee ? { pct: fee[0], at: fee[1], cat: fee[2] } : null, feed: !!feed } : null, at, cat: fee?.[2] || cat });
     if (fee) learn(fee[2], { pct: fee[0], at: fee[1] });
   }
   if (list.length) tell();
@@ -119,8 +121,9 @@ export async function knownSales(asins: string[]) {
 /** What the Keepa button brought: its fee and sales count at once */
 export function fromKeepaButton(asin: string, d: KeepaData) {
   if (d.fee === undefined) return; // kept from before the fee was read
-  if (keepaFeeOf(asin)?.pct !== d.fee?.pct) feeVersion++;
-  sales.set(asin, { amazon: sales.get(asin)?.amazon ?? null, fee: d.fee, keepa: { sold: d.sold || null, drops: d.drops30, rank: d.rank, fee: d.fee, feed: true }, at: Date.now() });
+  const cat = (d.tree ?? []).join(" > ");
+  if (keepaFeeOf(asin)?.pct !== d.fee?.pct || keepaPathOf(asin) !== cat) feeVersion++;
+  sales.set(asin, { amazon: sales.get(asin)?.amazon ?? null, fee: d.fee, keepa: { sold: d.sold || null, drops: d.drops30, rank: d.rank, fee: d.fee, feed: true }, at: Date.now(), cat: d.fee?.cat || cat });
   if (d.fee) learn(d.fee.cat, d.fee);
   tell();
 }
@@ -128,7 +131,7 @@ export function fromKeepaButton(asin: string, d: KeepaData) {
 export function seenOnAmazon(labels: Record<string, string>) {
   const items = Object.fromEntries(Object.entries(labels).map(([a, l]) => [a, boughtNumber(l)]));
   if (!Object.keys(items).length) return;
-  for (const [a, amazon] of Object.entries(items)) sales.set(a, { amazon, keepa: sales.get(a)?.keepa ?? null, fee: sales.get(a)?.fee, at: Date.now() });
+  for (const [a, amazon] of Object.entries(items)) sales.set(a, { amazon, keepa: sales.get(a)?.keepa ?? null, fee: sales.get(a)?.fee, cat: sales.get(a)?.cat, at: Date.now() });
   tell();
   void post({ action: "seen", items });
 }

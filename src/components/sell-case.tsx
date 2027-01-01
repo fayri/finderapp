@@ -4,7 +4,7 @@ import { createPortal } from "react-dom";
 import { pickWays, type SaleIn, type Way } from "@/lib/sell-case";
 
 export interface CaseListing extends SaleIn { price: number; feePct: number; fee: number; feeSure: boolean; vat: number; ship: number; misc: number; dsf: number; cost: number; each: number; slab: string }
-export interface MissingWay { units: number; price: number | null; check: number } // check = listings of this size to check by eye first
+export interface MissingWay { units: number; price: number | null; check: number; risk: number; amazon: number } // listings of this size that are not counted: to check by eye, a price to check, sold by Amazon itself
 export interface CaseView { title: string; size: string; pack: number; packPrice: number; ways: Way<CaseListing>[]; missing: MissingWay[]; minProfit: number; left: { eye: number; amazon: number; risk: number } }
 
 const gbp = (x: number) => `${x < 0 ? "-" : ""}£${Math.abs(x).toFixed(2)}`;
@@ -66,9 +66,9 @@ export function SellCase({ v, onClose, onListing }: { v: CaseView; onClose: () =
         </div>
         {v.missing.length ? (
           <section className="sc-missing">
-            <h3>Pack sizes with no sure listing on Amazon</h3>
+            <h3>Other pack sizes: no listing that can be counted</h3>
             <ul>{v.missing.map((m) => (
-              <li key={m.units}><b>{m.units === 1 ? "Singles" : `Pack of ${m.units}`}:</b> {m.price === null ? "no price works" : <>needs {gbp(m.price)} or more to earn {gbp(v.minProfit)}{m.units > 1 ? ` (${gbp(m.price / m.units)} each)` : ""}{cheapest ? m.price / m.units > cheapest.best.price / cheapest.units ? `: dearer than today's ${gbp(cheapest.best.price / cheapest.units)} each in ${wayName(cheapest.units, v.pack)}` : `: cheaper than today's ${gbp(cheapest.best.price / cheapest.units)} each in ${wayName(cheapest.units, v.pack)}, worth a look` : ""}</>}{m.check ? ` · ${many(m.check, "listing")} of this size to check by eye` : ""}</li>
+              <li key={m.units}><b>{m.units === 1 ? "Singles" : `Pack of ${m.units}`}:</b> {m.price === null ? "no price works" : <>needs {gbp(m.price)} or more to earn {gbp(v.minProfit)}{m.units > 1 ? ` (${gbp(m.price / m.units)} each)` : ""}{cheapest ? m.price / m.units > cheapest.best.price / cheapest.units ? `: dearer than today's ${gbp(cheapest.best.price / cheapest.units)} each in ${wayName(cheapest.units, v.pack)}` : `: cheaper than today's ${gbp(cheapest.best.price / cheapest.units)} each in ${wayName(cheapest.units, v.pack)}${m.check || m.risk || m.amazon ? "" : ", worth a look"}` : ""}</>}{[m.risk ? `${many(m.risk, "listing")} of this size: check the price first` : "", m.check ? `${many(m.check, "listing")} of this size to check by eye` : "", m.amazon ? `${many(m.amazon, "listing")} of this size sold by Amazon itself` : ""].filter(Boolean).map((x) => ` · ${x}`).join("")}</li>
             ))}</ul>
           </section>
         ) : null}

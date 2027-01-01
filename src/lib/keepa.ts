@@ -18,11 +18,12 @@ export type KeepaData = {
   history?: Array<{ name: string; kind: "price" | "count" | "rank"; now: number | null; avg: Array<number | null>; lo: number | null; hi: number | null }>;
   chart: { price: Point[]; amazon: Point[]; rank: Point[] };
 };
+const pathOf = (p: Raw) => (Array.isArray(p.categoryTree) ? (p.categoryTree as Array<{ name?: string }>) : []).map((c) => c?.name).filter(Boolean).join(" > ").slice(0, 300);
 /** The referral fee %, and the price it is worked out at: "the current offer price", else a made-up £100, so without a price it is not used */
 export function feeOf(product: unknown): KeepaFee | null {
   const p = (product ?? {}) as Raw, s = (p.stats ?? {}) as Raw, now = (s.current ?? []) as number[];
   const pct = num(p.referralFeePercentage) || num(p.referralFeePercent), at = num(s.buyBoxPrice) || num(now[BUY_BOX]) || num(now[NEW]) || num(now[AMAZON]);
-  return pct && pct <= 100 && at ? { pct: Math.round(pct * 100) / 100, at: at / 100, cat: (Array.isArray(p.categoryTree) ? (p.categoryTree as Array<{ name?: string }>) : []).map((c) => c?.name).filter(Boolean).join(" > ").slice(0, 300) } : null;
+  return pct && pct <= 100 && at ? { pct: Math.round(pct * 100) / 100, at: at / 100, cat: pathOf(p) } : null;
 }
 const AMAZON = 0, NEW = 1, SALES = 3, LIST = 4, COUNT_NEW = 11, BUY_BOX = 18; // places in Keepa's csv and statistics lists
 const AMAZON_UK = "A3P5ROKL5A1OLE"; // Amazon's own seller number on amazon.co.uk
@@ -80,7 +81,7 @@ function range(list: unknown, step: 2 | 3): [number | null, number | null] {
 }
 
 /** Monthly sales only (asked for many listings at once) */
-export function salesOf(product: unknown): { sold: number | null; drops: number | null; rank: number | null; price90: number | null; fee: KeepaFee | null } {
+export function salesOf(product: unknown): { sold: number | null; drops: number | null; rank: number | null; price90: number | null; fee: KeepaFee | null; cat: string } {
   const p = (product ?? {}) as Raw, s = (p.stats ?? {}) as Raw, rank = num((s.current as number[] | undefined)?.[SALES]), drops = num(s.salesRankDrops30);
-  return { fee: feeOf(p), sold: num(p.monthlySold) || null, rank, drops: drops || (rank !== null || num((s.avg30 as number[] | undefined)?.[SALES]) !== null) ? drops : null, price90: num((s.avg90 as number[] | undefined)?.[NEW]) ?? num((s.avg90 as number[] | undefined)?.[AMAZON]) }; // 0 drops without any rank = nothing known
+  return { fee: feeOf(p), cat: pathOf(p), sold: num(p.monthlySold) || null, rank, drops: drops || (rank !== null || num((s.avg30 as number[] | undefined)?.[SALES]) !== null) ? drops : null, price90: num((s.avg90 as number[] | undefined)?.[NEW]) ?? num((s.avg90 as number[] | undefined)?.[AMAZON]) }; // 0 drops without any rank = nothing known
 }

@@ -7,7 +7,7 @@ import { lengthCount, plainLetters, timesToX } from "./pack-count";
 import { measures, type Measure } from "./unit-size";
 
 // counted: the text names a count (false = "one item" only because nothing was counted)
-export type TitleRead = { units: number; sure: boolean; why: string; counted: boolean; atLeast?: number };
+export type TitleRead = { units: number; sure: boolean; why: string; counted: boolean; atLeast?: number; twice?: true }; // twice: "10 SPONGE SCOURERS PK10", one pack or ten?
 
 const MEASURE = "ml|cl|l|ltr|litre|litres|liter|liters|g|gr|grams?|kg|oz|fl\\s?oz";
 const LENGTH = "cm|mm|m|in|inch|inches|metres?|meters?|\"";
@@ -199,6 +199,10 @@ export function readTitle(title0: string, supplierSize: string): TitleRead {
   if (/\b(?:twin|duo)\s*-?\s*packs?\b|\btwinpack\b/.test(t)) items(2, "twin pack");
   if (/\b(?:triple|trio)\s*-?\s*packs?\b/.test(t)) items(3, "triple pack");
 
+  // "10s ... PK10", "Sponge Scourer 5S PK10" (owner's product 139, 1 Jan 2027): a pack of 10 of something that is 10 or 5 itself
+  const each = n > 1 && packOfYours ? +(/\b(\d{1,3})\s*'?s\b/.exec(t)?.[1] ?? 0) : 0;
+  if (each === n) saidYours ||= `${each}s`;
+  else if (each > 1 && !signals.length) return { units: each, atLeast: each, twice: true, sure: false, counted: true, why: `packs of ${n} with ${each} in each? That is another size than your ${n}` };
   const strong = signals.filter((s) => !s.weak);
   const values = [...new Set(strong.map((s) => s.units))];
   if (values.length === 1) {
@@ -210,7 +214,7 @@ export function readTitle(title0: string, supplierSize: string): TitleRead {
   if (weak) return { units: weak.units, sure: false, counted: true, why: weak.why };
   // "Sponge Scourers 10pk (Pack of 10)" for your 10pk (owner, 28 Dec 2026): one pack said twice, or ten packs of ten? Not sure:
   // the product page, the AI or your eye decides. Counted as one it could show ten times too little cost.
-  if (packOfYours && saidYours) return { units: 1, sure: false, counted: true, why: `"${saidYours}" and "${packOfYours}": one pack said twice, or ${n} packs of ${n}?` };
+  if (packOfYours && saidYours) return { units: 1, atLeast: n, twice: true, sure: false, counted: true, why: `"${saidYours}" and "${packOfYours}": one pack said twice, or ${n} packs of ${n}?` };
   // "Kitchen Towel 4-Pack Paper Rolls | Strong & Functional (48)" for your 4pk (owner's shortlist, 30 Dec 2026: £17.00 for 48 rolls was
   // costed as one pack of 4, a profit of £8.54): a number alone in brackets at the end is probably the whole count. Not sure:
   // the product page, the AI or your eye decides; until then the bigger count is costed, never the smaller
