@@ -255,11 +255,13 @@ Last updated 31 Dec 2026 (fee tick and saved fees per sub-category, look-alike l
   - One listing per pack size: the one with most profit a month. Keepa and AI are never asked by it.
 - **Number of offers (31 Dec 2026):** 100 or more is a misread page ("£18.99" + "9 offers from" = 999) and is not shown or used.
 - **Jump to a product (26 Dec 2026):** one box for product number, supplier code, EAN (from 6 digits), title words or ASIN (from 5 characters), with a list of up to 8. An ASIN opens its tab and marks the listing. The two "Jump to last ..." buttons stay.
+- **Amazon is the seller (1 Jan 2027, owner: "background of this bar should be different, like amazon's yellow"):** the whole bar is yellow and the Seller label orange, in every tab. The stripe on the left still shows the profit.
 - **Colours:** stripe on the left of each listing plus a label (PROFIT green, LOW PROFIT yellow, NOT PROFITABLE red).
 
 - **Rules (29 Dec 2026, owner: "make rules for me"; `ruleOf` in amazon-workbench.tsx):** every match gets one label with its reason, checked in this order:
   1. Surely the same product: brand read on the Amazon page, size in the title (or on the product page, or typed), all title words, pack clear. Else **CHECK BY EYE** and why. "Add as a match" by a user counts as sure.
      - **Kits (30 Dec 2026):** "kit", "set", "bundle" or "cloth" in Amazon's title but not in the supplier's = CHECK BY EYE, never Best or Good, and no automatic Keepa (Goddards polish + cloth kit was BEST with only the polish costed). "Set of 6" and "6 pack bundle" are counts.
+     - A "cloth" is no kit when your title is cloths, wipes or dusters (TEAR N WIPE, product 37, 1 Jan 2027).
      - **Numbers in the name (31 Dec 2026, QA round on the live list):** a number of your product's name that Amazon's title lacks = CHECK BY EYE "number not in the title: 123". ORAL B 123 was BEST with "Oral-B 3D White", PERFECT SCENTS 3 SCENTS was GOOD with a dehumidifier. "1-2-3" is 123. Not numbers of a name: sizes, packs, counts ("10 pads"), prices, percentages, measurements, the brand's own (1001). The AI does not overrule it.
      - **Sugar (1 Jan 2027, product 1295):** TATE & LYLE SUGAR is not "Golden Caster Sugar": caster, icing, golden, demerara, brown, cubes ... that your title does not name = CHECK BY EYE.
      - **"3 SCENTS" (31 Dec 2026, owner's products 556 and 558):** one refill that changes between 3 scents, not 3 pieces. "Refill 3 Pack" is 3 of them; it was costed as 1, a third of the real cost, on the Perfect Scents "3 SCENTS" products (510 was BEST with £1.51, really £0.20). Amazon's title must say "3 scents" or "3volution"; "3x", "Pack of 3" and "250ml" do not count as the 3. A plug-in device with refills is a kit.

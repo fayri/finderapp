@@ -1527,7 +1527,7 @@ function OtherSizeRow({ o, result, sup, profit, onAdd, match, packCount, onZoom,
   const c = k.calc;
   const min = minProfitOf(profit);
   return (
-    <div data-asin={o.asin} className={`pc-row-wrap${open ? " is-open" : ""}`}>
+    <div data-asin={o.asin} className={`pc-row-wrap${open ? " is-open" : ""}${soldByAmazon(o) ? " is-amazon" : ""}`}>
     <div className="pc-row pc-other-row" onClick={() => setOpen(!open)} role="button" tabIndex={0} aria-expanded={open}
       onKeyDown={(e) => { if (e.key === "Enter" && e.target === e.currentTarget) setOpen(!open); }} title="Open: side-by-side check, large photos and the cost working">
       <div onClick={(e) => { e.stopPropagation(); onZoom?.(trial); }} title="Compare the photos large" className="pc-zoomable">
@@ -1625,7 +1625,9 @@ const goodFromOf = (s: ProfitSettings) => (Number.isFinite(s.goodFrom) ? (s.good
 // "Goddards Polishing Kit ... Cloth and Silver Polish" for a bottle of polish (owner's product 600, 30 Dec 2026): only the bottle was costed
 // and it was BEST. A kit, set, bundle or cloth the supplier's title does not name; "set of 6" and "bundle of 3" are counts
 const EXTRA = /\b(?<!\d\s*-?\s*packs?\s)(?:(?:kit|set|bundle)s?(?!\s*(?:of|-|:)?\s*\d)|cloths?|devices?|with\s+\d+\s*x?\s+(?:\w+\s+){0,3}refills)\b/gi; // "Plug-In Device with 12 Refills" for one refill
-const extraIn = (title: string, yours: string) => (title.match(EXTRA) ?? []).find((w) => !new RegExp(`\\b${w.replace(/s$/i, "")}s?\\b`, "i").test(yours)) ?? "";
+// "Tear N Wipe Microfibre Cleaning Cloths 40 Pack" for DISHMATIC TEAR N WIPE (product 37): the cloths are the product
+const CLOTHS = /\b(?:cloths?|wipes?|dusters?)\b/i;
+const extraIn = (title: string, yours: string) => (title.match(EXTRA) ?? []).find((w) => !(/^cloth/i.test(w) && CLOTHS.test(yours)) && !new RegExp(`\\b${w.replace(/s$/i, "")}s?\\b`, "i").test(yours)) ?? "";
 function notSure(r: AmazonMatchRow, c: AmazonSearchCandidate): string[] {
   if (c.addedByYou) return []; // you said it is the same
   const o = overrideOf(r, c), out: string[] = [];
@@ -2369,7 +2371,7 @@ function ProductCardView({
             const o = overrideOf(result, candidate);
             const url = candidate.asin ? `https://www.amazon.co.uk/dp/${candidate.asin}` : candidate.productUrl;
             return (
-              <div key={key} data-asin={candidate.asin} className={`pc-row-wrap${isSel ? " is-selected" : ""}${isOpen ? " is-open" : ""}${c ? (k.tooGood ? " st-check" : c.net >= minProfit - 1e-9 ? (brandConfirmed(candidate) ? " st-good" : " st-brand") : c.net > 0 ? " st-low" : " st-bad") : ""}`}>
+              <div key={key} data-asin={candidate.asin} className={`pc-row-wrap${soldByAmazon(candidate) ? " is-amazon" : ""}${isSel ? " is-selected" : ""}${isOpen ? " is-open" : ""}${c ? (k.tooGood ? " st-check" : c.net >= minProfit - 1e-9 ? (brandConfirmed(candidate) ? " st-good" : " st-brand") : c.net > 0 ? " st-low" : " st-bad") : ""}`}>
                 <div className="pc-row" onClick={() => setOpen(isOpen ? null : key)} role="button" tabIndex={0} aria-expanded={isOpen}
                   onKeyDown={(e) => { if (e.key === "Enter") setOpen(isOpen ? null : key); }}>
                   <div className="pc-check" onClick={(e) => e.stopPropagation()}>
