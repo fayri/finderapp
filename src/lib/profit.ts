@@ -44,15 +44,18 @@ export function presetFor(category: string | undefined): FeePreset {
 export type KeepaFee = { pct: number; at: number; cat?: string }; // cat = Amazon's category path as Keepa has it
 const gives = (p: FeePreset, f: KeepaFee) => {
   const row = PRESETS[p], rate = rateFor(row.tiers, row.pct, f.at), near = 0.06 + 0.5 / f.at; // half a penny either way
-  return Math.abs(rate - f.pct) <= near || (rate * f.at < row.min * 100 && Math.abs((row.min * 100) / f.at - f.pct) <= near); // or the £0.25 minimum
+  // ... or the penny rounded up: £0.50 of £3.27 = 15.29% is the 15% row (Tate & Lyle sugar, 1 Jan 2027)
+  return Math.abs(rate - f.pct) <= near || (f.pct > rate && f.pct - rate <= 0.02 + 1 / f.at) || (rate * f.at < row.min * 100 && Math.abs((row.min * 100) / f.at - f.pct) <= near); // or the £0.25 minimum
 };
 /** The fee that answers of Keepa prove for one selling price. sure = no other row of the table fits them and gives another fee at this
  *  price (15% at £30 does not say what £15 pays); not sure, or answers that contradict each other = the higher fee. */
-export function feeByKeepa(known: KeepaFee[], own: FeePreset, price: number): { preset: FeePreset; pct?: number; sure: boolean } | null {
+export function feeByKeepa(known: KeepaFee[], own: FeePreset, price: number, others = false): { preset: FeePreset; pct?: number; sure: boolean } | null {
   const list = known.filter((f) => f.pct > 0 && f.at > 0);
   if (!list.length) return null;
   const at = (p: FeePreset) => rateFor(PRESETS[p].tiers, PRESETS[p].pct, price), top = (l: FeePreset[]) => l.reduce((a, b) => (at(b) > at(a) ? b : a));
-  const rows = [...new Set<FeePreset>([own, "flat", "tools", "home", "grocery"])], fit = rows.filter((p) => list.every((f) => gives(p, f)));
+  // others = fees of other listings, not of this one: 8% at £7.99 is the home row (8% to £20) or the beauty row (8% to £10), so at £19.99 it is
+  // not proven and the higher one counts (product 556, 12 refills)
+  const rows = [...new Set<FeePreset>([own, "flat", "tools", "home", "grocery", ...(others ? ["beauty" as const] : [])])], fit = rows.filter((p) => list.every((f) => gives(p, f)));
   if (fit.length) return { preset: top(fit), sure: new Set(fit.map(at)).size === 1 };
   const each = list.map((f) => { const l = rows.filter((p) => gives(p, f)), whole = Math.round(f.pct); return l.length ? { preset: top(l) } : { preset: own, pct: Math.abs(whole - f.pct) <= 0.06 + 0.5 / f.at ? whole : Math.round(f.pct * 100) / 100 }; });
   const rate = (e: { preset: FeePreset; pct?: number }) => e.pct ?? at(e.preset), best = each.reduce((a, b) => (rate(b) > rate(a) ? b : a));
