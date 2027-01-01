@@ -341,6 +341,7 @@ Last updated 31 Dec 2026 (fee tick and saved fees per sub-category, look-alike l
   | `ext_log` | extension log |
 
 - **Uploaded files list:** "Load file" shows the saved results with no Start needed. It jumps to the product of the **last save to the sheet**, else the product **searched most recently**. Never-searched files say so.
+- **Start button and its note (1 Jan 2027, owner: "what is this?"):** the button says how many are left ("Start search · 165 left"); the note says how many are searched, how many are not, from which product it goes on, and how many are skipped because they are not on the supplier's website. Skipped products are never counted as left (it said "carry on from product 12" for a product that is never searched).
 - **Fast loading (never slows the PC):**
   1. `/api/checked` `summary` tells which products were searched and when; this is tiny and returns in under a second. Placeholder cards ("Loading the saved result…") show at once.
   2. Full results load in the background: the page you land on first, then 200 at a time with a pause between batches.
