@@ -3253,3 +3253,8 @@ a.row-note { display: inline-flex; align-items: center; gap: 2px; font-size: 11p
 .sc-missing { margin-top: 12px; } .sc-missing h3 { font-size: 13px; }
 .sc-foot { margin: 10px 0 0; font-size: 12px; }
 @media (max-width: 640px) { .sc-way dl { grid-template-columns: repeat(2, minmax(0, 1fr)); } .sc-box { padding: 12px; } }
+.new-version { padding: 5px 12px; font: inherit; font-size: 12px; font-weight: 700; color: #000; background: #fde68a; border: 1px solid #f59e0b; border-radius: 999px; cursor: pointer; white-space: nowrap; }
+/* Amazon itself sells it: the whole bar in Amazon's yellow, so it is seen before the profit (owner, 1 Jan 2027) */
+.pc-row-wrap.is-amazon, .pc-row-wrap.is-amazon.is-selected { background: #ffedc2; }
+.pc-row-wrap.is-amazon > .pc-row:hover, .pc-row-wrap.is-amazon.is-open > .pc-row { background: #ffe3a3; }
+.pc-row .pc-chip.pc-amazon-sells, .pc-row .pc-chip.pc-amazon-sells b { color: #000; background: #ff9900; }

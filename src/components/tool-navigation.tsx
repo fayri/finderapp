@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { NewVersion } from "@/components/new-version";
 import { AccountMenu } from "@/components/account-menu";
 
 type ToolId = "regal" | "amazon" | "offers" | "shortlist" | "users";
@@ -48,6 +49,7 @@ export function ToolNavigation({
         <code>{shortVersion}</code>
         {builtAtText ? <span className="build-version-time">{builtAtText}</span> : null}
       </span>
+      <NewVersion commit={commit} />
       <AccountMenu />
     </div>
   );

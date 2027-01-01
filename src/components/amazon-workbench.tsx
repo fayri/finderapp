@@ -854,15 +854,17 @@ function listingProfit(result: AmazonMatchRow, candidate: AmazonSearchCandidate,
   // Keepa has no fee for some listings (product 139, 1 Jan 2027: the same scourers 5% here and "13% checked" below). Then: the saved fee of its
   // sub-category, by the path read on Amazon or the one Keepa has; then what another result of this same product pays (owner: "label it
   // estimated from search results"); several that differ: the higher
-  const ways: Array<["keepa" | "same" | "search", KeepaFee[], string, string[]]> = seen ? [["keepa", [seen], "", []]] : mine ? [] : [
-    ["same", savedFeesOf(candidate.path), candidate.path ?? "", []], ["same", savedFeesOf(keepaPathOf(candidate.asin)), keepaPathOf(candidate.asin), []],
-    ...[brandAndSizeMatches(result).filter((c) => c.asin !== candidate.asin && keepaFeeOf(c.asin))].map((l): ["search", KeepaFee[], string, string[]] => ["search", l.map((c) => keepaFeeOf(c.asin)!), "", l.map((c) => c.asin)])];
-  const tried = mine || !(sold > 0) ? [] : ways.flatMap(([from, fees, path, asins]) => { const fee = feeByKeepa(fees, byCategory, sold); return fee ? [{ from, fee, path, asins }] : []; });
+  // Its own fee may be given at another price (Kleenex 3-in-1, product 8: 15% at £26.35, sold at £9.00): then together with the others
+  const own = seen ? [seen] : [], others = mine ? [] : brandAndSizeMatches(result).filter((c) => c.asin !== candidate.asin && keepaFeeOf(c.asin)), keepaPath = keepaPathOf(candidate.asin);
+  const plus = (fees: KeepaFee[]) => (fees.length ? [...own, ...fees] : []);
+  const ways: Array<["keepa" | "same" | "search", KeepaFee[], string, string[]]> = mine ? [] : [["keepa", own, "", []], ["same", plus(savedFeesOf(candidate.path)), candidate.path ?? "", []],
+    ["same", plus(savedFeesOf(keepaPath)), keepaPath, []], ["search", plus(others.map((c) => keepaFeeOf(c.asin)!)), "", others.map((c) => c.asin)]];
+  const tried = mine || !(sold > 0) ? [] : ways.flatMap(([from, fees, path, asins]) => { const fee = feeByKeepa(fees, byCategory, sold, from !== "keepa"); return fee ? [{ from, fee, path, asins }] : []; });
   const way = tried.find((x) => x.fee.sure) ?? tried.find((x) => x.from === "search") ?? tried[0], byKeepa = way?.fee ?? null;
   const feeFrom = mine ? "you" : !way || (!way.fee.sure && way.from !== "search") ? "estimate" : way.from;
   const preset = (o.preset as FeePreset | undefined) ?? byKeepa?.preset ?? byCategory;
   const feePct = o.feePct && o.feePct > 0 ? o.feePct : undefined; // your own % for this listing (owner, 27 Dec 2026)
-  const presetFrom = feePct ? "your own fee for this listing" : o.preset ? "chosen by you" : byKeepa ? seen ? `${byKeepa.sure ? "✓ Amazon fee checked in Keepa" : "Estimate: Keepa gave the fee at another price"}: ${seen.cat || "no category name"} · ${seen.pct}% at ${gbp(seen.at)}` : way?.from === "search" ? `Estimated from search results: Keepa ${keepaFeeAsked(candidate.asin) ? "has no fee for this listing" : "has not been asked about this listing yet"}, and ${way.asins.slice(0, 3).join(", ")} of this same product pay${way.asins.length === 1 ? "s" : ""} it${byKeepa.sure ? "" : " (they differ: the higher one is used)"}` : `${byKeepa.sure ? "Saved fee of the same sub-category" : "Estimate: listings of this sub-category pay different fees, the higher one is used"} (Keepa): ${way?.path ?? ""}` : candidate.category ? `Estimate until Keepa answers, from ${candidate.categorySource === "closest match" ? "the category of another listing of this product (this one was not read)" : "the Amazon category"}: ${candidate.category}` : "Estimate: no category read yet";
+  const presetFrom = feePct ? "your own fee for this listing" : o.preset ? "chosen by you" : byKeepa ? seen && way?.from === "keepa" ? `${byKeepa.sure ? "✓ Amazon fee checked in Keepa" : "Estimate: Keepa gave the fee at another price"}: ${seen.cat || "no category name"} · ${seen.pct}% at ${gbp(seen.at)}` : way?.from === "search" ? `Estimated from search results: Keepa ${seen ? `gave its fee at another price (${seen.pct}% at ${gbp(seen.at)})` : keepaFeeAsked(candidate.asin) ? "has no fee for this listing" : "has not been asked about this listing yet"}, and ${way.asins.slice(0, 3).join(", ")} of this same product pay${way.asins.length === 1 ? "s" : ""} it${byKeepa.sure ? "" : " (not proven at this price: the higher rate is used)"}` : `${byKeepa.sure ? "Saved fee of the same sub-category" : "Estimate: listings of this sub-category pay different fees, the higher one is used"} (Keepa): ${way?.path ?? ""}` : candidate.category ? `Estimate until Keepa answers, from ${candidate.categorySource === "closest match" ? "the category of another listing of this product (this one was not read)" : "the Amazon category"}: ${candidate.category}` : "Estimate: no category read yet";
   // The SMALLER pack is costed (owner, 26 Dec 2026: "supplier will give me the packing they have and I'll sell what I want to
   // sell; the calculation goes with the smaller one using unit cost"). Amazon 3, supplier 12: a pack of 3 at the full Amazon
   // price. Amazon 12, supplier 6: a pack of 6 at half the Amazon price. It is one sale and one parcel: fees and VAT on
@@ -1525,7 +1527,7 @@ function OtherSizeRow({ o, result, sup, profit, onAdd, match, packCount, onZoom,
   const c = k.calc;
   const min = minProfitOf(profit);
   return (
-    <div data-asin={o.asin} className={`pc-row-wrap${open ? " is-open" : ""}`}>
+    <div data-asin={o.asin} className={`pc-row-wrap${open ? " is-open" : ""}${soldByAmazon(o) ? " is-amazon" : ""}`}>
     <div className="pc-row pc-other-row" onClick={() => setOpen(!open)} role="button" tabIndex={0} aria-expanded={open}
       onKeyDown={(e) => { if (e.key === "Enter" && e.target === e.currentTarget) setOpen(!open); }} title="Open: side-by-side check, large photos and the cost working">
       <div onClick={(e) => { e.stopPropagation(); onZoom?.(trial); }} title="Compare the photos large" className="pc-zoomable">
@@ -1623,7 +1625,9 @@ const goodFromOf = (s: ProfitSettings) => (Number.isFinite(s.goodFrom) ? (s.good
 // "Goddards Polishing Kit ... Cloth and Silver Polish" for a bottle of polish (owner's product 600, 30 Dec 2026): only the bottle was costed
 // and it was BEST. A kit, set, bundle or cloth the supplier's title does not name; "set of 6" and "bundle of 3" are counts
 const EXTRA = /\b(?<!\d\s*-?\s*packs?\s)(?:(?:kit|set|bundle)s?(?!\s*(?:of|-|:)?\s*\d)|cloths?|devices?|with\s+\d+\s*x?\s+(?:\w+\s+){0,3}refills)\b/gi; // "Plug-In Device with 12 Refills" for one refill
-const extraIn = (title: string, yours: string) => (title.match(EXTRA) ?? []).find((w) => !new RegExp(`\\b${w.replace(/s$/i, "")}s?\\b`, "i").test(yours)) ?? "";
+// "Tear N Wipe Microfibre Cleaning Cloths 40 Pack" for DISHMATIC TEAR N WIPE (product 37): the cloths are the product
+const CLOTHS = /\b(?:cloths?|wipes?|dusters?)\b/i;
+const extraIn = (title: string, yours: string) => (title.match(EXTRA) ?? []).find((w) => !(/^cloth/i.test(w) && CLOTHS.test(yours)) && !new RegExp(`\\b${w.replace(/s$/i, "")}s?\\b`, "i").test(yours)) ?? "";
 function notSure(r: AmazonMatchRow, c: AmazonSearchCandidate): string[] {
   if (c.addedByYou) return []; // you said it is the same
   const o = overrideOf(r, c), out: string[] = [];
@@ -2367,7 +2371,7 @@ function ProductCardView({
             const o = overrideOf(result, candidate);
             const url = candidate.asin ? `https://www.amazon.co.uk/dp/${candidate.asin}` : candidate.productUrl;
             return (
-              <div key={key} data-asin={candidate.asin} className={`pc-row-wrap${isSel ? " is-selected" : ""}${isOpen ? " is-open" : ""}${c ? (k.tooGood ? " st-check" : c.net >= minProfit - 1e-9 ? (brandConfirmed(candidate) ? " st-good" : " st-brand") : c.net > 0 ? " st-low" : " st-bad") : ""}`}>
+              <div key={key} data-asin={candidate.asin} className={`pc-row-wrap${soldByAmazon(candidate) ? " is-amazon" : ""}${isSel ? " is-selected" : ""}${isOpen ? " is-open" : ""}${c ? (k.tooGood ? " st-check" : c.net >= minProfit - 1e-9 ? (brandConfirmed(candidate) ? " st-good" : " st-brand") : c.net > 0 ? " st-low" : " st-bad") : ""}`}>
                 <div className="pc-row" onClick={() => setOpen(isOpen ? null : key)} role="button" tabIndex={0} aria-expanded={isOpen}
                   onKeyDown={(e) => { if (e.key === "Enter") setOpen(isOpen ? null : key); }}>
                   <div className="pc-check" onClick={(e) => e.stopPropagation()}>
