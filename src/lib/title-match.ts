@@ -169,8 +169,12 @@ const USES: Array<[string, RegExp]> = [
   ["hand wash", /\bhand\s*-?\s*(?:wash|soap)\b/i], ["shower / body wash", /\bbody\s*-?\s*wash\b|\bshower\b/i], ["bath", /\bbath\b/i],
   ["deodorant / body spray", /\bdeo(?:dorant)?s?\b|\banti\s*-?\s*perspirant\b|\bbody\s*-?\s*(?:spray|mist)\b/i], ["shampoo", /\bshampoo\b/i], ["conditioner", /\bconditioner\b/i],
 ];
+const SUGARS = /\b(?:caster|castor|icing|golden|demerara|muscovado|brown|cubes?|preserving|jam)\b/gi;
 function otherUse(supplierTitle: string, amazonTitle: string): string {
   const of = (t: string) => USES.filter(([, re]) => re.test(t)).map(([u]) => u), mine = of(supplierTitle), theirs = of(amazonTitle);
+  // TATE & LYLE SUGAR was BEST with "Golden Caster Sugar" (product 1295, 1 Jan 2027): only "sugar" is no sugar of another kind
+  const kinds = /\bsugar\b(?!\s*-?\s*free)/i.test(supplierTitle) ? [...new Set((amazonTitle.match(SUGARS) ?? []).map((w) => w.toLowerCase()))].filter((w) => !supplierTitle.toLowerCase().includes(w)) : [];
+  if (kinds.length && /\bsugar\b/i.test(amazonTitle)) return `${kinds.join(" ")} sugar · yours says only ${[...(supplierTitle.match(SUGARS) ?? []), "sugar"].join(" ").toLowerCase()}`;
   return mine.length && theirs.length && !theirs.some((u) => mine.includes(u)) ? `${theirs.join(" + ")} · yours is ${mine.join(" / ")}` : "";
 }
 // The product's own name: words that are not everyday product words. A soft word alone after the last dash is the name too
