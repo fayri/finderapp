@@ -1307,6 +1307,11 @@ function unitsOf(result: AmazonMatchRow, c: AmazonSearchCandidate): number {
     const t = titleReadOf(result, c), items = +(c.countFrom?.match(/product page: (\d+) item/)?.[1] ?? 0);
     return t.sure ? t.units : aiUnitsOf(c) || (items ? unitsForItems(items, result.size || "") : t.units);
   }
+  // "3 SCENTS" is one refill (31 Dec 2026): counts saved before that, by the AI or from the product page, took it for 3 pieces
+  if (/^\s*\d+\s*scents?\s*$/i.test(result.size || "") && !c.addedByYou) {
+    const t = titleReadOf(result, c), items = +(c.countFrom?.match(/product page: (\d+) item/)?.[1] ?? 0);
+    return t.sure && t.counted ? t.units : Math.max(items, t.units, t.atLeast ?? 0);
+  }
   if (c.countFrom || c.addedByYou) return ext;
   const ai = aiUnitsOf(c);
   if (ai) return ai;
@@ -1601,7 +1606,7 @@ const bestFromOf = (s: ProfitSettings) => (Number.isFinite(s.bestFrom) ? (s.best
 const goodFromOf = (s: ProfitSettings) => (Number.isFinite(s.goodFrom) ? (s.goodFrom as number) : 50);
 // "Goddards Polishing Kit ... Cloth and Silver Polish" for a bottle of polish (owner's product 600, 30 Dec 2026): only the bottle was costed
 // and it was BEST. A kit, set, bundle or cloth the supplier's title does not name; "set of 6" and "bundle of 3" are counts
-const EXTRA = /\b(?<!\d\s*-?\s*packs?\s)(?:(?:kit|set|bundle)s?(?!\s*(?:of|-|:)?\s*\d)|cloths?)\b/gi;
+const EXTRA = /\b(?<!\d\s*-?\s*packs?\s)(?:(?:kit|set|bundle)s?(?!\s*(?:of|-|:)?\s*\d)|cloths?|devices?|with\s+\d+\s*x?\s+(?:\w+\s+){0,3}refills)\b/gi; // "Plug-In Device with 12 Refills" for one refill
 const extraIn = (title: string, yours: string) => (title.match(EXTRA) ?? []).find((w) => !new RegExp(`\\b${w.replace(/s$/i, "")}s?\\b`, "i").test(yours)) ?? "";
 function notSure(r: AmazonMatchRow, c: AmazonSearchCandidate): string[] {
   if (c.addedByYou) return []; // you said it is the same
@@ -3704,6 +3709,14 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
   // from their saved results (no need to press Start), Start carries on from the first one not searched, and the page
   // jumps to the furthest product you saved to the Google Sheet.
   const [resumeAt, setResumeAt] = useState<{ searched: number; total: number; next: number } | null>(null);
+  // What is really left (owner, 1 Jan 2027: "what is this? what's the meaning?"): products that are not on the supplier's website are never
+  // searched, so they are no place to carry on from and not counted as left
+  const resume = React.useMemo(() => {
+    if (!resumeAt) return null;
+    let left = 0, next = 0, skipped = 0;
+    results.forEach((r, i) => { if (wasSearched(r) && !hiddenRows.has(r.rowNumber)) return; if (hiddenRows.has(r.rowNumber)) { skipped++; return; } left++; if (!next) next = i + 1; });
+    return { left, next, skipped, done: results.length - left - skipped };
+  }, [resumeAt, results, hiddenRows]);
   const [reviewedPos, setReviewedPos] = useState(0);
   const [savedNote, setSavedNote] = useState("");
   const loadToken = useRef(0);
@@ -5531,7 +5544,8 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
               <button type="button" className="primary-button start-button side-wide" onClick={() => { const resume = canResume; setCanResume(false); void startMatching(undefined, undefined, { resume }); }} disabled={!source || isParsing || !!savedLoading || (offers && !!mapping && toChoose(mapping).length > 0) || (queueSize === 0 && !offers)}
                 title={canResume ? "Carry on with the file: products already searched are shown from the saved results, only the rest are searched" : undefined}>
                 {canResume ? `Resume search (${results.filter((r) => !hiddenRows.has(r.rowNumber) && (r.status === "pending" || /not searched/i.test(r.message || ""))).length} left)`
-                  : resumeAt?.next && !optStartRow && !optEndRow && !optForce && !optRefresh ? `Start search · carry on from product ${resumeAt.next}`
+                  : resume && !resume.left && !optStartRow && !optEndRow && !optForce && !optRefresh ? "Start search · nothing left to search"
+                  : resume?.next && !optStartRow && !optEndRow && !optForce && !optRefresh ? `Start search · ${resume.left.toLocaleString("en-GB")} left`
                   : `Start search${source && queueSize > 0 ? ` · products ${rangeStart}–${rangeEnd >= rangeStart ? rangeEnd : fileProducts.length}${optForce ? " · all fresh" : optRefresh ? ` · refresh > ${optRefreshDays || 0} days` : ""}` : ""}`} <ArrowRight size={17} />
               </button>
               </>
@@ -5553,10 +5567,11 @@ export function AmazonWorkbench({ buildVersion, mode = "amazon" }: { buildVersio
             ) : null}
             {savedLoading && hasRun ? <p className="side-line" role="status" title="Saved results load in the background, the page you are on first; Start is ready when they are in">Loading saved results · {savedLoading.done} of {savedLoading.total}</p> : null}
             {savedNote && !isRunning && !hasRun ? <p className="side-muted resume-note" role="status">{savedNote}</p> : null}
-            {resumeAt && !isRunning ? (
+            {resume && !isRunning ? (
               <p className="side-muted resume-note" role="status">
-                <b>{resumeAt.searched} of {resumeAt.total}</b> products searched before: their saved results are shown.{" "}
-                {resumeAt.next ? <>Start search carries on from product {resumeAt.next}.</> : "Every product has been searched."}
+                <b>{resume.done.toLocaleString("en-GB")} products searched already</b>, their results are shown.{" "}
+                {resume.left ? <><b>{resume.left.toLocaleString("en-GB")} not searched yet</b>: Start search does only these, from product {resume.next}.</> : "Nothing is left to search."}
+                {resume.skipped ? <> {resume.skipped.toLocaleString("en-GB")} {resume.skipped === 1 ? "is" : "are"} not on the supplier&apos;s website: skipped.</> : null}
               </p>
             ) : null}
             {errorMessage ? <p className="inline-error" role="alert">{errorMessage}</p> : null}

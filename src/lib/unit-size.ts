@@ -79,7 +79,7 @@ export function titleHasSize(supplierSize: string, title: string): boolean {
 
 // Count words suppliers write after a number in the Size column (owner, 24 Dec 2026, read from the Regal sheet:
 // "116w" = washes, "70fill" = tissues, "21 pads", "100sht", "6 tabs", "4 sachets"), and packaging words
-export const COUNT_WORDS = "pcs?|pieces?|ct|count|w|washes|wash|fill|tissues?|pads?|tabs?|tablets?|pods?|capsules?|caps|sachets?|bags?|wipes?|rolls?|r|sheets?|shts?|sht|sh|blades?|pairs?|scents?|bars?|sticks?|cubes?|units?|items?|ea|each";
+export const COUNT_WORDS = "pcs?|pieces?|ct|count|w|washes|wash|fill|tissues?|pads?|tabs?|tablets?|pods?|capsules?|caps|sachets?|bags?|wipes?|rolls?|r|sheets?|shts?|sht|sh|blades?|pairs?|bars?|sticks?|cubes?|units?|items?|ea|each";
 export const PACK_WORDS = "pack|packs|pk|pks|multipack|carton|cartons|case|cases|box|boxes|bag|bags|bucket|buckets|tub|tubs|tray|trays|bundle|bundles|set|sets|outer|inner|pallet|each|ea|per item|per pack|per unit|single|twin|triple";
 
 // Lengths in mm (owner, 24 Dec 2026: "PROWRAP CLING FILM 300mm x 300m" is not "450mm x 300m"). "300mm x 300m", "30cm x 300m",
@@ -119,6 +119,7 @@ export function sizeUnderstood(size: string): boolean {
   if (!z) return true;
   if (measures(z).length || lengthsMm(z).length || countOf(z)) return true;
   if (new RegExp(`^(?:\\d+\\s*x\\s*)?\\d+(?:[.,]\\d+)?\\s*(?:${COUNT_WORDS}|${PACK_WORDS}|'?s|ply)\\b`).test(z)) return true;
+  if (/^\d+\s*scents?$/.test(z)) return true; // one item with 3 scents
   return new RegExp(`^(?:${PACK_WORDS}|small|medium|large|ex large|extra large|giant|jumbo|mini|xl|xxl)$`).test(z);
 }
 
